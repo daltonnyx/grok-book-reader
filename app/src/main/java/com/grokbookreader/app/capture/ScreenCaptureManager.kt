@@ -1,0 +1,188 @@
+package com.grokbookreader.app.capture
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.Image
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Handler
+import android.os.Looper
+import android.util.DisplayMetrics
+import android.view.WindowManager
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+class ScreenCaptureManager(private val context: Context) {
+    private var mediaProjection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+    private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    val isReady: Boolean get() = mediaProjection != null
+
+    fun start(resultCode: Int, data: Intent) {
+        stopProjection()
+        val manager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val projection = manager.getMediaProjection(resultCode, data)
+            ?: throw IllegalStateException("Screen capture permission was not granted.")
+        projection.registerCallback(
+            object : MediaProjection.Callback() {
+                override fun onStop() {
+                    releaseDisplay()
+                    mediaProjection = null
+                }
+            },
+            mainHandler,
+        )
+        mediaProjection = projection
+    }
+
+    suspend fun captureAndRecognize(
+        cropTopPx: Int,
+        cropBottomPx: Int,
+    ): String = withContext(Dispatchers.Default) {
+        val bitmap = captureBitmap()
+        try {
+            val cropped = cropBitmap(bitmap, cropTopPx, cropBottomPx)
+            try {
+                recognize(cropped, cropTopPx, bitmap.height)
+            } finally {
+                if (cropped !== bitmap) cropped.recycle()
+            }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    fun stopProjection() {
+        releaseDisplay()
+        mediaProjection?.stop()
+        mediaProjection = null
+    }
+
+    private suspend fun captureBitmap(): Bitmap {
+        val projection = mediaProjection
+            ?: throw IllegalStateException("Screen capture is not ready. Grant Screen Capture permission first.")
+        val metrics = displayMetrics()
+        val width = metrics.widthPixels
+        val height = metrics.heightPixels
+        val density = metrics.densityDpi
+
+        releaseDisplay()
+        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+        imageReader = reader
+        virtualDisplay = projection.createVirtualDisplay(
+            "grok-book-reader",
+            width,
+            height,
+            density,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            reader.surface,
+            null,
+            mainHandler,
+        )
+
+        return withTimeout(5_000) {
+            suspendCancellableCoroutine { cont ->
+                reader.setOnImageAvailableListener({ imageReader ->
+                    val image = imageReader.acquireLatestImage() ?: return@setOnImageAvailableListener
+                    try {
+                        val bitmap = image.toBitmap()
+                        imageReader.setOnImageAvailableListener(null, null)
+                        if (cont.isActive) cont.resume(bitmap)
+                    } catch (error: Exception) {
+                        if (cont.isActive) cont.resumeWithException(error)
+                    } finally {
+                        image.close()
+                    }
+                }, mainHandler)
+                cont.invokeOnCancellation { releaseDisplay() }
+            }
+        }
+    }
+
+    private suspend fun recognize(bitmap: Bitmap, cropTopPx: Int, originalHeight: Int): String {
+        val image = InputImage.fromBitmap(bitmap, 0)
+        val result = suspendCancellableCoroutine { cont ->
+            recognizer.process(image)
+                .addOnSuccessListener { text -> if (cont.isActive) cont.resume(text) }
+                .addOnFailureListener { error -> if (cont.isActive) cont.resumeWithException(error) }
+        }
+        val lines = result.textBlocks.flatMap { block ->
+            block.lines.mapNotNull { line ->
+                val box = line.boundingBox ?: return@mapNotNull null
+                OcrLine(
+                    text = line.text,
+                    left = box.left,
+                    top = box.top + cropTopPx,
+                    right = box.right,
+                    bottom = box.bottom + cropTopPx,
+                )
+            }
+        }
+        return OcrParagraphAssembler.assemble(
+            lines = lines,
+            imageWidth = bitmap.width,
+            imageHeight = originalHeight,
+            cropTopPx = cropTopPx,
+            cropBottomPx = 0,
+        )
+    }
+
+    private fun cropBitmap(bitmap: Bitmap, cropTopPx: Int, cropBottomPx: Int): Bitmap {
+        val top = cropTopPx.coerceIn(0, bitmap.height - 1)
+        val bottom = (bitmap.height - cropBottomPx).coerceIn(top + 1, bitmap.height)
+        val height = bottom - top
+        if (top == 0 && height == bitmap.height) return bitmap
+        return Bitmap.createBitmap(bitmap, 0, top, bitmap.width, height)
+    }
+
+    private fun displayMetrics(): DisplayMetrics {
+        val metrics = DisplayMetrics()
+        val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay.getRealMetrics(metrics)
+        return metrics
+    }
+
+    private fun releaseDisplay() {
+        virtualDisplay?.release()
+        virtualDisplay = null
+        imageReader?.close()
+        imageReader = null
+    }
+
+    private fun Image.toBitmap(): Bitmap {
+        val plane = planes[0]
+        val buffer = plane.buffer
+        val pixelStride = plane.pixelStride
+        val rowStride = plane.rowStride
+        val rowPadding = rowStride - pixelStride * width
+        val bitmap = Bitmap.createBitmap(
+            width + rowPadding / pixelStride,
+            height,
+            Bitmap.Config.ARGB_8888,
+        )
+        bitmap.copyPixelsFromBuffer(buffer)
+        return if (bitmap.width == width) {
+            bitmap
+        } else {
+            val cropped = Bitmap.createBitmap(bitmap, 0, 0, width, height)
+            bitmap.recycle()
+            cropped
+        }
+    }
+}

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Grok Book Reader</string>
+    <string name="accessibility_service_description">Grok Book Reader reads on-screen book text so it can translate and speak each page. It can also swipe to the next page in hands-free mode.</string>
+    <string name="overlay_channel_name">Floating reader</string>
+    <string name="playback_channel_name">Book playback</string>
+    <string name="overlay_notification_title">Grok Book Reader is ready</string>
+    <string name="overlay_notification_text">Floating controls are available over your book app.</string>
+    <string name="playback_notification_title">Reading aloud</string>
+</resources>

@@ -1,0 +1,405 @@
+package com.grokbookreader.app.overlay
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.PixelFormat
+import android.os.Build
+import android.os.IBinder
+import android.view.Gravity
+import android.view.WindowManager
+import androidx.compose.ui.platform.ComposeView
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.grokbookreader.app.GrokBookReaderApp
+import com.grokbookreader.app.MainActivity
+import com.grokbookreader.app.R
+import com.grokbookreader.app.accessibility.ReaderAccessibilityService
+import com.grokbookreader.app.capture.CaptureSource
+import com.grokbookreader.app.capture.CapturedPage
+import com.grokbookreader.app.capture.ScreenCaptureManager
+import com.grokbookreader.app.capture.ScreenCapturePermissionActivity
+import com.grokbookreader.app.data.CaptureMode
+import com.grokbookreader.app.playback.ReaderEngine
+import com.grokbookreader.app.translation.TextChunker
+import com.grokbookreader.app.ui.theme.GrokBookReaderTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class OverlayService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var windowManager: WindowManager
+    private lateinit var engine: ReaderEngine
+    private lateinit var captureManager: ScreenCaptureManager
+    private var overlayView: ComposeView? = null
+    private var overlayOwner: OverlayLifecycleOwner? = null
+    private var layoutParams: WindowManager.LayoutParams? = null
+    private var readJob: Job? = null
+    private var autoLoop = false
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        val app = application as GrokBookReaderApp
+        engine = app.readerEngine
+        captureManager = ScreenCaptureManager(this)
+        engine.setAutoNext(app.settingsRepository.current().autoTurnPage)
+        engine.onPlaybackFinished = { maybeAutoNext() }
+        createChannels()
+        startAsForeground(includeProjection = pendingProjection != null)
+        pendingProjection?.let { (code, data) ->
+            runCatching { captureManager.start(code, data) }
+            pendingProjection = null
+            engine.setCaptureReady(captureManager.isReady)
+        }
+        showOverlay()
+        engine.setOverlayRunning(true)
+        engine.refreshVoices()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_SET_PROJECTION -> {
+                val code = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
+                val data = if (Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA)
+                }
+                if (data != null) {
+                    startAsForeground(includeProjection = true)
+                    runCatching { captureManager.start(code, data) }
+                        .onFailure { engine.fail(it.message ?: "Could not start screen capture.") }
+                    engine.setCaptureReady(captureManager.isReady)
+                }
+            }
+            ACTION_PLAY_PAUSE -> engine.pauseOrResume()
+            ACTION_STOP_PLAYBACK -> engine.stop()
+            ACTION_READ_PAGE -> readPage()
+        }
+        updateNotification()
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        readJob?.cancel()
+        autoLoop = false
+        engine.onPlaybackFinished = null
+        engine.stop()
+        engine.setOverlayRunning(false)
+        hideOverlay()
+        captureManager.stopProjection()
+        engine.setCaptureReady(false)
+        scope.cancel()
+        if (instance === this) instance = null
+        super.onDestroy()
+    }
+
+    private fun showOverlay() {
+        if (overlayView != null) return
+        val owner = OverlayLifecycleOwner().also { it.onCreate() }
+        overlayOwner = owner
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 24
+            y = 180
+        }
+        layoutParams = params
+        val view = ComposeView(this).apply {
+            setViewTreeLifecycleOwner(owner)
+            setViewTreeViewModelStoreOwner(owner)
+            setViewTreeSavedStateRegistryOwner(owner)
+            setContent {
+                GrokBookReaderTheme {
+                    FloatingReaderOverlay(
+                        engine = engine,
+                        showOriginal = (application as GrokBookReaderApp)
+                            .settingsRepository.current().showOriginalText,
+                        onDrag = { dx, dy -> moveOverlay(dx, dy) },
+                        onReadPage = { readPage() },
+                        onClose = { stopSelf() },
+                    )
+                }
+            }
+        }
+        overlayView = view
+        windowManager.addView(view, params)
+    }
+
+    private fun hideOverlay() {
+        overlayView?.let { runCatching { windowManager.removeView(it) } }
+        overlayView = null
+        overlayOwner?.onDestroy()
+        overlayOwner = null
+    }
+
+    private fun moveOverlay(dx: Float, dy: Float) {
+        val params = layoutParams ?: return
+        val view = overlayView ?: return
+        params.x += dx.toInt()
+        params.y += dy.toInt()
+        windowManager.updateViewLayout(view, params)
+    }
+
+    private fun setOverlayHiddenForCapture(hidden: Boolean) {
+        overlayView?.alpha = if (hidden) 0f else 1f
+        overlayView?.visibility = if (hidden) android.view.View.INVISIBLE else android.view.View.VISIBLE
+    }
+
+    fun readPage() {
+        if (readJob?.isActive == true) return
+        autoLoop = engine.state.value.autoNext
+        readJob = scope.launch { readCurrentPage(manual = true) }
+    }
+
+    private suspend fun readCurrentPage(manual: Boolean) {
+        val app = application as GrokBookReaderApp
+        val settings = app.settingsRepository.current()
+        engine.markCapturing()
+        val page = capturePage(settings.captureMode)
+        if (page == null || page.text.isBlank()) {
+            engine.fail("Could not read text from this screen. Try OCR mode or grant the missing permission.")
+            autoLoop = false
+            return
+        }
+        val started = engine.translateAndSpeak(page.text, rememberPage = true)
+        if (!started) {
+            autoLoop = false
+        } else if (manual && settings.showTranslationOverlay) {
+            engine.setShowCard(true)
+        }
+        updateNotification()
+    }
+
+    private suspend fun capturePage(mode: CaptureMode): CapturedPage? {
+        val accessibilityText = if (mode != CaptureMode.OCR_ONLY) {
+            ReaderAccessibilityService.instance?.extractVisibleText().orEmpty()
+        } else {
+            ""
+        }
+        val accessibilityOk = accessibilityText.isNotBlank() && !TextChunker.isInsufficientBody(accessibilityText)
+        if (mode == CaptureMode.ACCESSIBILITY_ONLY) {
+            return if (accessibilityText.isBlank()) null else CapturedPage(accessibilityText, CaptureSource.ACCESSIBILITY)
+        }
+        if (mode == CaptureMode.AUTO && accessibilityOk) {
+            return CapturedPage(accessibilityText, CaptureSource.ACCESSIBILITY)
+        }
+        val ocrText = captureWithOcr()
+        if (!ocrText.isNullOrBlank()) {
+            return CapturedPage(ocrText, CaptureSource.OCR)
+        }
+        if (accessibilityText.isNotBlank()) {
+            return CapturedPage(accessibilityText, CaptureSource.ACCESSIBILITY)
+        }
+        return null
+    }
+
+    private suspend fun captureWithOcr(): String? {
+        if (!captureManager.isReady) {
+            startActivity(ScreenCapturePermissionActivity.intent(this))
+            engine.fail("Grant Screen Capture, then tap Read Page again.")
+            return null
+        }
+        val density = resources.displayMetrics.density
+        val status = (resources.getIdentifier("status_bar_height", "dimen", "android")
+            .takeIf { it > 0 }
+            ?.let { resources.getDimensionPixelSize(it) }
+            ?: (24 * density).toInt())
+        val nav = (resources.getIdentifier("navigation_bar_height", "dimen", "android")
+            .takeIf { it > 0 }
+            ?.let { resources.getDimensionPixelSize(it) }
+            ?: (48 * density).toInt())
+        setOverlayHiddenForCapture(true)
+        delay(280)
+        return try {
+            withContext(Dispatchers.Default) {
+                captureManager.captureAndRecognize(status, nav)
+            }
+        } catch (error: Exception) {
+            engine.fail(error.message ?: "OCR capture failed.")
+            null
+        } finally {
+            setOverlayHiddenForCapture(false)
+        }
+    }
+
+    private fun maybeAutoNext() {
+        if (!autoLoop || !engine.state.value.autoNext) return
+        val service = ReaderAccessibilityService.instance
+        if (service == null) {
+            engine.fail("Auto-next needs the Accessibility Service.")
+            autoLoop = false
+            return
+        }
+        readJob = scope.launch {
+            engine.markCapturing()
+            val swiped = service.swipeToNextPage()
+            if (!swiped) {
+                engine.fail("Could not turn the page.")
+                autoLoop = false
+                return@launch
+            }
+            delay(1100)
+            readCurrentPage(manual = false)
+        }
+    }
+
+    private fun createChannels() {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_OVERLAY,
+                getString(R.string.overlay_channel_name),
+                NotificationManager.IMPORTANCE_LOW,
+            ),
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_PLAYBACK,
+                getString(R.string.playback_channel_name),
+                NotificationManager.IMPORTANCE_LOW,
+            ),
+        )
+    }
+
+    private fun startAsForeground(includeProjection: Boolean) {
+        val types = when {
+            includeProjection && Build.VERSION.SDK_INT >= 34 ->
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            includeProjection && Build.VERSION.SDK_INT >= 29 ->
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            Build.VERSION.SDK_INT >= 34 ->
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            Build.VERSION.SDK_INT >= 29 ->
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            else -> 0
+        }
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), types)
+    }
+
+    private fun updateNotification() {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.notify(NOTIFICATION_ID, buildNotification())
+    }
+
+    private fun buildNotification(): Notification {
+        val open = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val playPause = serviceAction(ACTION_PLAY_PAUSE, 1)
+        val stopPlayback = serviceAction(ACTION_STOP_PLAYBACK, 2)
+        val stopAll = serviceAction(ACTION_STOP, 3)
+        val playing = engine.state.value.phase.name == "PLAYING"
+        return NotificationCompat.Builder(this, CHANNEL_PLAYBACK)
+            .setSmallIcon(R.drawable.ic_stat_reader)
+            .setContentTitle(getString(R.string.playback_notification_title))
+            .setContentText(engine.state.value.status)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .addAction(
+                if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                if (playing) "Pause" else "Play",
+                playPause,
+            )
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopPlayback)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Hide", stopAll)
+            .build()
+    }
+
+    private fun serviceAction(action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(this, OverlayService::class.java).setAction(action)
+        return PendingIntent.getService(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    companion object {
+        const val ACTION_STOP = "com.grokbookreader.app.STOP"
+        const val ACTION_SET_PROJECTION = "com.grokbookreader.app.SET_PROJECTION"
+        const val ACTION_PLAY_PAUSE = "com.grokbookreader.app.PLAY_PAUSE"
+        const val ACTION_STOP_PLAYBACK = "com.grokbookreader.app.STOP_PLAYBACK"
+        const val ACTION_READ_PAGE = "com.grokbookreader.app.READ_PAGE"
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_RESULT_DATA = "result_data"
+        private const val CHANNEL_OVERLAY = "overlay"
+        private const val CHANNEL_PLAYBACK = "playback"
+        private const val NOTIFICATION_ID = 42
+
+        @Volatile
+        var instance: OverlayService? = null
+            private set
+
+        @Volatile
+        private var pendingProjection: Pair<Int, Intent>? = null
+
+        fun start(context: Context) {
+            val intent = Intent(context, OverlayService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        fun stop(context: Context) {
+            context.stopService(Intent(context, OverlayService::class.java))
+        }
+
+        fun deliverProjection(context: Context, resultCode: Int, data: Intent) {
+            pendingProjection = resultCode to data
+            val intent = Intent(context, OverlayService::class.java)
+                .setAction(ACTION_SET_PROJECTION)
+                .putExtra(EXTRA_RESULT_CODE, resultCode)
+                .putExtra(EXTRA_RESULT_DATA, data)
+            if (instance != null) {
+                context.startService(intent)
+            } else {
+                start(context)
+                context.startService(intent)
+            }
+        }
+
+        fun isRunning(): Boolean = instance != null
+    }
+}

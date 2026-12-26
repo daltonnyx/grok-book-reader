@@ -1,0 +1,198 @@
+package com.grokbookreader.app.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.grokbookreader.app.data.AppSettings
+import com.grokbookreader.app.data.CaptureMode
+import com.grokbookreader.app.data.VoiceInfo
+import com.grokbookreader.app.util.LanguageCatalog
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    apiKey: String,
+    settings: AppSettings,
+    voices: List<VoiceInfo>,
+    liveModels: List<String>,
+    status: String?,
+    onApiKeyChange: (String) -> Unit,
+    onSettingsChange: ((AppSettings) -> AppSettings) -> Unit,
+    onTestConnection: () -> Unit,
+    onPreviewVoice: () -> Unit,
+    onRefreshVoices: () -> Unit,
+) {
+    var keyVisible by remember { mutableStateOf(false) }
+    val models = (LanguageCatalog.translationModels + liveModels).distinct()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text("Settings", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        OutlinedTextField(
+            value = apiKey,
+            onValueChange = onApiKeyChange,
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("xAI API key") },
+            visualTransformation = if (keyVisible) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
+            singleLine = true,
+            supportingText = { Text("Stored only on this device. Never hardcoded.") },
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { keyVisible = !keyVisible }) {
+                Text(if (keyVisible) "Hide key" else "Show key")
+            }
+            Button(onClick = onTestConnection) { Text("Test Connection") }
+        }
+        if (!status.isNullOrBlank()) {
+            Text(status, color = MaterialTheme.colorScheme.primary)
+        }
+
+        DropdownField(
+            label = "Source language",
+            value = LanguageCatalog.sourceLanguages.firstOrNull { it.code == settings.sourceLanguage }?.label
+                ?: settings.sourceLanguage,
+            options = LanguageCatalog.sourceLanguages.map { it.label to it.code },
+            onSelect = { code -> onSettingsChange { it.copy(sourceLanguage = code) } },
+        )
+        DropdownField(
+            label = "Target language",
+            value = LanguageCatalog.targetLanguages.firstOrNull { it.code == settings.targetLanguage }?.label
+                ?: settings.targetLanguage,
+            options = LanguageCatalog.targetLanguages.map { it.label to it.code },
+            onSelect = { code -> onSettingsChange { it.copy(targetLanguage = code) } },
+        )
+        DropdownField(
+            label = "Translation model",
+            value = settings.translationModel,
+            options = models.map { it to it },
+            onSelect = { model -> onSettingsChange { it.copy(translationModel = model) } },
+        )
+        OutlinedTextField(
+            value = settings.translationModel,
+            onValueChange = { value -> onSettingsChange { it.copy(translationModel = value) } },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Custom model id") },
+            singleLine = true,
+        )
+        DropdownField(
+            label = "Grok voice",
+            value = voices.firstOrNull { it.voiceId == settings.voiceId }?.let { "${it.name} (${it.voiceId})" }
+                ?: settings.voiceId,
+            options = voices.map { "${it.name} (${it.voiceId})" to it.voiceId },
+            onSelect = { id -> onSettingsChange { it.copy(voiceId = id) } },
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onPreviewVoice) { Text("Preview Voice") }
+            OutlinedButton(onClick = onRefreshVoices) { Text("Refresh voices") }
+        }
+
+        Text("Speech speed: ${"%.1f".format(settings.speechSpeed)}x", fontWeight = FontWeight.SemiBold)
+        Slider(
+            value = settings.speechSpeed,
+            onValueChange = { speed -> onSettingsChange { it.copy(speechSpeed = speed) } },
+            valueRange = 0.7f..1.5f,
+            steps = 7,
+        )
+
+        DropdownField(
+            label = "Capture mode",
+            value = when (settings.captureMode) {
+                CaptureMode.AUTO -> "Auto"
+                CaptureMode.OCR_ONLY -> "OCR Only"
+                CaptureMode.ACCESSIBILITY_ONLY -> "Accessibility Only"
+            },
+            options = listOf(
+                "Auto" to CaptureMode.AUTO.name,
+                "OCR Only" to CaptureMode.OCR_ONLY.name,
+                "Accessibility Only" to CaptureMode.ACCESSIBILITY_ONLY.name,
+            ),
+            onSelect = { name -> onSettingsChange { it.copy(captureMode = CaptureMode.valueOf(name)) } },
+        )
+
+        ToggleRow("Auto-turn page", settings.autoTurnPage) { checked ->
+            onSettingsChange { it.copy(autoTurnPage = checked) }
+        }
+        ToggleRow("Show translation overlay", settings.showTranslationOverlay) { checked ->
+            onSettingsChange { it.copy(showTranslationOverlay = checked) }
+        }
+        ToggleRow("Show original text on card", settings.showOriginalText) { checked ->
+            onSettingsChange { it.copy(showOriginalText = checked) }
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DropdownField(
+    label: String,
+    value: String,
+    options: List<Pair<String, String>>,
+    onSelect: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = {},
+            readOnly = true,
+            label = { Text(label) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
+            modifier = Modifier
+                .menuAnchor()
+                .fillMaxWidth(),
+        )
+        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { (title, id) ->
+                DropdownMenuItem(
+                    text = { Text(title) },
+                    onClick = {
+                        onSelect(id)
+                        expanded = false
+                    },
+                )
+            }
+        }
+    }
+}

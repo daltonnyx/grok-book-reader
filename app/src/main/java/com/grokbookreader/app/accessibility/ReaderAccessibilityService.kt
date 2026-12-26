@@ -1,0 +1,145 @@
+package com.grokbookreader.app.accessibility
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Build
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import com.grokbookreader.app.capture.AccessibilityTextExtractor
+import com.grokbookreader.app.capture.TextNode
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+
+class ReaderAccessibilityService : AccessibilityService() {
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Window content is read on demand when the user taps Read Page.
+    }
+
+    override fun onInterrupt() = Unit
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        super.onDestroy()
+    }
+
+    fun extractVisibleText(): String {
+        val metrics = resources.displayMetrics
+        val screenWidth = metrics.widthPixels
+        val screenHeight = metrics.heightPixels
+        val statusBar = statusBarHeight()
+        val navBar = navigationBarHeight()
+        val nodes = mutableListOf<TextNode>()
+
+        val roots = mutableListOf<AccessibilityNodeInfo>()
+        rootInActiveWindow?.let { roots += it }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            windows?.forEach { window ->
+                if (window.type == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                    window.root?.let { roots += it }
+                }
+            }
+        }
+
+        val seen = HashSet<String>()
+        roots.forEach { root ->
+            collect(root, nodes, seen)
+        }
+        return AccessibilityTextExtractor.extract(
+            nodes = nodes,
+            screenWidth = screenWidth,
+            screenHeight = screenHeight,
+            ownPackage = packageName,
+            statusBarPx = statusBar,
+            navBarPx = navBar,
+        )
+    }
+
+    suspend fun swipeToNextPage(): Boolean = suspendCancellableCoroutine { cont ->
+        val metrics = resources.displayMetrics
+        val width = metrics.widthPixels.toFloat()
+        val height = metrics.heightPixels.toFloat()
+        val path = Path().apply {
+            moveTo(width * 0.86f, height * 0.52f)
+            lineTo(width * 0.14f, height * 0.52f)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 280)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val dispatched = dispatchGesture(
+            gesture,
+            object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    if (cont.isActive) cont.resume(true)
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    if (cont.isActive) cont.resume(false)
+                }
+            },
+            null,
+        )
+        if (!dispatched && cont.isActive) {
+            cont.resume(false)
+        }
+    }
+
+    private fun collect(
+        node: AccessibilityNodeInfo,
+        out: MutableList<TextNode>,
+        seen: MutableSet<String>,
+    ) {
+        val bounds = Rect()
+        node.getBoundsInScreen(bounds)
+        val text = sequenceOf(node.text, node.contentDescription)
+            .mapNotNull { it?.toString()?.trim() }
+            .firstOrNull { it.isNotBlank() }
+            .orEmpty()
+        if (text.isNotBlank()) {
+            val key = "${bounds.flattenToString()}|$text"
+            if (seen.add(key)) {
+                out += TextNode(
+                    text = text,
+                    left = bounds.left,
+                    top = bounds.top,
+                    right = bounds.right,
+                    bottom = bounds.bottom,
+                    packageName = node.packageName?.toString(),
+                    className = node.className?.toString(),
+                    viewId = node.viewIdResourceName,
+                    clickable = node.isClickable,
+                    visible = node.isVisibleToUser,
+                )
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collect(child, out, seen)
+        }
+    }
+
+    private fun statusBarHeight(): Int {
+        val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id) else (24 * resources.displayMetrics.density).toInt()
+    }
+
+    private fun navigationBarHeight(): Int {
+        val id = resources.getIdentifier("navigation_bar_height", "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id) else (48 * resources.displayMetrics.density).toInt()
+    }
+
+    companion object {
+        @Volatile
+        var instance: ReaderAccessibilityService? = null
+            private set
+
+        fun isEnabled(): Boolean = instance != null
+    }
+}

@@ -1,3 +1,68 @@
-# New repo
+# Grok Book Reader
 
-This repo was created by a Cursor cloud agent.
+Grok Book Reader is an Android app that reads the current page of any book app, translates it with xAI Grok, and speaks the translation with Grok TTS. The default setup is English books read aloud in Vietnamese.
+
+It works over Kindle, Google Play Books, Moon+ Reader, Libby, PDF readers, browsers, and other Android apps.
+
+## What you need
+
+- An Android phone running Android 8.0 (API 26) or newer
+- An xAI API key from [https://console.x.ai](https://console.x.ai)
+- The debug APK: `GrokBookReader-debug.apk`
+
+## Install the APK
+
+1. Copy `GrokBookReader-debug.apk` to your phone.
+2. Open the file and allow installs from that source if Android asks.
+3. Launch **Grok Book Reader**.
+
+## First-time setup
+
+1. Open **Settings** and paste your xAI API key. The key stays on the device.
+2. Tap **Test Connection**.
+3. Leave the defaults if you want English → Vietnamese:
+   - Source language: English
+   - Target language: Vietnamese
+   - Translation model: `grok-4.20-non-reasoning`
+   - Voice: Eve
+4. On **Home**, grant:
+   - **Display over other apps** so the floating reader bar can appear
+   - **Accessibility Service** (`Grok Book Reader`) so the app can read text and turn pages
+   - **Screen Capture** for Kindle and other apps that do not expose book text
+   - **Notifications** so playback controls stay available
+5. Tap **Start Floating Reader**.
+
+## Read a book
+
+1. Open your book app to the page you want.
+2. Tap **Read Page** on the floating bar.
+3. Grok translates the page and reads it aloud. Use Play/Pause and Stop at any time.
+4. Tap the subtitle button to show or hide the Vietnamese translation card.
+5. Turn on **Auto-next** for hands-free reading. After a page finishes, the app swipes to the next page and continues. It stops if the next capture matches the previous page, so it will not loop at the end of a book.
+
+Capture mode:
+
+- **Auto**: try Accessibility first, then OCR if the page text is too thin
+- **OCR Only**: always screenshot and run on-device text recognition
+- **Accessibility Only**: only read text exposed by the current app
+
+## Quick Test
+
+Open the **Quick Test** tab, paste an English passage, and tap **Translate & Read** to check your API key, translation, and voice without opening another app.
+
+## Build from source
+
+Requirements: JDK 17 or 21, Android SDK 35.
+
+```bash
+./gradlew assembleDebug
+./gradlew testDebugUnitTest
+```
+
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+
+## Privacy
+
+- The xAI API key is stored locally with Android EncryptedSharedPreferences.
+- Page text is sent to xAI only when you ask the app to translate or speak.
+- Screen captures are processed on-device with Google ML Kit and are not saved.
