@@ -32,6 +32,11 @@ class ChunkedTtsPlayer(
     private var stopped = true
     private var completion: CompletableDeferred<Unit>? = null
     private var focusRequest: AudioFocusRequest? = null
+    private var chunkTexts: List<String> = emptyList()
+    private var chunkIndex: Int = 0
+    private var chunkDurationsMs: MutableList<Long?> = mutableListOf()
+    private var currentDurationMs: Long = 0L
+    private var speechSpeed: Float = 1.0f
 
     var onChunkStarted: ((index: Int, total: Int) -> Unit)? = null
     var onFinished: (() -> Unit)? = null
@@ -43,6 +48,8 @@ class ChunkedTtsPlayer(
     fun play(
         chunks: List<String>,
         synthesize: suspend (String) -> ByteArray,
+        preparedAudio: List<ByteArray> = emptyList(),
+        speed: Float = 1.0f,
     ) {
         stopInternal(notify = false)
         if (chunks.isEmpty()) {
@@ -51,20 +58,33 @@ class ChunkedTtsPlayer(
         }
         stopped = false
         paused = false
+        speechSpeed = speed
+        chunkTexts = chunks
+        chunkIndex = 0
+        chunkDurationsMs = MutableList(chunks.size) { null }
+        currentDurationMs = 0L
         requestFocus()
         playJob = scope.launch(Dispatchers.IO) {
             try {
-                var nextAudio = async { synthesizeToFile(chunks[0], synthesize, 0) }
+                var nextAudio = async { audioFileFor(chunks[0], preparedAudio.getOrNull(0), synthesize, 0) }
                 for (index in chunks.indices) {
                     if (stopped) break
                     val file = nextAudio.await()
                     if (index + 1 < chunks.size) {
-                        nextAudio = async { synthesizeToFile(chunks[index + 1], synthesize, index + 1) }
+                        nextAudio = async {
+                            audioFileFor(
+                                chunks[index + 1],
+                                preparedAudio.getOrNull(index + 1),
+                                synthesize,
+                                index + 1,
+                            )
+                        }
                     }
+                    chunkIndex = index
                     withContext(Dispatchers.Main) {
                         onChunkStarted?.invoke(index, chunks.size)
                     }
-                    playFile(file)
+                    playFile(file, index)
                     file.delete()
                 }
                 if (!stopped) {
@@ -81,6 +101,28 @@ class ChunkedTtsPlayer(
             }
         }
     }
+
+    fun remainingPlaybackMs(): Long {
+        if (stopped || chunkTexts.isEmpty()) return 0L
+        val position = runCatching { player?.currentPosition?.toLong() ?: 0L }.getOrDefault(0L)
+        val duration = currentDurationMs.takeIf { it > 0L }
+            ?: chunkDurationsMs.getOrNull(chunkIndex)
+            ?: PrefetchTrigger.estimateDurationMs(chunkTexts.getOrElse(chunkIndex) { "" }, speechSpeed)
+        val currentRemaining = (duration - position).coerceAtLeast(0L)
+        val remainingTexts = chunkTexts.drop(chunkIndex + 1)
+        val remainingKnown = remainingTexts.indices.map { offset ->
+            chunkDurationsMs.getOrNull(chunkIndex + 1 + offset)
+        }
+        return PrefetchTrigger.remainingMs(
+            currentRemainingMs = currentRemaining,
+            remainingChunkTexts = remainingTexts,
+            knownDurationsMs = remainingKnown,
+            speed = speechSpeed,
+        )
+    }
+
+    fun isFinalChunkPlaying(): Boolean =
+        !stopped && chunkTexts.isNotEmpty() && chunkIndex >= chunkTexts.lastIndex
 
     fun pause() {
         paused = true
@@ -112,22 +154,27 @@ class ChunkedTtsPlayer(
         }
         player = null
         cacheDir.listFiles()?.forEach { it.delete() }
+        chunkTexts = emptyList()
+        chunkIndex = 0
+        chunkDurationsMs = mutableListOf()
+        currentDurationMs = 0L
         abandonFocus()
         if (notify) onFinished?.invoke()
     }
 
-    private suspend fun synthesizeToFile(
+    private suspend fun audioFileFor(
         text: String,
+        prepared: ByteArray?,
         synthesize: suspend (String) -> ByteArray,
         index: Int,
     ): File {
-        val bytes = synthesize(text)
+        val bytes = prepared ?: synthesize(text)
         val file = File(cacheDir, "chunk-$index-${System.nanoTime()}.mp3")
         file.writeBytes(bytes)
         return file
     }
 
-    private suspend fun playFile(file: File) {
+    private suspend fun playFile(file: File, index: Int) {
         mutex.withLock {
             if (stopped) return
             val done = CompletableDeferred<Unit>()
@@ -150,6 +197,10 @@ class ChunkedTtsPlayer(
                         true
                     }
                     prepare()
+                    currentDurationMs = duration.toLong().coerceAtLeast(0L)
+                    if (index in chunkDurationsMs.indices) {
+                        chunkDurationsMs[index] = currentDurationMs
+                    }
                     if (!paused && !stopped) start()
                 }
             }

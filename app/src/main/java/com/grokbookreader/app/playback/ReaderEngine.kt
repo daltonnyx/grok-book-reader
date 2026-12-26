@@ -3,9 +3,11 @@ package com.grokbookreader.app.playback
 import android.content.Context
 import com.grokbookreader.app.auth.AuthMode
 import com.grokbookreader.app.auth.AuthSession
+import com.grokbookreader.app.capture.PageOverlapDeduper
 import com.grokbookreader.app.data.SettingsRepository
 import com.grokbookreader.app.data.VoiceInfo
 import com.grokbookreader.app.network.GrokApiClient
+import com.grokbookreader.app.translation.ReadingContext
 import com.grokbookreader.app.translation.TextChunker
 import com.grokbookreader.app.util.LanguageCatalog
 import kotlinx.coroutines.CoroutineScope
@@ -30,11 +32,13 @@ class ReaderEngine(
     private val _state = MutableStateFlow(ReaderUiState())
     val state: StateFlow<ReaderUiState> = _state.asStateFlow()
 
-    private var lastOriginalFingerprint: String = ""
-    private var previousPageEnding: String = ""
+    private var lastOriginalText: String = ""
+    private var readingContext: ReadingContext = ReadingContext()
     private var sessionJobActive = false
+    private var sessionOpen = false
 
     var onPlaybackFinished: (() -> Unit)? = null
+    var onSessionInterrupted: (() -> Unit)? = null
     var voices: List<VoiceInfo> = VoiceInfo.FALLBACK
         private set
 
@@ -74,6 +78,7 @@ class ReaderEngine(
     fun setAutoNext(enabled: Boolean) {
         settingsRepository.update { it.copy(autoTurnPage = enabled) }
         _state.update { it.copy(autoNext = enabled) }
+        if (!enabled) onSessionInterrupted?.invoke()
     }
 
     fun toggleCard() {
@@ -83,6 +88,15 @@ class ReaderEngine(
     fun setShowCard(show: Boolean) {
         _state.update { it.copy(showCard = show) }
     }
+
+    fun remainingPlaybackMs(): Long = player.remainingPlaybackMs()
+
+    fun isFinalChunkPlaying(): Boolean = player.isFinalChunkPlaying()
+
+    fun lastPageText(): String = lastOriginalText
+
+    fun isSameAsLastPage(raw: String): Boolean =
+        lastOriginalText.isNotBlank() && PageOverlapDeduper.analyze(lastOriginalText, raw).identical
 
     fun refreshVoices() {
         if (!authSession.isConfigured()) {
@@ -141,16 +155,28 @@ class ReaderEngine(
         scope.launch { translateAndSpeak(text, rememberPage = false) }
     }
 
+    fun prepareIncomingPage(raw: String): String? {
+        val overlap = PageOverlapDeduper.analyze(lastOriginalText, raw)
+        if (overlap.identical) return null
+        return overlap.text.takeIf { it.isNotBlank() }
+    }
+
     suspend fun translateAndSpeak(original: String, rememberPage: Boolean): Boolean {
-        val cleaned = TextChunker.normalize(original)
-        if (cleaned.isBlank()) {
+        val incoming = if (rememberPage && lastOriginalText.isNotBlank()) {
+            prepareIncomingPage(original) ?: run {
+                fail("This page matches the previous page, so reading stopped.")
+                return false
+            }
+        } else {
+            TextChunker.normalize(original)
+        }
+        if (incoming.isBlank()) {
             fail("No readable text was found on this page.")
             return false
         }
-        val fingerprint = TextChunker.fingerprint(cleaned)
-        if (rememberPage && fingerprint.isNotBlank() && fingerprint == lastOriginalFingerprint) {
-            fail("This page matches the previous page, so reading stopped.")
-            return false
+        if (!sessionOpen) {
+            readingContext = ReadingContext()
+            sessionOpen = true
         }
 
         val settings = settingsRepository.current()
@@ -170,34 +196,60 @@ class ReaderEngine(
             it.copy(
                 phase = ReaderPhase.TRANSLATING,
                 status = "Translating with Grok…",
-                originalText = cleaned,
+                originalText = incoming,
                 translatedText = "",
                 error = null,
             )
         }
 
         return try {
-            val translated = withContext(Dispatchers.IO) {
-                api.translate(
-                    token = authSession.getValidAccessToken(),
-                    model = settings.translationModel,
-                    pageText = cleaned,
-                    sourceLanguage = settings.sourceLanguage,
-                    targetLanguage = settings.targetLanguage,
-                    previousContext = previousPageEnding.ifBlank { null },
-                    allowResponsesFallback = settings.authMode == AuthMode.OAUTH,
-                )
-            }
+            val translated = translatePage(incoming)
             if (rememberPage) {
-                lastOriginalFingerprint = fingerprint
-                previousPageEnding = TextChunker.lastSentences(cleaned, 2)
+                rememberSpokenPage(incoming, translated)
             }
-            speakTranslated(translated, cleaned, rememberPage = false)
+            speakTranslated(translated, incoming, rememberPage = false)
             true
         } catch (error: Exception) {
             fail(error.message ?: "Translation failed.")
             false
         }
+    }
+
+    suspend fun prefetchPage(original: String): PrefetchedPage? {
+        val incoming = prepareIncomingPage(original) ?: return null
+        if (!authSession.isConfigured()) return null
+        val translated = translatePage(incoming)
+        val chunks = TextChunker.chunk(translated)
+        if (chunks.isEmpty()) return null
+        val audio = synthesizeChunks(chunks)
+        return PrefetchedPage(
+            originalText = incoming,
+            translatedText = translated,
+            chunks = chunks,
+            audio = audio,
+        )
+    }
+
+    fun playPrefetched(page: PrefetchedPage) {
+        rememberSpokenPage(page.originalText, page.translatedText)
+        sessionJobActive = true
+        sessionOpen = true
+        _state.update {
+            it.copy(
+                phase = ReaderPhase.SYNTHESIZING,
+                status = "Playing next page…",
+                originalText = page.originalText,
+                translatedText = page.translatedText,
+                error = null,
+            )
+        }
+        val settings = settingsRepository.current()
+        player.play(
+            chunks = page.chunks,
+            preparedAudio = page.audio,
+            speed = settings.speechSpeed,
+            synthesize = { chunk -> synthesizeChunk(chunk) },
+        )
     }
 
     fun pauseOrResume() {
@@ -216,14 +268,17 @@ class ReaderEngine(
     fun stop() {
         player.stop()
         sessionJobActive = false
+        sessionOpen = false
+        resetPageMemory()
+        onSessionInterrupted?.invoke()
         _state.update {
             it.copy(phase = ReaderPhase.IDLE, status = "Stopped", error = null)
         }
     }
 
     fun resetPageMemory() {
-        lastOriginalFingerprint = ""
-        previousPageEnding = ""
+        lastOriginalText = ""
+        readingContext = ReadingContext()
     }
 
     fun isBusy(): Boolean {
@@ -246,6 +301,44 @@ class ReaderEngine(
         }
     }
 
+    private suspend fun translatePage(pageText: String): String {
+        val settings = settingsRepository.current()
+        return withContext(Dispatchers.IO) {
+            api.translate(
+                token = authSession.getValidAccessToken(),
+                model = settings.translationModel,
+                pageText = pageText,
+                sourceLanguage = settings.sourceLanguage,
+                targetLanguage = settings.targetLanguage,
+                previousContext = readingContext.previousOriginalTail.ifBlank { null },
+                allowResponsesFallback = settings.authMode == AuthMode.OAUTH,
+                readingContext = readingContext.takeUnless { it.isEmpty },
+            )
+        }
+    }
+
+    private suspend fun synthesizeChunks(chunks: List<String>): List<ByteArray> {
+        return withContext(Dispatchers.IO) {
+            chunks.map { chunk -> synthesizeChunk(chunk) }
+        }
+    }
+
+    private suspend fun synthesizeChunk(chunk: String): ByteArray {
+        val settings = settingsRepository.current()
+        return api.synthesize(
+            token = authSession.getValidAccessToken(),
+            text = chunk,
+            voiceId = settings.voiceId,
+            language = LanguageCatalog.ttsLanguageFor(settings.targetLanguage),
+            speed = settings.speechSpeed,
+        )
+    }
+
+    private fun rememberSpokenPage(original: String, translated: String) {
+        lastOriginalText = original
+        readingContext = readingContext.advance(original, translated)
+    }
+
     private suspend fun speakTranslated(translated: String, original: String, rememberPage: Boolean) {
         val settings = settingsRepository.current()
         val chunks = TextChunker.chunk(translated)
@@ -261,18 +354,15 @@ class ReaderEngine(
                 translatedText = translated,
             )
         }
-        val language = LanguageCatalog.ttsLanguageFor(settings.targetLanguage)
-        player.play(chunks) { chunk ->
-            api.synthesize(
-                token = runBlocking { authSession.getValidAccessToken() },
-                text = chunk,
-                voiceId = settings.voiceId,
-                language = language,
-                speed = settings.speechSpeed,
-            )
-        }
+        player.play(
+            chunks = chunks,
+            speed = settings.speechSpeed,
+            synthesize = { chunk ->
+                runBlocking { synthesizeChunk(chunk) }
+            },
+        )
         if (rememberPage) {
-            lastOriginalFingerprint = TextChunker.fingerprint(original)
+            rememberSpokenPage(original, translated)
         }
     }
 }

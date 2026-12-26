@@ -27,6 +27,10 @@ data class AppSettings(
     val regionTop: Float = 0.10f,
     val regionRight: Float = 0.94f,
     val regionBottom: Float = 0.90f,
+    val pageTurnGesture: PageTurnGesture = PageTurnGesture.SWIPE_LEFT,
+    val pageTurnDelayMs: Long = ReaderSettings.DEFAULT_PAGE_TURN_DELAY_MS,
+    val prefetchNextPage: Boolean = true,
+    val earlyTurnLeadSeconds: Int = ReaderSettings.DEFAULT_EARLY_TURN_LEAD_SECONDS,
 ) {
     fun readingRegion(): ReadingRegion =
         ReadingRegion(regionLeft, regionTop, regionRight, regionBottom).sanitized()

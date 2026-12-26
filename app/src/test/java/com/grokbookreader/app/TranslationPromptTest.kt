@@ -24,6 +24,7 @@ class TranslationPromptTest {
         assertThat(prompt).contains("Do not translate or repeat this context")
         assertThat(prompt).contains("She closed the book and went to sleep.")
         assertThat(prompt).contains("The next morning she opened the letter.")
+        assertThat(prompt).contains("Translate ONLY the new page text")
     }
 
     @Test

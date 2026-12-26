@@ -11,6 +11,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 import com.grokbookreader.app.GrokBookReaderApp
 import com.grokbookreader.app.capture.AccessibilityTextExtractor
 import com.grokbookreader.app.capture.TextNode
+import com.grokbookreader.app.data.PageTurnGesture
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
@@ -71,15 +72,23 @@ class ReaderAccessibilityService : AccessibilityService() {
         )
     }
 
-    suspend fun swipeToNextPage(): Boolean = suspendCancellableCoroutine { cont ->
+    suspend fun swipeToNextPage(): Boolean = turnPage(
+        GrokBookReaderApp.instance.settingsRepository.current().pageTurnGesture,
+    )
+
+    suspend fun turnPage(gestureType: PageTurnGesture): Boolean = suspendCancellableCoroutine { cont ->
         val metrics = resources.displayMetrics
-        val width = metrics.widthPixels.toFloat()
-        val height = metrics.heightPixels.toFloat()
+        val spec = gestureType.spec(
+            screenWidth = metrics.widthPixels,
+            screenHeight = metrics.heightPixels,
+            statusBarPx = statusBarHeight(),
+            navBarPx = navigationBarHeight(),
+        )
         val path = Path().apply {
-            moveTo(width * 0.86f, height * 0.52f)
-            lineTo(width * 0.14f, height * 0.52f)
+            moveTo(spec.startX, spec.startY)
+            lineTo(spec.endX, spec.endY)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 280)
+        val stroke = GestureDescription.StrokeDescription(path, 0, spec.durationMs)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         val dispatched = dispatchGesture(
             gesture,

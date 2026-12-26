@@ -2,6 +2,7 @@ package com.grokbookreader.app.network
 
 import com.grokbookreader.app.auth.AuthMode
 import com.grokbookreader.app.data.VoiceInfo
+import com.grokbookreader.app.translation.ReadingContext
 import com.grokbookreader.app.translation.TranslationPrompt
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -120,6 +121,7 @@ class GrokApiClient(
         targetLanguage: String,
         previousContext: String?,
         allowResponsesFallback: Boolean,
+        readingContext: ReadingContext? = null,
     ): String {
         return try {
             translateWithChatCompletions(
@@ -129,6 +131,7 @@ class GrokApiClient(
                 sourceLanguage = sourceLanguage,
                 targetLanguage = targetLanguage,
                 previousContext = previousContext,
+                readingContext = readingContext,
             )
         } catch (error: GrokApiException) {
             if (!allowResponsesFallback) throw error
@@ -140,6 +143,7 @@ class GrokApiClient(
                     sourceLanguage = sourceLanguage,
                     targetLanguage = targetLanguage,
                     previousContext = previousContext,
+                    readingContext = readingContext,
                 )
             } catch (fallback: GrokApiException) {
                 throw GrokApiException(
@@ -201,6 +205,7 @@ class GrokApiClient(
         sourceLanguage: String,
         targetLanguage: String,
         previousContext: String?,
+        readingContext: ReadingContext? = null,
     ): String {
         val payload = JSONObject()
             .put("model", model)
@@ -223,6 +228,7 @@ class GrokApiClient(
                                     sourceLanguage = sourceLanguage,
                                     targetLanguage = targetLanguage,
                                     previousContext = previousContext,
+                                    readingContext = readingContext,
                                 ),
                             ),
                     ),
@@ -256,6 +262,7 @@ class GrokApiClient(
         sourceLanguage: String,
         targetLanguage: String,
         previousContext: String?,
+        readingContext: ReadingContext? = null,
     ): String {
         val payload = JSONObject()
             .put("model", model)
@@ -268,6 +275,7 @@ class GrokApiClient(
                     sourceLanguage = sourceLanguage,
                     targetLanguage = targetLanguage,
                     previousContext = previousContext,
+                    readingContext = readingContext,
                 ),
             )
 

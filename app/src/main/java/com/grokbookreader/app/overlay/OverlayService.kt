@@ -31,7 +31,10 @@ import com.grokbookreader.app.capture.ReadingRegion
 import com.grokbookreader.app.capture.ScreenCaptureManager
 import com.grokbookreader.app.capture.ScreenCapturePermissionActivity
 import com.grokbookreader.app.data.CaptureMode
+import com.grokbookreader.app.playback.PrefetchTrigger
+import com.grokbookreader.app.playback.PrefetchedPage
 import com.grokbookreader.app.playback.ReaderEngine
+import com.grokbookreader.app.playback.ReaderPhase
 import com.grokbookreader.app.translation.TextChunker
 import com.grokbookreader.app.ui.theme.GrokBookReaderTheme
 import kotlinx.coroutines.CoroutineScope
@@ -54,6 +57,11 @@ class OverlayService : Service() {
     private var regionView: ComposeView? = null
     private var regionOwner: OverlayLifecycleOwner? = null
     private var readJob: Job? = null
+    private var prefetchJob: Job? = null
+    private var monitorJob: Job? = null
+    private var prefetchedPage: PrefetchedPage? = null
+    private var prefetchTriggered = false
+    private var prefetchTurnedPage = false
     private var autoLoop = false
 
     override fun onCreate() {
@@ -64,7 +72,8 @@ class OverlayService : Service() {
         engine = app.readerEngine
         captureManager = ScreenCaptureManager(this)
         engine.setAutoNext(app.settingsRepository.current().autoTurnPage)
-        engine.onPlaybackFinished = { maybeAutoNext() }
+        engine.onPlaybackFinished = { onCurrentPageFinished() }
+        engine.onSessionInterrupted = { cancelPrefetch() }
         createChannels()
         startAsForeground(includeProjection = pendingProjection != null)
         pendingProjection?.let { (code, data) ->
@@ -103,7 +112,10 @@ class OverlayService : Service() {
                 }
             }
             ACTION_PLAY_PAUSE -> engine.pauseOrResume()
-            ACTION_STOP_PLAYBACK -> engine.stop()
+            ACTION_STOP_PLAYBACK -> {
+                cancelPrefetch()
+                engine.stop()
+            }
             ACTION_READ_PAGE -> readPage()
             ACTION_SELECT_REGION -> showRegionSelector()
         }
@@ -115,8 +127,10 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         readJob?.cancel()
+        cancelPrefetch()
         autoLoop = false
         engine.onPlaybackFinished = null
+        engine.onSessionInterrupted = null
         engine.stop()
         engine.setOverlayRunning(false)
         hideRegionSelector()
@@ -283,6 +297,7 @@ class OverlayService : Service() {
 
     fun readPage() {
         if (readJob?.isActive == true) return
+        cancelPrefetch()
         autoLoop = engine.state.value.autoNext
         readJob = scope.launch { readCurrentPage() }
     }
@@ -300,11 +315,13 @@ class OverlayService : Service() {
         val started = engine.translateAndSpeak(page.text, rememberPage = true)
         if (!started) {
             autoLoop = false
+        } else {
+            startPrefetchMonitor()
         }
         updateNotification()
     }
 
-    private suspend fun capturePage(mode: CaptureMode): CapturedPage? {
+    private suspend fun capturePage(mode: CaptureMode, silent: Boolean = false): CapturedPage? {
         val accessibilityText = if (mode != CaptureMode.OCR_ONLY) {
             ReaderAccessibilityService.instance?.extractVisibleText().orEmpty()
         } else {
@@ -317,7 +334,7 @@ class OverlayService : Service() {
         if (mode == CaptureMode.AUTO && accessibilityOk) {
             return CapturedPage(accessibilityText, CaptureSource.ACCESSIBILITY)
         }
-        val ocrText = captureWithOcr()
+        val ocrText = captureWithOcr(silent = silent)
         if (!ocrText.isNullOrBlank()) {
             return CapturedPage(ocrText, CaptureSource.OCR)
         }
@@ -327,10 +344,12 @@ class OverlayService : Service() {
         return null
     }
 
-    private suspend fun captureWithOcr(): String? {
+    private suspend fun captureWithOcr(silent: Boolean = false): String? {
         if (!captureManager.isReady) {
-            startActivity(ScreenCapturePermissionActivity.intent(this))
-            engine.fail("Grant Screen Capture, then tap Read again.")
+            if (!silent) {
+                startActivity(ScreenCapturePermissionActivity.intent(this))
+                engine.fail("Grant Screen Capture, then tap Read again.")
+            }
             return null
         }
         val density = resources.displayMetrics.density
@@ -351,11 +370,98 @@ class OverlayService : Service() {
                 captureManager.captureAndRecognize(status, nav, region)
             }
         } catch (error: Exception) {
-            engine.fail(error.message ?: "OCR capture failed.")
+            if (!silent) {
+                engine.fail(error.message ?: "OCR capture failed.")
+            }
             null
         } finally {
             setOverlayHiddenForCapture(false)
         }
+    }
+
+    private fun startPrefetchMonitor() {
+        monitorJob?.cancel()
+        prefetchTriggered = false
+        prefetchTurnedPage = false
+        prefetchedPage = null
+        val settings = (application as GrokBookReaderApp).settingsRepository.current()
+        if (!autoLoop || !engine.state.value.autoNext || !settings.prefetchNextPage) return
+        monitorJob = scope.launch {
+            while (true) {
+                val phase = engine.state.value.phase
+                val playing = phase == ReaderPhase.PLAYING
+                if (PrefetchTrigger.shouldStart(
+                        autoNext = autoLoop && engine.state.value.autoNext,
+                        prefetchEnabled = settings.prefetchNextPage,
+                        alreadyTriggered = prefetchTriggered,
+                        remainingMs = engine.remainingPlaybackMs(),
+                        leadSeconds = settings.earlyTurnLeadSeconds,
+                        playing = playing,
+                    )
+                ) {
+                    prefetchTriggered = true
+                    startPrefetch()
+                    break
+                }
+                if (phase == ReaderPhase.IDLE || phase == ReaderPhase.ERROR) break
+                delay(250)
+            }
+        }
+    }
+
+    private fun startPrefetch() {
+        if (prefetchJob?.isActive == true) return
+        prefetchJob = scope.launch {
+            val app = application as GrokBookReaderApp
+            val settings = app.settingsRepository.current()
+            val service = ReaderAccessibilityService.instance
+            if (service == null) {
+                autoLoop = false
+                return@launch
+            }
+            val turned = service.turnPage(settings.pageTurnGesture)
+            if (!turned) return@launch
+            prefetchTurnedPage = true
+            delay(settings.pageTurnDelayMs)
+            val page = capturePage(settings.captureMode, silent = true)
+            if (page == null || page.text.isBlank()) return@launch
+            if (engine.isSameAsLastPage(page.text)) {
+                autoLoop = false
+                return@launch
+            }
+            prefetchedPage = runCatching { engine.prefetchPage(page.text) }.getOrNull()
+        }
+    }
+
+    private fun onCurrentPageFinished() {
+        monitorJob?.cancel()
+        if (!autoLoop || !engine.state.value.autoNext) return
+        val settings = (application as GrokBookReaderApp).settingsRepository.current()
+        if (settings.prefetchNextPage && prefetchTriggered) {
+            readJob = scope.launch {
+                prefetchJob?.join()
+                val ready = prefetchedPage
+                prefetchedPage = null
+                if (ready != null) {
+                    prefetchTriggered = false
+                    prefetchTurnedPage = false
+                    engine.playPrefetched(ready)
+                    startPrefetchMonitor()
+                    updateNotification()
+                    return@launch
+                }
+                if (!autoLoop) return@launch
+                if (prefetchTurnedPage) {
+                    prefetchTurnedPage = false
+                    prefetchTriggered = false
+                    readCurrentPage()
+                } else {
+                    maybeAutoNext()
+                }
+            }
+            return
+        }
+        maybeAutoNext()
     }
 
     private fun maybeAutoNext() {
@@ -368,15 +474,26 @@ class OverlayService : Service() {
         }
         readJob = scope.launch {
             engine.markCapturing()
-            val swiped = service.swipeToNextPage()
-            if (!swiped) {
+            val settings = (application as GrokBookReaderApp).settingsRepository.current()
+            val turned = service.turnPage(settings.pageTurnGesture)
+            if (!turned) {
                 engine.fail("Could not turn the page.")
                 autoLoop = false
                 return@launch
             }
-            delay(1100)
+            delay(settings.pageTurnDelayMs)
             readCurrentPage()
         }
+    }
+
+    private fun cancelPrefetch() {
+        monitorJob?.cancel()
+        monitorJob = null
+        prefetchJob?.cancel()
+        prefetchJob = null
+        prefetchedPage = null
+        prefetchTriggered = false
+        prefetchTurnedPage = false
     }
 
     private fun createChannels() {

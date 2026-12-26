@@ -33,6 +33,8 @@ import com.grokbookreader.app.auth.AuthMode
 import com.grokbookreader.app.auth.DeviceLoginState
 import com.grokbookreader.app.data.AppSettings
 import com.grokbookreader.app.data.CaptureMode
+import com.grokbookreader.app.data.PageTurnGesture
+import com.grokbookreader.app.data.ReaderSettings
 import com.grokbookreader.app.data.VoiceInfo
 import com.grokbookreader.app.util.LanguageCatalog
 
@@ -189,12 +191,51 @@ fun SettingsScreen(
             onSelect = { name -> onSettingsChange { it.copy(captureMode = CaptureMode.valueOf(name)) } },
         )
 
-        ToggleRow("Auto-turn page", settings.autoTurnPage) { checked ->
-            onSettingsChange { it.copy(autoTurnPage = checked) }
-        }
         ToggleRow("Show original text on card", settings.showOriginalText) { checked ->
             onSettingsChange { it.copy(showOriginalText = checked) }
         }
+
+        Text("Page Turning", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            "Choose how Auto-next turns the page, how long to wait for the new page to settle, and whether to prefetch the next page before the current audio finishes.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        ToggleRow("Auto-turn page", settings.autoTurnPage) { checked ->
+            onSettingsChange { it.copy(autoTurnPage = checked) }
+        }
+        DropdownField(
+            label = "Page-turn gesture",
+            value = settings.pageTurnGesture.label,
+            options = PageTurnGesture.entries.map { it.label to it.name },
+            onSelect = { name -> onSettingsChange { it.copy(pageTurnGesture = PageTurnGesture.fromStored(name)) } },
+        )
+        Text(
+            "Settle timeout: ${"%.1f".format(settings.pageTurnDelayMs / 1000f)}s",
+            fontWeight = FontWeight.SemiBold,
+        )
+        Slider(
+            value = settings.pageTurnDelayMs.toFloat(),
+            onValueChange = { value ->
+                onSettingsChange { it.copy(pageTurnDelayMs = ReaderSettings.sanitizeDelayMs(value.toLong())) }
+            },
+            valueRange = ReaderSettings.MIN_PAGE_TURN_DELAY_MS.toFloat()..ReaderSettings.MAX_PAGE_TURN_DELAY_MS.toFloat(),
+            steps = 26,
+        )
+        ToggleRow("Prefetch next page early", settings.prefetchNextPage) { checked ->
+            onSettingsChange { it.copy(prefetchNextPage = checked) }
+        }
+        Text(
+            "Early turn lead time: ${settings.earlyTurnLeadSeconds}s",
+            fontWeight = FontWeight.SemiBold,
+        )
+        Slider(
+            value = settings.earlyTurnLeadSeconds.toFloat(),
+            onValueChange = { value ->
+                onSettingsChange { it.copy(earlyTurnLeadSeconds = value.toInt()) }
+            },
+            valueRange = ReaderSettings.MIN_EARLY_TURN_LEAD_SECONDS.toFloat()..ReaderSettings.MAX_EARLY_TURN_LEAD_SECONDS.toFloat(),
+            steps = 14,
+        )
 
         Text("Reading Region", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(

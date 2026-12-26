@@ -18,7 +18,7 @@ class SettingsRepository(context: Context) {
     fun current(): AppSettings = _settings.value
 
     fun update(transform: (AppSettings) -> AppSettings) {
-        val next = transform(_settings.value)
+        val next = ReaderSettings.sanitize(transform(_settings.value))
         persist(next)
         _settings.value = next
     }
@@ -30,7 +30,7 @@ class SettingsRepository(context: Context) {
         val authMode = runCatching {
             AuthMode.valueOf(prefs.getString(KEY_AUTH_MODE, AuthMode.OAUTH.name) ?: AuthMode.OAUTH.name)
         }.getOrDefault(AuthMode.OAUTH)
-        return AppSettings(
+        return ReaderSettings.sanitize(AppSettings(
             sourceLanguage = prefs.getString(KEY_SOURCE, "en") ?: "en",
             targetLanguage = prefs.getString(KEY_TARGET, "vi") ?: "vi",
             translationModel = prefs.getString(KEY_MODEL, "grok-4.20-non-reasoning") ?: "grok-4.20-non-reasoning",
@@ -48,27 +48,36 @@ class SettingsRepository(context: Context) {
             regionTop = prefs.getFloat(KEY_REGION_TOP, 0.10f),
             regionRight = prefs.getFloat(KEY_REGION_RIGHT, 0.94f),
             regionBottom = prefs.getFloat(KEY_REGION_BOTTOM, 0.90f),
-        )
+            pageTurnGesture = PageTurnGesture.fromStored(prefs.getString(KEY_PAGE_TURN_GESTURE, PageTurnGesture.SWIPE_LEFT.name)),
+            pageTurnDelayMs = prefs.getLong(KEY_PAGE_TURN_DELAY, ReaderSettings.DEFAULT_PAGE_TURN_DELAY_MS),
+            prefetchNextPage = prefs.getBoolean(KEY_PREFETCH_NEXT, true),
+            earlyTurnLeadSeconds = prefs.getInt(KEY_EARLY_TURN_LEAD, ReaderSettings.DEFAULT_EARLY_TURN_LEAD_SECONDS),
+        ))
     }
 
     private fun persist(settings: AppSettings) {
+        val safe = ReaderSettings.sanitize(settings)
         prefs.edit()
-            .putString(KEY_SOURCE, settings.sourceLanguage)
-            .putString(KEY_TARGET, settings.targetLanguage)
-            .putString(KEY_MODEL, settings.translationModel)
-            .putString(KEY_VOICE, settings.voiceId)
-            .putFloat(KEY_SPEED, settings.speechSpeed.coerceIn(0.7f, 1.5f))
-            .putString(KEY_CAPTURE, settings.captureMode.name)
-            .putBoolean(KEY_AUTO_NEXT, settings.autoTurnPage)
-            .putBoolean(KEY_SHOW_OVERLAY, settings.showTranslationOverlay)
-            .putBoolean(KEY_SHOW_ORIGINAL, settings.showOriginalText)
-            .putString(KEY_AUTH_MODE, settings.authMode.name)
-            .putString(KEY_CLIENT_ID, settings.oauthClientId.ifBlank { XaiOAuthClient.DEFAULT_CLIENT_ID })
-            .putBoolean(KEY_USE_REGION, settings.useCustomRegion)
-            .putFloat(KEY_REGION_LEFT, settings.regionLeft)
-            .putFloat(KEY_REGION_TOP, settings.regionTop)
-            .putFloat(KEY_REGION_RIGHT, settings.regionRight)
-            .putFloat(KEY_REGION_BOTTOM, settings.regionBottom)
+            .putString(KEY_SOURCE, safe.sourceLanguage)
+            .putString(KEY_TARGET, safe.targetLanguage)
+            .putString(KEY_MODEL, safe.translationModel)
+            .putString(KEY_VOICE, safe.voiceId)
+            .putFloat(KEY_SPEED, safe.speechSpeed)
+            .putString(KEY_CAPTURE, safe.captureMode.name)
+            .putBoolean(KEY_AUTO_NEXT, safe.autoTurnPage)
+            .putBoolean(KEY_SHOW_OVERLAY, safe.showTranslationOverlay)
+            .putBoolean(KEY_SHOW_ORIGINAL, safe.showOriginalText)
+            .putString(KEY_AUTH_MODE, safe.authMode.name)
+            .putString(KEY_CLIENT_ID, safe.oauthClientId.ifBlank { XaiOAuthClient.DEFAULT_CLIENT_ID })
+            .putBoolean(KEY_USE_REGION, safe.useCustomRegion)
+            .putFloat(KEY_REGION_LEFT, safe.regionLeft)
+            .putFloat(KEY_REGION_TOP, safe.regionTop)
+            .putFloat(KEY_REGION_RIGHT, safe.regionRight)
+            .putFloat(KEY_REGION_BOTTOM, safe.regionBottom)
+            .putString(KEY_PAGE_TURN_GESTURE, safe.pageTurnGesture.name)
+            .putLong(KEY_PAGE_TURN_DELAY, safe.pageTurnDelayMs)
+            .putBoolean(KEY_PREFETCH_NEXT, safe.prefetchNextPage)
+            .putInt(KEY_EARLY_TURN_LEAD, safe.earlyTurnLeadSeconds)
             .apply()
     }
 
@@ -90,5 +99,9 @@ class SettingsRepository(context: Context) {
         private const val KEY_REGION_TOP = "region_top"
         private const val KEY_REGION_RIGHT = "region_right"
         private const val KEY_REGION_BOTTOM = "region_bottom"
+        private const val KEY_PAGE_TURN_GESTURE = "page_turn_gesture"
+        private const val KEY_PAGE_TURN_DELAY = "page_turn_delay_ms"
+        private const val KEY_PREFETCH_NEXT = "prefetch_next_page"
+        private const val KEY_EARLY_TURN_LEAD = "early_turn_lead_seconds"
     }
 }
