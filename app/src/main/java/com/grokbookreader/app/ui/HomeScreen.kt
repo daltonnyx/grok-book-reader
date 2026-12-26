@@ -38,12 +38,14 @@ data class PermissionStatus(
 fun HomeScreen(
     permissions: PermissionStatus,
     overlayRunning: Boolean,
-    hasApiKey: Boolean,
+    authConfigured: Boolean,
+    authStatusLabel: String,
     onOpenOverlaySettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onRequestCapture: () -> Unit,
     onRequestNotifications: () -> Unit,
     onToggleOverlay: () -> Unit,
+    onOpenAuthSettings: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -57,16 +59,23 @@ fun HomeScreen(
             "Read English books in Vietnamese over Kindle, Play Books, Moon+ Reader, Libby, PDFs, and browsers. Grok translates each page and reads it aloud.",
             style = MaterialTheme.typography.bodyLarge,
         )
-        if (!hasApiKey) {
+        if (!authConfigured) {
             Card(Modifier.fillMaxWidth()) {
                 Text(
-                    "Add your xAI API key in Settings before reading.",
+                    "Sign in with Grok OAuth or add an API key in Settings before reading.",
                     modifier = Modifier.padding(16.dp),
                     color = MaterialTheme.colorScheme.error,
                 )
             }
         }
         Text("Setup checklist", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        PermissionRow(
+            title = "Grok authentication",
+            detail = authStatusLabel,
+            granted = authConfigured,
+            actionLabel = "Open settings",
+            onAction = onOpenAuthSettings,
+        )
         PermissionRow(
             title = "Display over other apps",
             detail = "Shows the floating Read Page controls.",

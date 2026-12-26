@@ -1,5 +1,6 @@
 package com.grokbookreader.app.network
 
+import com.grokbookreader.app.auth.AuthMode
 import com.grokbookreader.app.data.VoiceInfo
 import com.grokbookreader.app.translation.TranslationPrompt
 import okhttp3.MediaType.Companion.toMediaType
@@ -13,34 +14,78 @@ import java.util.concurrent.TimeUnit
 
 class GrokApiException(message: String, val statusCode: Int? = null) : IOException(message)
 
+data class EndpointCheck(
+    val name: String,
+    val ok: Boolean,
+    val statusCode: Int?,
+    val detail: String,
+)
+
+data class ConnectionTestReport(
+    val authOk: Boolean,
+    val translationOk: Boolean,
+    val ttsOk: Boolean,
+    val checks: List<EndpointCheck>,
+) {
+    fun summary(): String = buildString {
+        append(if (authOk) "Auth succeeded." else "Auth failed.")
+        append(' ')
+        append(if (translationOk) "Translation succeeded." else "Translation failed.")
+        append(' ')
+        append(if (ttsOk) "TTS succeeded." else "TTS failed.")
+        checks.forEach { check ->
+            append('\n')
+            append(check.name)
+            append(": ")
+            if (check.statusCode != null) {
+                append("HTTP ")
+                append(check.statusCode)
+                append(" — ")
+            }
+            append(check.detail)
+        }
+    }
+}
+
 class GrokApiClient(
     private val http: OkHttpClient = defaultClient(),
     private val baseUrl: String = BASE_URL,
 ) {
-    fun testConnection(apiKey: String): String {
-        val request = Request.Builder()
-            .url("$baseUrl/models")
-            .header("Authorization", "Bearer $apiKey")
-            .get()
-            .build()
-        http.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                throw GrokApiException(errorMessage(body, response.code), response.code)
-            }
-            val models = parseModelIds(body)
-            return if (models.isEmpty()) {
-                "Connected to xAI."
-            } else {
-                "Connected. ${models.size} models available."
-            }
-        }
+    fun testConnection(
+        token: String,
+        authMode: AuthMode,
+        model: String,
+        targetLanguage: String,
+        voiceId: String,
+        ttsLanguage: String,
+    ): ConnectionTestReport {
+        val checks = mutableListOf<EndpointCheck>()
+
+        val modelsCheck = getJson("$baseUrl/models", token, "Auth / models")
+        checks += modelsCheck
+
+        val translationCheck = runTranslationCheck(token, authMode, model, targetLanguage)
+        checks += translationCheck
+
+        val voicesCheck = getJson("$baseUrl/tts/voices", token, "TTS voices")
+        checks += voicesCheck
+
+        val ttsCheck = runTtsCheck(token, voiceId, ttsLanguage)
+        checks += ttsCheck
+
+        val credentialRejected = checks.any { it.statusCode == 401 || it.statusCode == 403 }
+        return ConnectionTestReport(
+            authOk = !credentialRejected && (modelsCheck.ok || translationCheck.ok || voicesCheck.ok || ttsCheck.ok),
+            translationOk = translationCheck.ok,
+            ttsOk = ttsCheck.ok,
+            checks = checks,
+        )
     }
 
-    fun listModels(apiKey: String): List<String> {
+    fun listModels(token: String): List<String> {
         val request = Request.Builder()
             .url("$baseUrl/models")
-            .header("Authorization", "Bearer $apiKey")
+            .header("Authorization", "Bearer $token")
             .get()
             .build()
         http.newCall(request).execute().use { response ->
@@ -52,10 +97,10 @@ class GrokApiClient(
         }
     }
 
-    fun listVoices(apiKey: String): List<VoiceInfo> {
+    fun listVoices(token: String): List<VoiceInfo> {
         val request = Request.Builder()
             .url("$baseUrl/tts/voices")
-            .header("Authorization", "Bearer $apiKey")
+            .header("Authorization", "Bearer $token")
             .get()
             .build()
         http.newCall(request).execute().use { response ->
@@ -68,7 +113,89 @@ class GrokApiClient(
     }
 
     fun translate(
-        apiKey: String,
+        token: String,
+        model: String,
+        pageText: String,
+        sourceLanguage: String,
+        targetLanguage: String,
+        previousContext: String?,
+        allowResponsesFallback: Boolean,
+    ): String {
+        return try {
+            translateWithChatCompletions(
+                token = token,
+                model = model,
+                pageText = pageText,
+                sourceLanguage = sourceLanguage,
+                targetLanguage = targetLanguage,
+                previousContext = previousContext,
+            )
+        } catch (error: GrokApiException) {
+            if (!allowResponsesFallback) throw error
+            try {
+                translateWithResponses(
+                    token = token,
+                    model = model,
+                    pageText = pageText,
+                    sourceLanguage = sourceLanguage,
+                    targetLanguage = targetLanguage,
+                    previousContext = previousContext,
+                )
+            } catch (fallback: GrokApiException) {
+                throw GrokApiException(
+                    "Chat Completions failed (${error.statusCode}: ${error.message}). Responses fallback failed (${fallback.statusCode}: ${fallback.message}).",
+                    fallback.statusCode ?: error.statusCode,
+                )
+            }
+        }
+    }
+
+    fun synthesize(
+        token: String,
+        text: String,
+        voiceId: String,
+        language: String,
+        speed: Float,
+    ): ByteArray {
+        val payload = JSONObject()
+            .put("text", text)
+            .put("voice_id", voiceId)
+            .put("language", language)
+            .put(
+                "output_format",
+                JSONObject()
+                    .put("codec", "mp3")
+                    .put("sample_rate", 24000)
+                    .put("bit_rate", 128000),
+            )
+            .put("speed", speed.coerceIn(0.7f, 1.5f).toDouble())
+
+        val request = Request.Builder()
+            .url("$baseUrl/tts")
+            .header("Authorization", "Bearer $token")
+            .header("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody(JSON))
+            .build()
+
+        http.newCall(request).execute().use { response ->
+            val bytes = response.body?.bytes() ?: ByteArray(0)
+            if (!response.isSuccessful) {
+                val message = bytes.toString(Charsets.UTF_8)
+                throw GrokApiException(errorMessage(message, response.code), response.code)
+            }
+            val contentType = response.header("Content-Type").orEmpty()
+            if (contentType.contains("application/json")) {
+                return decodeJsonAudio(bytes.toString(Charsets.UTF_8))
+            }
+            if (bytes.isEmpty()) {
+                throw GrokApiException("Grok TTS returned empty audio.")
+            }
+            return bytes
+        }
+    }
+
+    private fun translateWithChatCompletions(
+        token: String,
         model: String,
         pageText: String,
         sourceLanguage: String,
@@ -103,7 +230,7 @@ class GrokApiClient(
 
         val request = Request.Builder()
             .url("$baseUrl/chat/completions")
-            .header("Authorization", "Bearer $apiKey")
+            .header("Authorization", "Bearer $token")
             .header("Content-Type", "application/json")
             .post(payload.toString().toRequestBody(JSON))
             .build()
@@ -122,47 +249,118 @@ class GrokApiClient(
         }
     }
 
-    fun synthesize(
-        apiKey: String,
-        text: String,
-        voiceId: String,
-        language: String,
-        speed: Float,
-    ): ByteArray {
+    private fun translateWithResponses(
+        token: String,
+        model: String,
+        pageText: String,
+        sourceLanguage: String,
+        targetLanguage: String,
+        previousContext: String?,
+    ): String {
         val payload = JSONObject()
-            .put("text", text)
-            .put("voice_id", voiceId)
-            .put("language", language)
+            .put("model", model)
+            .put("store", false)
+            .put("instructions", TranslationPrompt.systemPrompt(targetLanguage))
             .put(
-                "output_format",
-                JSONObject()
-                    .put("codec", "mp3")
-                    .put("sample_rate", 24000)
-                    .put("bit_rate", 128000),
+                "input",
+                TranslationPrompt.userPrompt(
+                    pageText = pageText,
+                    sourceLanguage = sourceLanguage,
+                    targetLanguage = targetLanguage,
+                    previousContext = previousContext,
+                ),
             )
-            .put("speed", speed.coerceIn(0.7f, 1.5f).toDouble())
 
         val request = Request.Builder()
-            .url("$baseUrl/tts")
-            .header("Authorization", "Bearer $apiKey")
+            .url("$baseUrl/responses")
+            .header("Authorization", "Bearer $token")
             .header("Content-Type", "application/json")
             .post(payload.toString().toRequestBody(JSON))
             .build()
 
         http.newCall(request).execute().use { response ->
-            val bytes = response.body?.bytes() ?: ByteArray(0)
+            val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                val message = bytes.toString(Charsets.UTF_8)
-                throw GrokApiException(errorMessage(message, response.code), response.code)
+                throw GrokApiException(errorMessage(body, response.code), response.code)
             }
-            val contentType = response.header("Content-Type").orEmpty()
-            if (contentType.contains("application/json")) {
-                return decodeJsonAudio(bytes.toString(Charsets.UTF_8))
+            val content = parseResponsesContent(body)
+            val cleaned = TranslationPrompt.stripModelArtifacts(content)
+            if (cleaned.isBlank()) {
+                throw GrokApiException("Grok Responses API returned an empty translation.")
             }
-            if (bytes.isEmpty()) {
-                throw GrokApiException("Grok TTS returned empty audio.")
+            return cleaned
+        }
+    }
+
+    private fun getJson(url: String, token: String, name: String): EndpointCheck {
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        return try {
+            http.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                EndpointCheck(
+                    name = name,
+                    ok = response.isSuccessful,
+                    statusCode = response.code,
+                    detail = if (response.isSuccessful) "OK" else errorMessage(body, response.code),
+                )
             }
-            return bytes
+        } catch (error: Exception) {
+            EndpointCheck(name, false, null, error.message ?: "Request failed.")
+        }
+    }
+
+    private fun runTranslationCheck(
+        token: String,
+        authMode: AuthMode,
+        model: String,
+        targetLanguage: String,
+    ): EndpointCheck {
+        return try {
+            val translated = translate(
+                token = token,
+                model = model,
+                pageText = "Hello.",
+                sourceLanguage = "en",
+                targetLanguage = targetLanguage,
+                previousContext = null,
+                allowResponsesFallback = authMode == AuthMode.OAUTH,
+            )
+            EndpointCheck(
+                name = "Translation",
+                ok = translated.isNotBlank(),
+                statusCode = 200,
+                detail = if (translated.isNotBlank()) "OK" else "Empty translation.",
+            )
+        } catch (error: GrokApiException) {
+            EndpointCheck("Translation", false, error.statusCode, error.message ?: "Translation failed.")
+        } catch (error: Exception) {
+            EndpointCheck("Translation", false, null, error.message ?: "Translation failed.")
+        }
+    }
+
+    private fun runTtsCheck(token: String, voiceId: String, language: String): EndpointCheck {
+        return try {
+            val audio = synthesize(
+                token = token,
+                text = "Xin chào.",
+                voiceId = voiceId,
+                language = language,
+                speed = 1.0f,
+            )
+            EndpointCheck(
+                name = "TTS",
+                ok = audio.isNotEmpty(),
+                statusCode = 200,
+                detail = if (audio.isNotEmpty()) "OK (${audio.size} bytes)" else "Empty audio.",
+            )
+        } catch (error: GrokApiException) {
+            EndpointCheck("TTS", false, error.statusCode, error.message ?: "TTS failed.")
+        } catch (error: Exception) {
+            EndpointCheck("TTS", false, null, error.message ?: "TTS failed.")
         }
     }
 
@@ -195,6 +393,27 @@ class GrokApiClient(
                 }
                 else -> message?.optString("content").orEmpty()
             }
+        }
+
+        fun parseResponsesContent(body: String): String {
+            val json = JSONObject(body)
+            val direct = json.optString("output_text")
+            if (direct.isNotBlank()) return direct
+            val output = json.optJSONArray("output") ?: JSONArray()
+            val builder = StringBuilder()
+            for (i in 0 until output.length()) {
+                val item = output.optJSONObject(i) ?: continue
+                val content = item.optJSONArray("content") ?: continue
+                for (j in 0 until content.length()) {
+                    val part = content.optJSONObject(j) ?: continue
+                    val text = part.optString("text")
+                    if (text.isNotBlank()) {
+                        if (builder.isNotEmpty()) builder.append('\n')
+                        builder.append(text)
+                    }
+                }
+            }
+            return builder.toString()
         }
 
         fun parseVoices(body: String): List<VoiceInfo> {

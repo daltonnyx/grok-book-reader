@@ -1,13 +1,16 @@
 package com.grokbookreader.app.data
 
 import android.content.Context
+import com.grokbookreader.app.auth.AuthMode
+import com.grokbookreader.app.auth.XaiOAuthClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 class SettingsRepository(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    val apiKeyStore = SecureApiKeyStore(context)
+    val credentials = SecureCredentialStore(context)
+    val apiKeyStore = credentials
 
     private val _settings = MutableStateFlow(read())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
@@ -24,6 +27,9 @@ class SettingsRepository(context: Context) {
         val mode = runCatching {
             CaptureMode.valueOf(prefs.getString(KEY_CAPTURE, CaptureMode.AUTO.name) ?: CaptureMode.AUTO.name)
         }.getOrDefault(CaptureMode.AUTO)
+        val authMode = runCatching {
+            AuthMode.valueOf(prefs.getString(KEY_AUTH_MODE, AuthMode.OAUTH.name) ?: AuthMode.OAUTH.name)
+        }.getOrDefault(AuthMode.OAUTH)
         return AppSettings(
             sourceLanguage = prefs.getString(KEY_SOURCE, "en") ?: "en",
             targetLanguage = prefs.getString(KEY_TARGET, "vi") ?: "vi",
@@ -34,6 +40,9 @@ class SettingsRepository(context: Context) {
             autoTurnPage = prefs.getBoolean(KEY_AUTO_NEXT, false),
             showTranslationOverlay = prefs.getBoolean(KEY_SHOW_OVERLAY, true),
             showOriginalText = prefs.getBoolean(KEY_SHOW_ORIGINAL, false),
+            authMode = authMode,
+            oauthClientId = prefs.getString(KEY_CLIENT_ID, XaiOAuthClient.DEFAULT_CLIENT_ID)
+                ?: XaiOAuthClient.DEFAULT_CLIENT_ID,
         )
     }
 
@@ -48,6 +57,8 @@ class SettingsRepository(context: Context) {
             .putBoolean(KEY_AUTO_NEXT, settings.autoTurnPage)
             .putBoolean(KEY_SHOW_OVERLAY, settings.showTranslationOverlay)
             .putBoolean(KEY_SHOW_ORIGINAL, settings.showOriginalText)
+            .putString(KEY_AUTH_MODE, settings.authMode.name)
+            .putString(KEY_CLIENT_ID, settings.oauthClientId.ifBlank { XaiOAuthClient.DEFAULT_CLIENT_ID })
             .apply()
     }
 
@@ -62,5 +73,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_AUTO_NEXT = "auto_turn_page"
         private const val KEY_SHOW_OVERLAY = "show_translation_overlay"
         private const val KEY_SHOW_ORIGINAL = "show_original_text"
+        private const val KEY_AUTH_MODE = "auth_mode"
+        private const val KEY_CLIENT_ID = "oauth_client_id"
     }
 }

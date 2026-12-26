@@ -33,4 +33,12 @@ class GrokApiParsingTest {
             .containsExactly("grok-4.20-non-reasoning", "grok-4.7")
             .inOrder()
     }
+
+    @Test
+    fun parseResponsesContentReadsOutputText() {
+        val body = """
+            {"output":[{"type":"message","content":[{"type":"output_text","text":"Xin chào."}]}]}
+        """.trimIndent()
+        assertThat(GrokApiClient.parseResponsesContent(body)).isEqualTo("Xin chào.")
+    }
 }

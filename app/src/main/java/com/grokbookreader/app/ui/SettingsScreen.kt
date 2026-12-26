@@ -29,6 +29,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.grokbookreader.app.auth.AuthMode
+import com.grokbookreader.app.auth.DeviceLoginState
 import com.grokbookreader.app.data.AppSettings
 import com.grokbookreader.app.data.CaptureMode
 import com.grokbookreader.app.data.VoiceInfo
@@ -42,13 +44,19 @@ fun SettingsScreen(
     voices: List<VoiceInfo>,
     liveModels: List<String>,
     status: String?,
+    oauthSignedIn: Boolean,
+    oauthLoginState: DeviceLoginState,
     onApiKeyChange: (String) -> Unit,
     onSettingsChange: ((AppSettings) -> AppSettings) -> Unit,
     onTestConnection: () -> Unit,
     onPreviewVoice: () -> Unit,
     onRefreshVoices: () -> Unit,
+    onStartOAuthLogin: () -> Unit,
+    onCancelOAuthLogin: () -> Unit,
+    onSignOutOAuth: () -> Unit,
 ) {
     var keyVisible by remember { mutableStateOf(false) }
+    var showAdvanced by remember { mutableStateOf(false) }
     val models = (LanguageCatalog.translationModels + liveModels).distinct()
 
     Column(
@@ -59,19 +67,56 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text("Settings", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        OutlinedTextField(
-            value = apiKey,
-            onValueChange = onApiKeyChange,
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("xAI API key") },
-            visualTransformation = if (keyVisible) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
-            singleLine = true,
-            supportingText = { Text("Stored only on this device. Never hardcoded.") },
+        DropdownField(
+            label = "Authentication Mode",
+            value = when (settings.authMode) {
+                AuthMode.OAUTH -> "Grok OAuth (Device Code)"
+                AuthMode.API_KEY -> "API Key"
+            },
+            options = listOf(
+                "Grok OAuth (Device Code)" to AuthMode.OAUTH.name,
+                "API Key" to AuthMode.API_KEY.name,
+            ),
+            onSelect = { name -> onSettingsChange { it.copy(authMode = AuthMode.valueOf(name)) } },
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+        if (settings.authMode == AuthMode.OAUTH) {
+            OAuthSignInCard(
+                state = oauthLoginState,
+                signedIn = oauthSignedIn,
+                onStartLogin = onStartOAuthLogin,
+                onCancel = onCancelOAuthLogin,
+                onSignOut = onSignOutOAuth,
+            )
+            OutlinedButton(onClick = { showAdvanced = !showAdvanced }) {
+                Text(if (showAdvanced) "Hide advanced OAuth" else "Advanced OAuth")
+            }
+            if (showAdvanced) {
+                OutlinedTextField(
+                    value = settings.oauthClientId,
+                    onValueChange = { value -> onSettingsChange { it.copy(oauthClientId = value) } },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("OAuth client_id override") },
+                    singleLine = true,
+                    supportingText = { Text("Leave the default unless xAI issued a different client.") },
+                )
+            }
+        } else {
+            OutlinedTextField(
+                value = apiKey,
+                onValueChange = onApiKeyChange,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("xAI API key") },
+                visualTransformation = if (keyVisible) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
+                singleLine = true,
+                supportingText = { Text("Stored only on this device. Never hardcoded.") },
+            )
             OutlinedButton(onClick = { keyVisible = !keyVisible }) {
                 Text(if (keyVisible) "Hide key" else "Show key")
             }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = onTestConnection) { Text("Test Connection") }
         }
         if (!status.isNullOrBlank()) {

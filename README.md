@@ -7,7 +7,7 @@ It works over Kindle, Google Play Books, Moon+ Reader, Libby, PDF readers, brows
 ## What you need
 
 - An Android phone running Android 8.0 (API 26) or newer
-- An xAI API key from [https://console.x.ai](https://console.x.ai)
+- Either a Grok / xAI account for OAuth device-code sign-in, or an xAI API key from [https://console.x.ai](https://console.x.ai)
 - The debug APK: `GrokBookReader-debug.apk`
 
 ## Install the APK
@@ -18,8 +18,10 @@ It works over Kindle, Google Play Books, Moon+ Reader, Libby, PDF readers, brows
 
 ## First-time setup
 
-1. Open **Settings** and paste your xAI API key. The key stays on the device.
-2. Tap **Test Connection**.
+1. Open **Settings** and choose an authentication mode:
+   - **Grok OAuth (Device Code)** (default): tap **Sign in with Grok**, copy the code, open the sign-in page, and approve access. Tokens stay on the device and refresh automatically.
+   - **API Key**: paste your xAI API key. The key stays on the device.
+2. Tap **Test Connection**. The result reports whether auth, translation, and TTS succeeded.
 3. Leave the defaults if you want English → Vietnamese:
    - Source language: English
    - Target language: Vietnamese
@@ -63,6 +65,7 @@ The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Privacy
 
-- The xAI API key is stored locally with Android EncryptedSharedPreferences.
+- The xAI API key and OAuth tokens are stored locally with Android EncryptedSharedPreferences.
+- **Sign Out** clears OAuth tokens from this device only.
 - Page text is sent to xAI only when you ask the app to translate or speak.
 - Screen captures are processed on-device with Google ML Kit and are not saved.

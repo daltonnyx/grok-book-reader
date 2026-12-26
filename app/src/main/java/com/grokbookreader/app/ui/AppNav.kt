@@ -17,6 +17,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.grokbookreader.app.auth.DeviceLoginState
 import com.grokbookreader.app.data.AppSettings
 import com.grokbookreader.app.data.VoiceInfo
 import com.grokbookreader.app.playback.ReaderEngine
@@ -30,6 +31,10 @@ fun AppNav(
     voices: List<VoiceInfo>,
     liveModels: List<String>,
     settingsStatus: String?,
+    authConfigured: Boolean,
+    authStatusLabel: String,
+    oauthSignedIn: Boolean,
+    oauthLoginState: DeviceLoginState,
     engine: ReaderEngine,
     onOpenOverlaySettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
@@ -41,6 +46,9 @@ fun AppNav(
     onTestConnection: () -> Unit,
     onPreviewVoice: () -> Unit,
     onRefreshVoices: () -> Unit,
+    onStartOAuthLogin: () -> Unit,
+    onCancelOAuthLogin: () -> Unit,
+    onSignOutOAuth: () -> Unit,
 ) {
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
@@ -79,12 +87,14 @@ fun AppNav(
                 HomeScreen(
                     permissions = permissions,
                     overlayRunning = overlayRunning,
-                    hasApiKey = apiKey.isNotBlank(),
+                    authConfigured = authConfigured,
+                    authStatusLabel = authStatusLabel,
                     onOpenOverlaySettings = onOpenOverlaySettings,
                     onOpenAccessibilitySettings = onOpenAccessibilitySettings,
                     onRequestCapture = onRequestCapture,
                     onRequestNotifications = onRequestNotifications,
                     onToggleOverlay = onToggleOverlay,
+                    onOpenAuthSettings = { navController.navigate("settings") { launchSingleTop = true } },
                 )
             }
             composable("settings") {
@@ -94,11 +104,16 @@ fun AppNav(
                     voices = voices,
                     liveModels = liveModels,
                     status = settingsStatus,
+                    oauthSignedIn = oauthSignedIn,
+                    oauthLoginState = oauthLoginState,
                     onApiKeyChange = onApiKeyChange,
                     onSettingsChange = onSettingsChange,
                     onTestConnection = onTestConnection,
                     onPreviewVoice = onPreviewVoice,
                     onRefreshVoices = onRefreshVoices,
+                    onStartOAuthLogin = onStartOAuthLogin,
+                    onCancelOAuthLogin = onCancelOAuthLogin,
+                    onSignOutOAuth = onSignOutOAuth,
                 )
             }
             composable("test") {

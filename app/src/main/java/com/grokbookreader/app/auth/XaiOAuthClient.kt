@@ -1,0 +1,120 @@
+package com.grokbookreader.app.auth
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+class XaiOAuthClient(
+    private val http: FormHttpClient,
+    private val tokenStore: OAuthTokenStore,
+    private val clock: EpochClock = EpochClock { System.currentTimeMillis() / 1000L },
+    private val sleeper: PollSleeper = PollSleeper { seconds -> delay(seconds * 1000L) },
+    private val refreshMutex: Mutex = Mutex(),
+    private val deviceEndpoint: String = DEVICE_ENDPOINT,
+    private val tokenEndpoint: String = TOKEN_ENDPOINT,
+) {
+    fun hasRefreshableTokens(): Boolean = !tokenStore.load()?.refreshToken.isNullOrBlank()
+
+    fun currentTokens(): OAuthTokens? = tokenStore.load()
+
+    fun signOut() {
+        tokenStore.clear()
+    }
+
+    fun requestDeviceCode(clientId: String): DeviceCodeChallenge {
+        val response = http.postForm(
+            deviceEndpoint,
+            mapOf(
+                "client_id" to clientId,
+                "scope" to SCOPES,
+            ),
+        )
+        if (!response.isSuccessful) {
+            throw XaiAuthException(
+                OAuthJson.parseError(response.body)
+                    ?: "xAI device authorization failed (${response.statusCode}).",
+            )
+        }
+        return OAuthJson.parseDeviceCode(response.body)
+    }
+
+    suspend fun pollForTokens(
+        clientId: String,
+        challenge: DeviceCodeChallenge,
+        isCancelled: () -> Boolean = { false },
+    ): OAuthTokens {
+        val deadline = clock.nowEpochSeconds() + challenge.expiresInSeconds
+        var interval = challenge.intervalSeconds.coerceAtLeast(1L)
+        while (clock.nowEpochSeconds() < deadline) {
+            if (isCancelled()) throw CancellationException("Authorization cancelled")
+            val remaining = (deadline - clock.nowEpochSeconds()).coerceAtLeast(0L)
+            sleeper.sleepSeconds(interval.coerceAtMost(remaining.coerceAtLeast(1L)))
+            if (isCancelled()) throw CancellationException("Authorization cancelled")
+            if (clock.nowEpochSeconds() >= deadline) break
+
+            val response = http.postForm(
+                tokenEndpoint,
+                mapOf(
+                    "grant_type" to DEVICE_CODE_GRANT,
+                    "client_id" to clientId,
+                    "device_code" to challenge.deviceCode,
+                ),
+            )
+            when (val outcome = OAuthJson.classifyPollResponse(response, clock.nowEpochSeconds())) {
+                is DevicePollOutcome.Success -> {
+                    tokenStore.save(outcome.tokens)
+                    return outcome.tokens
+                }
+                DevicePollOutcome.Pending -> continue
+                DevicePollOutcome.SlowDown -> {
+                    interval += 5L
+                    continue
+                }
+                is DevicePollOutcome.Denied -> throw XaiAuthException(outcome.message)
+                is DevicePollOutcome.Expired -> throw XaiAuthException(outcome.message)
+                is DevicePollOutcome.Failed -> throw XaiAuthException(outcome.message)
+            }
+        }
+        throw XaiAuthException("Authorization code expired, please try again")
+    }
+
+    suspend fun getValidAccessToken(clientId: String): String = refreshMutex.withLock {
+        val tokens = tokenStore.load()
+            ?: throw XaiAuthException("Sign in with Grok OAuth in Settings.")
+        val now = clock.nowEpochSeconds()
+        if (tokens.expiresAtEpochSeconds > now + 60L) {
+            return tokens.accessToken
+        }
+        val response = http.postForm(
+            tokenEndpoint,
+            mapOf(
+                "grant_type" to "refresh_token",
+                "client_id" to clientId,
+                "refresh_token" to tokens.refreshToken,
+            ),
+        )
+        if (!response.isSuccessful) {
+            throw XaiAuthException(
+                "Grok OAuth session expired or was revoked. Sign in again in Settings.",
+            )
+        }
+        val refreshed = try {
+            OAuthJson.parseTokens(response.body, clock.nowEpochSeconds(), tokens.refreshToken)
+        } catch (error: Exception) {
+            throw XaiAuthException(
+                "Grok OAuth refresh failed. Sign in again in Settings.",
+            )
+        }
+        tokenStore.save(refreshed)
+        refreshed.accessToken
+    }
+
+    companion object {
+        const val DEVICE_ENDPOINT = "https://auth.x.ai/oauth2/device/code"
+        const val TOKEN_ENDPOINT = "https://auth.x.ai/oauth2/token"
+        const val DEFAULT_CLIENT_ID = "b1a00492-073a-47ea-816f-4c329264a828"
+        const val SCOPES = "openid profile email offline_access grok-cli:access api:access"
+        const val DEVICE_CODE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
+    }
+}

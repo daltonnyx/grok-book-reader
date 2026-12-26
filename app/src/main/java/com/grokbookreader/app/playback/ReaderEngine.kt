@@ -1,6 +1,8 @@
 package com.grokbookreader.app.playback
 
 import android.content.Context
+import com.grokbookreader.app.auth.AuthMode
+import com.grokbookreader.app.auth.AuthSession
 import com.grokbookreader.app.data.SettingsRepository
 import com.grokbookreader.app.data.VoiceInfo
 import com.grokbookreader.app.network.GrokApiClient
@@ -14,12 +16,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 class ReaderEngine(
     context: Context,
     private val settingsRepository: SettingsRepository,
     private val api: GrokApiClient,
+    private val authSession: AuthSession,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val player = ChunkedTtsPlayer(context, scope)
@@ -81,28 +85,49 @@ class ReaderEngine(
     }
 
     fun refreshVoices() {
-        val key = settingsRepository.apiKeyStore.getApiKey()
-        if (key.isBlank()) {
+        if (!authSession.isConfigured()) {
             voices = VoiceInfo.FALLBACK
             return
         }
         scope.launch {
             voices = withContext(Dispatchers.IO) {
-                runCatching { api.listVoices(key) }.getOrDefault(VoiceInfo.FALLBACK)
+                runCatching { api.listVoices(authSession.getValidAccessToken()) }
+                    .getOrDefault(VoiceInfo.FALLBACK)
             }
         }
     }
 
     suspend fun testConnection(): String {
-        val key = settingsRepository.apiKeyStore.getApiKey()
-        if (key.isBlank()) return "Enter an xAI API key first."
-        return withContext(Dispatchers.IO) { api.testConnection(key) }
+        if (!authSession.isConfigured()) {
+            return if (authSession.mode() == AuthMode.OAUTH) {
+                "Sign in with Grok OAuth first."
+            } else {
+                "Enter an xAI API key first."
+            }
+        }
+        return withContext(Dispatchers.IO) {
+            val settings = settingsRepository.current()
+            val token = authSession.getValidAccessToken()
+            api.testConnection(
+                token = token,
+                authMode = settings.authMode,
+                model = settings.translationModel,
+                targetLanguage = settings.targetLanguage,
+                voiceId = settings.voiceId,
+                ttsLanguage = LanguageCatalog.ttsLanguageFor(settings.targetLanguage),
+            ).summary()
+        }
     }
 
     suspend fun previewVoice(): String {
         val settings = settingsRepository.current()
-        val key = settingsRepository.apiKeyStore.getApiKey()
-        if (key.isBlank()) return "Enter an xAI API key first."
+        if (!authSession.isConfigured()) {
+            return if (settings.authMode == AuthMode.OAUTH) {
+                "Sign in with Grok OAuth first."
+            } else {
+                "Enter an xAI API key first."
+            }
+        }
         val sample = if (settings.targetLanguage.startsWith("vi")) {
             "Xin chào. Đây là giọng đọc của Grok Book Reader."
         } else {
@@ -129,9 +154,14 @@ class ReaderEngine(
         }
 
         val settings = settingsRepository.current()
-        val key = settingsRepository.apiKeyStore.getApiKey()
-        if (key.isBlank()) {
-            fail("Add your xAI API key in Settings.")
+        if (!authSession.isConfigured()) {
+            fail(
+                if (settings.authMode == AuthMode.OAUTH) {
+                    "Sign in with Grok OAuth in Settings."
+                } else {
+                    "Add your xAI API key in Settings."
+                },
+            )
             return false
         }
 
@@ -150,12 +180,13 @@ class ReaderEngine(
         return try {
             val translated = withContext(Dispatchers.IO) {
                 api.translate(
-                    apiKey = key,
+                    token = authSession.getValidAccessToken(),
                     model = settings.translationModel,
                     pageText = cleaned,
                     sourceLanguage = settings.sourceLanguage,
                     targetLanguage = settings.targetLanguage,
                     previousContext = previousPageEnding.ifBlank { null },
+                    allowResponsesFallback = settings.authMode == AuthMode.OAUTH,
                 )
             }
             if (rememberPage) {
@@ -218,7 +249,6 @@ class ReaderEngine(
 
     private suspend fun speakTranslated(translated: String, original: String, rememberPage: Boolean) {
         val settings = settingsRepository.current()
-        val key = settingsRepository.apiKeyStore.getApiKey()
         val chunks = TextChunker.chunk(translated)
         if (chunks.isEmpty()) {
             fail("The translation was empty.")
@@ -236,7 +266,7 @@ class ReaderEngine(
         val language = LanguageCatalog.ttsLanguageFor(settings.targetLanguage)
         player.play(chunks) { chunk ->
             api.synthesize(
-                apiKey = key,
+                token = runBlocking { authSession.getValidAccessToken() },
                 text = chunk,
                 voiceId = settings.voiceId,
                 language = language,
