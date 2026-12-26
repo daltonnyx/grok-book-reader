@@ -66,4 +66,6 @@ data class PrefetchedPage(
     val translatedText: String,
     val chunks: List<String>,
     val audio: List<ByteArray>,
+    val rawCapturedPage: String = "",
+    val deferredFragment: String = "",
 )

@@ -299,10 +299,10 @@ class OverlayService : Service() {
         if (readJob?.isActive == true) return
         cancelPrefetch()
         autoLoop = engine.state.value.autoNext
-        readJob = scope.launch { readCurrentPage() }
+        readJob = scope.launch { readCurrentPage(continuation = false) }
     }
 
-    private suspend fun readCurrentPage() {
+    private suspend fun readCurrentPage(continuation: Boolean = false) {
         val app = application as GrokBookReaderApp
         val settings = app.settingsRepository.current()
         engine.markCapturing()
@@ -312,8 +312,14 @@ class OverlayService : Service() {
             autoLoop = false
             return
         }
-        val started = engine.translateAndSpeak(page.text, rememberPage = true)
-        if (!started) {
+        val started = engine.translateAndSpeak(
+            original = page.text,
+            rememberPage = true,
+            continuation = continuation,
+        )
+        if (engine.consumeEndOfBookFlush()) {
+            autoLoop = false
+        } else if (!started) {
             autoLoop = false
         } else {
             startPrefetchMonitor()
@@ -425,21 +431,35 @@ class OverlayService : Service() {
             delay(settings.pageTurnDelayMs)
             val page = capturePage(settings.captureMode, silent = true)
             if (page == null || page.text.isBlank()) return@launch
-            if (engine.isSameAsLastPage(page.text)) {
-                autoLoop = false
-                return@launch
-            }
             prefetchedPage = runCatching { engine.prefetchPage(page.text) }.getOrNull()
+            if (prefetchedPage == null && engine.isSameAsLastPage(page.text) && !engine.hasPendingEndOfBookFlush()) {
+                autoLoop = false
+            }
         }
     }
 
     private fun onCurrentPageFinished() {
         monitorJob?.cancel()
+        if (engine.hasPendingEndOfBookFlush()) {
+            readJob = scope.launch {
+                prefetchJob?.join()
+                engine.flushCarryOver()
+                autoLoop = false
+                updateNotification()
+            }
+            return
+        }
         if (!autoLoop || !engine.state.value.autoNext) return
         val settings = (application as GrokBookReaderApp).settingsRepository.current()
         if (settings.prefetchNextPage && prefetchTriggered) {
             readJob = scope.launch {
                 prefetchJob?.join()
+                if (engine.hasPendingEndOfBookFlush()) {
+                    engine.flushCarryOver()
+                    autoLoop = false
+                    updateNotification()
+                    return@launch
+                }
                 val ready = prefetchedPage
                 prefetchedPage = null
                 if (ready != null) {
@@ -454,7 +474,7 @@ class OverlayService : Service() {
                 if (prefetchTurnedPage) {
                     prefetchTurnedPage = false
                     prefetchTriggered = false
-                    readCurrentPage()
+                    readCurrentPage(continuation = true)
                 } else {
                     maybeAutoNext()
                 }
@@ -482,7 +502,7 @@ class OverlayService : Service() {
                 return@launch
             }
             delay(settings.pageTurnDelayMs)
-            readCurrentPage()
+            readCurrentPage(continuation = true)
         }
     }
 

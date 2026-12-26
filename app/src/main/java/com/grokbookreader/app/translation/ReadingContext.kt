@@ -18,15 +18,8 @@ data class ReadingContext(
                 append("\n\nPrevious page translation ending, for tone and pronoun continuity only. Do not repeat this excerpt:\n")
                 append(previousTranslatedTail.trim())
             }
-            if (endedMidSentence) {
-                append("\n\nThe previous page ended mid-sentence")
-                if (unfinishedSnippet.isNotBlank()) {
-                    append(": \"")
-                    append(unfinishedSnippet.trim())
-                    append("\"")
-                }
-                append(". Continue that unfinished sentence naturally so it sounds continuous when read aloud.")
-            }
+            append("\n\nThe previous-page excerpts above are strictly reference context for tone, names, and pronouns. ")
+            append("Never repeat, restate, or re-translate them.")
         }
     }
 

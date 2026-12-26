@@ -20,8 +20,9 @@ object TranslationPrompt {
                 append(" (for Vietnamese, keep forms such as tôi/anh/em/hắn/cô/ông stable unless the source clearly changes them)")
             }
             append(". ")
-            append("If the previous page ended mid-sentence, continue that unfinished sentence naturally so it sounds continuous when read aloud. ")
-            append("Translate only the new page text. Do not repeat the previous page excerpt. ")
+            append("Any previous-page excerpt is strictly reference context for tone, character names, and pronouns. ")
+            append("Never repeat, restate, or re-translate that excerpt. ")
+            append("Translate only the new page text. ")
             append("Do not add markdown symbols, footnotes, titles, labels, or commentary. ")
             append("Output only the translation.")
         }
@@ -47,11 +48,11 @@ object TranslationPrompt {
                 append(formattedContext)
                 append("\n\n")
             } else if (!previousContext.isNullOrBlank()) {
-                append("Previous page ending, for continuity only. Do not translate or repeat this context:\n")
+                append("Previous page ending, strictly as reference context. Never repeat, restate, or re-translate this excerpt:\n")
                 append(previousContext.trim())
                 append("\n\n")
             }
-            append("Translate ONLY the new page text below. Do not repeat the previous page excerpt.\n\n")
+            append("Translate ONLY the new page text below. Never repeat or re-translate the previous page excerpt.\n\n")
             append("Page text:\n")
             append(pageText.trim())
         }

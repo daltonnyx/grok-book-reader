@@ -21,10 +21,11 @@ class TranslationPromptTest {
             targetLanguage = "vi",
             previousContext = "She closed the book and went to sleep.",
         )
-        assertThat(prompt).contains("Do not translate or repeat this context")
+        assertThat(prompt).contains("Never repeat, restate, or re-translate this excerpt")
         assertThat(prompt).contains("She closed the book and went to sleep.")
         assertThat(prompt).contains("The next morning she opened the letter.")
         assertThat(prompt).contains("Translate ONLY the new page text")
+        assertThat(prompt).doesNotContain("Continue that unfinished sentence")
     }
 
     @Test

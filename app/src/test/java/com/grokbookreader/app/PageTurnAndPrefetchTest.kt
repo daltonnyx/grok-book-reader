@@ -112,10 +112,12 @@ class PageTurnAndPrefetchTest {
         )
         assertThat(prompt).contains("Do not translate or repeat this excerpt")
         assertThat(prompt).contains("Translate ONLY the new page text")
-        assertThat(prompt).contains("ended mid-sentence")
+        assertThat(prompt).contains("Never repeat, restate, or re-translate")
+        assertThat(prompt).doesNotContain("ended mid-sentence")
+        assertThat(prompt).doesNotContain("Continue that unfinished sentence")
         assertThat(prompt).contains("walked into the quiet room.")
         assertThat(TranslationPrompt.systemPrompt("vi")).contains("tôi/anh/em/hắn/cô/ông")
-        assertThat(TranslationPrompt.systemPrompt("vi")).contains("Do not repeat the previous page excerpt")
+        assertThat(TranslationPrompt.systemPrompt("vi")).contains("Never repeat, restate, or re-translate")
     }
 
     @Test

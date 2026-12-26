@@ -3,7 +3,6 @@ package com.grokbookreader.app.playback
 import android.content.Context
 import com.grokbookreader.app.auth.AuthMode
 import com.grokbookreader.app.auth.AuthSession
-import com.grokbookreader.app.capture.PageOverlapDeduper
 import com.grokbookreader.app.data.SettingsRepository
 import com.grokbookreader.app.data.VoiceInfo
 import com.grokbookreader.app.network.GrokApiClient
@@ -34,8 +33,10 @@ class ReaderEngine(
 
     private var lastOriginalText: String = ""
     private var readingContext: ReadingContext = ReadingContext()
+    private var carryOver = CarryOverSession()
     private var sessionJobActive = false
     private var sessionOpen = false
+    private var pendingEndOfBookFlush = false
 
     var onPlaybackFinished: (() -> Unit)? = null
     var onSessionInterrupted: (() -> Unit)? = null
@@ -78,7 +79,11 @@ class ReaderEngine(
     fun setAutoNext(enabled: Boolean) {
         settingsRepository.update { it.copy(autoTurnPage = enabled) }
         _state.update { it.copy(autoNext = enabled) }
-        if (!enabled) onSessionInterrupted?.invoke()
+        if (!enabled) {
+            carryOver = carryOver.clearCarryOver()
+            pendingEndOfBookFlush = false
+            onSessionInterrupted?.invoke()
+        }
     }
 
     fun toggleCard() {
@@ -95,8 +100,19 @@ class ReaderEngine(
 
     fun lastPageText(): String = lastOriginalText
 
+    fun pendingCarryOverFragment(): String = carryOver.pendingCarryOverFragment
+
+    fun consumeEndOfBookFlush(): Boolean {
+        val pending = pendingEndOfBookFlush
+        pendingEndOfBookFlush = false
+        return pending
+    }
+
+    fun hasPendingEndOfBookFlush(): Boolean = pendingEndOfBookFlush
+
     fun isSameAsLastPage(raw: String): Boolean =
-        lastOriginalText.isNotBlank() && PageOverlapDeduper.analyze(lastOriginalText, raw).identical
+        carryOver.lastRawCapturedPage.isNotBlank() &&
+            com.grokbookreader.app.capture.PageOverlapDeduper.analyze(carryOver.lastRawCapturedPage, raw).identical
 
     fun refreshVoices() {
         if (!authSession.isConfigured()) {
@@ -155,25 +171,41 @@ class ReaderEngine(
         scope.launch { translateAndSpeak(text, rememberPage = false) }
     }
 
-    fun prepareIncomingPage(raw: String): String? {
-        val overlap = PageOverlapDeduper.analyze(lastOriginalText, raw)
-        if (overlap.identical) return null
-        return overlap.text.takeIf { it.isNotBlank() }
+    fun prepareIncomingPage(raw: String, continuation: Boolean): PreparedPage {
+        val autoNext = settingsRepository.current().autoTurnPage || _state.value.autoNext
+        return if (continuation) {
+            carryOver.prepareContinuation(raw)
+        } else {
+            carryOver.clear().prepareManualRead(raw, autoNext)
+        }
     }
 
-    suspend fun translateAndSpeak(original: String, rememberPage: Boolean): Boolean {
-        val incoming = if (rememberPage && lastOriginalText.isNotBlank()) {
-            prepareIncomingPage(original) ?: run {
-                fail("This page matches the previous page, so reading stopped.")
-                return false
-            }
+    suspend fun translateAndSpeak(
+        original: String,
+        rememberPage: Boolean,
+        continuation: Boolean = false,
+    ): Boolean {
+        val prepared = if (rememberPage) {
+            prepareIncomingPage(original, continuation)
         } else {
-            TextChunker.normalize(original)
+            carryOver.clear().prepareManualRead(original, autoNext = false)
         }
+        if (rememberPage && !prepared.flushCarryOver) {
+            carryOver = prepared.session
+        }
+        if (prepared.endOfBook && !prepared.flushCarryOver) {
+            fail("This page matches the previous page, so reading stopped.")
+            return false
+        }
+        if (prepared.flushCarryOver) {
+            carryOver = carryOver.clearCarryOver()
+        }
+        val incoming = prepared.speakText
         if (incoming.isBlank()) {
             fail("No readable text was found on this page.")
             return false
         }
+        pendingEndOfBookFlush = prepared.flushCarryOver
         if (!sessionOpen) {
             readingContext = ReadingContext()
             sessionOpen = true
@@ -216,8 +248,13 @@ class ReaderEngine(
     }
 
     suspend fun prefetchPage(original: String): PrefetchedPage? {
-        val incoming = prepareIncomingPage(original) ?: return null
-        if (!authSession.isConfigured()) return null
+        val prepared = carryOver.prepareContinuation(original)
+        if (prepared.endOfBook) {
+            pendingEndOfBookFlush = prepared.flushCarryOver
+            return null
+        }
+        val incoming = prepared.speakText
+        if (incoming.isBlank() || !authSession.isConfigured()) return null
         val translated = translatePage(incoming)
         val chunks = TextChunker.chunk(translated)
         if (chunks.isEmpty()) return null
@@ -227,10 +264,24 @@ class ReaderEngine(
             translatedText = translated,
             chunks = chunks,
             audio = audio,
+            rawCapturedPage = prepared.session.lastRawCapturedPage,
+            deferredFragment = prepared.session.pendingCarryOverFragment,
         )
     }
 
+    suspend fun flushCarryOver(): Boolean {
+        val fragment = carryOver.pendingCarryOverFragment
+        if (fragment.isBlank()) return false
+        carryOver = carryOver.clearCarryOver()
+        pendingEndOfBookFlush = false
+        return translateAndSpeak(fragment, rememberPage = false)
+    }
+
     fun playPrefetched(page: PrefetchedPage) {
+        carryOver = CarryOverSession(
+            lastRawCapturedPage = page.rawCapturedPage.ifBlank { page.originalText },
+            pendingCarryOverFragment = page.deferredFragment,
+        )
         rememberSpokenPage(page.originalText, page.translatedText)
         sessionJobActive = true
         sessionOpen = true
@@ -269,6 +320,7 @@ class ReaderEngine(
         player.stop()
         sessionJobActive = false
         sessionOpen = false
+        pendingEndOfBookFlush = false
         resetPageMemory()
         onSessionInterrupted?.invoke()
         _state.update {
@@ -279,6 +331,7 @@ class ReaderEngine(
     fun resetPageMemory() {
         lastOriginalText = ""
         readingContext = ReadingContext()
+        carryOver = CarryOverSession()
     }
 
     fun isBusy(): Boolean {
