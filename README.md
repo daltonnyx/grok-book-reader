@@ -41,6 +41,7 @@ It works over Kindle, Google Play Books, Moon+ Reader, Libby, PDF readers, brows
 3. Grok translates the page and reads it aloud. Use Play/Pause and Stop at any time.
 4. Tap the subtitle button to show or hide the Vietnamese translation card.
 5. Turn on **Auto-next** for hands-free reading. After a page finishes, the app swipes to the next page and continues. It stops if the next capture matches the previous page, so it will not loop at the end of a book.
+6. Tap **Region** on the floating bar to draw a reading box over the book text. Save it to ignore status bars, headers, page numbers, and footer controls. The same box is used for Accessibility and OCR. **Settings → Reading Region** can enable, redraw, or reset the box. Even without a custom box, standalone page numbers, progress lines, clocks, and short nav labels are skipped.
 
 Capture mode:
 

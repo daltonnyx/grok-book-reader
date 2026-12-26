@@ -2,6 +2,7 @@ package com.grokbookreader.app.data
 
 import com.grokbookreader.app.auth.AuthMode
 import com.grokbookreader.app.auth.XaiOAuthClient
+import com.grokbookreader.app.capture.ReadingRegion
 
 enum class CaptureMode {
     AUTO,
@@ -21,4 +22,31 @@ data class AppSettings(
     val showOriginalText: Boolean = false,
     val authMode: AuthMode = AuthMode.OAUTH,
     val oauthClientId: String = XaiOAuthClient.DEFAULT_CLIENT_ID,
-)
+    val useCustomRegion: Boolean = false,
+    val regionLeft: Float = 0.06f,
+    val regionTop: Float = 0.10f,
+    val regionRight: Float = 0.94f,
+    val regionBottom: Float = 0.90f,
+) {
+    fun readingRegion(): ReadingRegion =
+        ReadingRegion(regionLeft, regionTop, regionRight, regionBottom).sanitized()
+
+    fun withRegion(region: ReadingRegion, enabled: Boolean = true): AppSettings {
+        val safe = region.sanitized()
+        return copy(
+            useCustomRegion = enabled,
+            regionLeft = safe.left,
+            regionTop = safe.top,
+            regionRight = safe.right,
+            regionBottom = safe.bottom,
+        )
+    }
+
+    fun resetReadingRegion(): AppSettings = copy(
+        useCustomRegion = false,
+        regionLeft = 0f,
+        regionTop = 0f,
+        regionRight = 1f,
+        regionBottom = 1f,
+    )
+}

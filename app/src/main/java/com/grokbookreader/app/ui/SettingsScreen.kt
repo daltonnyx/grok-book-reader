@@ -55,6 +55,8 @@ fun SettingsScreen(
     onCancelOAuthLogin: () -> Unit,
     onSignOutOAuth: () -> Unit,
     onCheckOAuthNow: () -> Unit,
+    onSelectRegion: () -> Unit,
+    onResetRegion: () -> Unit,
 ) {
     var keyVisible by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
@@ -195,6 +197,27 @@ fun SettingsScreen(
         }
         ToggleRow("Show original text on card", settings.showOriginalText) { checked ->
             onSettingsChange { it.copy(showOriginalText = checked) }
+        }
+
+        Text("Reading Region", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            "Limit reading to the book text and ignore status bars, headers, page numbers, and footer controls. Open your book, then tap Region on the floating bar or Select Region below.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        ToggleRow("Use custom reading region", settings.useCustomRegion) { checked ->
+            onSettingsChange { it.copy(useCustomRegion = checked) }
+        }
+        Text(
+            text = if (settings.useCustomRegion) {
+                settings.readingRegion().summaryPercent()
+            } else {
+                "Full page"
+            },
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onSelectRegion) { Text("Select Region") }
+            OutlinedButton(onClick = onResetRegion) { Text("Reset to Full Page") }
         }
     }
 }

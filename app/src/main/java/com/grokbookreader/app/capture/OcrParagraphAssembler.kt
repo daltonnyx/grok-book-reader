@@ -24,6 +24,7 @@ object OcrParagraphAssembler {
         val usable = lines.mapNotNull { line ->
             val text = line.text.trim()
             if (text.isBlank()) return@mapNotNull null
+            if (BookChromeFilter.isChromeLine(text)) return@mapNotNull null
             if (line.bottom <= cropTopPx || line.top >= imageHeight - cropBottomPx) return@mapNotNull null
             if (imageWidth > 0 && (line.right - line.left) < imageWidth * 0.08 && text.length < 4) {
                 return@mapNotNull null
@@ -50,6 +51,6 @@ object OcrParagraphAssembler {
         val text = paragraphs.joinToString("\n\n") { paragraph ->
             paragraph.joinToString(" ") { it.text }
         }
-        return TextChunker.normalize(text)
+        return BookChromeFilter.filterExtractedText(TextChunker.normalize(text))
     }
 }

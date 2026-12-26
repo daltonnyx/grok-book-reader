@@ -43,6 +43,11 @@ class SettingsRepository(context: Context) {
             authMode = authMode,
             oauthClientId = prefs.getString(KEY_CLIENT_ID, XaiOAuthClient.DEFAULT_CLIENT_ID)
                 ?: XaiOAuthClient.DEFAULT_CLIENT_ID,
+            useCustomRegion = prefs.getBoolean(KEY_USE_REGION, false),
+            regionLeft = prefs.getFloat(KEY_REGION_LEFT, 0.06f),
+            regionTop = prefs.getFloat(KEY_REGION_TOP, 0.10f),
+            regionRight = prefs.getFloat(KEY_REGION_RIGHT, 0.94f),
+            regionBottom = prefs.getFloat(KEY_REGION_BOTTOM, 0.90f),
         )
     }
 
@@ -59,6 +64,11 @@ class SettingsRepository(context: Context) {
             .putBoolean(KEY_SHOW_ORIGINAL, settings.showOriginalText)
             .putString(KEY_AUTH_MODE, settings.authMode.name)
             .putString(KEY_CLIENT_ID, settings.oauthClientId.ifBlank { XaiOAuthClient.DEFAULT_CLIENT_ID })
+            .putBoolean(KEY_USE_REGION, settings.useCustomRegion)
+            .putFloat(KEY_REGION_LEFT, settings.regionLeft)
+            .putFloat(KEY_REGION_TOP, settings.regionTop)
+            .putFloat(KEY_REGION_RIGHT, settings.regionRight)
+            .putFloat(KEY_REGION_BOTTOM, settings.regionBottom)
             .apply()
     }
 
@@ -75,5 +85,10 @@ class SettingsRepository(context: Context) {
         private const val KEY_SHOW_ORIGINAL = "show_original_text"
         private const val KEY_AUTH_MODE = "auth_mode"
         private const val KEY_CLIENT_ID = "oauth_client_id"
+        private const val KEY_USE_REGION = "use_custom_region"
+        private const val KEY_REGION_LEFT = "region_left"
+        private const val KEY_REGION_TOP = "region_top"
+        private const val KEY_REGION_RIGHT = "region_right"
+        private const val KEY_REGION_BOTTOM = "region_bottom"
     }
 }

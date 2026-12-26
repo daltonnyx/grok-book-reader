@@ -50,6 +50,8 @@ fun AppNav(
     onCancelOAuthLogin: () -> Unit,
     onSignOutOAuth: () -> Unit,
     onCheckOAuthNow: () -> Unit,
+    onSelectRegion: () -> Unit,
+    onResetRegion: () -> Unit,
 ) {
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
@@ -116,6 +118,8 @@ fun AppNav(
                     onCancelOAuthLogin = onCancelOAuthLogin,
                     onSignOutOAuth = onSignOutOAuth,
                     onCheckOAuthNow = onCheckOAuthNow,
+                    onSelectRegion = onSelectRegion,
+                    onResetRegion = onResetRegion,
                 )
             }
             composable("test") {

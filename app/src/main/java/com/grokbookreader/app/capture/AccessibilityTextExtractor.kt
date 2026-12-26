@@ -22,13 +22,19 @@ object AccessibilityTextExtractor {
         ownPackage: String,
         statusBarPx: Int,
         navBarPx: Int,
+        region: PixelRect? = null,
     ): String {
         val usable = nodes.mapNotNull { node ->
             val text = node.text.trim()
             if (!node.visible || text.isBlank()) return@mapNotNull null
             if (node.packageName == ownPackage) return@mapNotNull null
             if (node.packageName != null && node.packageName in systemPackages) return@mapNotNull null
-            if (node.bottom <= statusBarPx || node.top >= screenHeight - navBarPx) return@mapNotNull null
+            if (region != null) {
+                if (!ReadingRegion.nodeInside(node, region)) return@mapNotNull null
+            } else if (node.bottom <= statusBarPx || node.top >= screenHeight - navBarPx) {
+                return@mapNotNull null
+            }
+            if (BookChromeFilter.isChromeLine(text)) return@mapNotNull null
             if (node.height in 1..10 && text.length < 24) return@mapNotNull null
             if (node.clickable && text.length <= 18 && text.lowercase() in tinyLabels) return@mapNotNull null
             if (text.length <= 2 && node.clickable) return@mapNotNull null
@@ -75,6 +81,6 @@ object AccessibilityTextExtractor {
             last = node
         }
         flushLine()
-        return TextChunker.normalize(paragraphs.joinToString("\n\n"))
+        return BookChromeFilter.filterExtractedText(TextChunker.normalize(paragraphs.joinToString("\n\n")))
     }
 }

@@ -16,6 +16,8 @@ import android.view.WindowManager
 import androidx.compose.ui.platform.ComposeView
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
@@ -25,6 +27,7 @@ import com.grokbookreader.app.R
 import com.grokbookreader.app.accessibility.ReaderAccessibilityService
 import com.grokbookreader.app.capture.CaptureSource
 import com.grokbookreader.app.capture.CapturedPage
+import com.grokbookreader.app.capture.ReadingRegion
 import com.grokbookreader.app.capture.ScreenCaptureManager
 import com.grokbookreader.app.capture.ScreenCapturePermissionActivity
 import com.grokbookreader.app.data.CaptureMode
@@ -48,6 +51,8 @@ class OverlayService : Service() {
     private var overlayView: ComposeView? = null
     private var overlayOwner: OverlayLifecycleOwner? = null
     private var layoutParams: WindowManager.LayoutParams? = null
+    private var regionView: ComposeView? = null
+    private var regionOwner: OverlayLifecycleOwner? = null
     private var readJob: Job? = null
     private var autoLoop = false
 
@@ -70,6 +75,10 @@ class OverlayService : Service() {
         showOverlay()
         engine.setOverlayRunning(true)
         engine.refreshVoices()
+        if (pendingRegionSelector) {
+            pendingRegionSelector = false
+            showRegionSelector()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -96,6 +105,7 @@ class OverlayService : Service() {
             ACTION_PLAY_PAUSE -> engine.pauseOrResume()
             ACTION_STOP_PLAYBACK -> engine.stop()
             ACTION_READ_PAGE -> readPage()
+            ACTION_SELECT_REGION -> showRegionSelector()
         }
         updateNotification()
         return START_STICKY
@@ -109,6 +119,7 @@ class OverlayService : Service() {
         engine.onPlaybackFinished = null
         engine.stop()
         engine.setOverlayRunning(false)
+        hideRegionSelector()
         hideOverlay()
         captureManager.stopProjection()
         engine.setCaptureReady(false)
@@ -140,13 +151,16 @@ class OverlayService : Service() {
             setViewTreeViewModelStoreOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
             setContent {
+                val app = application as GrokBookReaderApp
+                val settings by app.settingsRepository.settings.collectAsStateWithLifecycle()
                 GrokBookReaderTheme {
                     FloatingReaderOverlay(
                         engine = engine,
-                        showOriginal = (application as GrokBookReaderApp)
-                            .settingsRepository.current().showOriginalText,
+                        showOriginal = settings.showOriginalText,
+                        customRegionActive = settings.useCustomRegion,
                         onDrag = { dx, dy -> moveOverlay(dx, dy) },
                         onReadPage = { readPage() },
+                        onSelectRegion = { showRegionSelector() },
                         onClose = { stopSelf() },
                     )
                 }
@@ -161,6 +175,61 @@ class OverlayService : Service() {
         overlayView = null
         overlayOwner?.onDestroy()
         overlayOwner = null
+    }
+
+    fun showRegionSelector() {
+        if (regionView != null) return
+        setOverlayHiddenForCapture(true)
+        val app = application as GrokBookReaderApp
+        val settings = app.settingsRepository.current()
+        val initial = if (settings.useCustomRegion) {
+            settings.readingRegion()
+        } else {
+            ReadingRegion.DEFAULT_INSET
+        }
+        val owner = OverlayLifecycleOwner().also { it.onCreate() }
+        regionOwner = owner
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+        }
+        val view = ComposeView(this).apply {
+            setViewTreeLifecycleOwner(owner)
+            setViewTreeViewModelStoreOwner(owner)
+            setViewTreeSavedStateRegistryOwner(owner)
+            setContent {
+                GrokBookReaderTheme {
+                    RegionSelectorOverlay(
+                        initial = initial,
+                        onSave = { region ->
+                            app.settingsRepository.update { it.withRegion(region, enabled = true) }
+                            hideRegionSelector()
+                        },
+                        onReset = {
+                            app.settingsRepository.update { it.resetReadingRegion() }
+                            hideRegionSelector()
+                        },
+                        onCancel = { hideRegionSelector() },
+                    )
+                }
+            }
+        }
+        regionView = view
+        windowManager.addView(view, params)
+    }
+
+    private fun hideRegionSelector() {
+        regionView?.let { runCatching { windowManager.removeView(it) } }
+        regionView = null
+        regionOwner?.onDestroy()
+        regionOwner = null
+        setOverlayHiddenForCapture(false)
     }
 
     private fun moveOverlay(dx: Float, dy: Float) {
@@ -239,11 +308,13 @@ class OverlayService : Service() {
             .takeIf { it > 0 }
             ?.let { resources.getDimensionPixelSize(it) }
             ?: (48 * density).toInt())
+        val settings = (application as GrokBookReaderApp).settingsRepository.current()
+        val region = if (settings.useCustomRegion) settings.readingRegion() else null
         setOverlayHiddenForCapture(true)
         delay(280)
         return try {
             withContext(Dispatchers.Default) {
-                captureManager.captureAndRecognize(status, nav)
+                captureManager.captureAndRecognize(status, nav, region)
             }
         } catch (error: Exception) {
             engine.fail(error.message ?: "OCR capture failed.")
@@ -360,6 +431,7 @@ class OverlayService : Service() {
         const val ACTION_PLAY_PAUSE = "com.grokbookreader.app.PLAY_PAUSE"
         const val ACTION_STOP_PLAYBACK = "com.grokbookreader.app.STOP_PLAYBACK"
         const val ACTION_READ_PAGE = "com.grokbookreader.app.READ_PAGE"
+        const val ACTION_SELECT_REGION = "com.grokbookreader.app.SELECT_REGION"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
         private const val CHANNEL_OVERLAY = "overlay"
@@ -372,6 +444,9 @@ class OverlayService : Service() {
 
         @Volatile
         private var pendingProjection: Pair<Int, Intent>? = null
+
+        @Volatile
+        private var pendingRegionSelector = false
 
         fun start(context: Context) {
             val intent = Intent(context, OverlayService::class.java)
@@ -401,5 +476,15 @@ class OverlayService : Service() {
         }
 
         fun isRunning(): Boolean = instance != null
+
+        fun requestRegionSelector(context: Context) {
+            val running = instance
+            if (running != null) {
+                running.showRegionSelector()
+                return
+            }
+            pendingRegionSelector = true
+            start(context)
+        }
     }
 }

@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -47,8 +48,10 @@ import com.grokbookreader.app.playback.ReaderPhase
 fun FloatingReaderOverlay(
     engine: ReaderEngine,
     showOriginal: Boolean,
+    customRegionActive: Boolean,
     onDrag: (Float, Float) -> Unit,
     onReadPage: () -> Unit,
+    onSelectRegion: () -> Unit,
     onClose: () -> Unit,
 ) {
     val state by engine.state.collectAsStateWithLifecycle()
@@ -57,7 +60,7 @@ fun FloatingReaderOverlay(
 
     Column(
         modifier = Modifier
-            .widthIn(max = 340.dp)
+            .widthIn(max = 380.dp)
             .padding(4.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -119,6 +122,13 @@ fun FloatingReaderOverlay(
                     }
                     IconButton(onClick = { engine.toggleCard() }) {
                         Icon(Icons.Default.Subtitles, contentDescription = "Toggle translation", tint = Color.White)
+                    }
+                    IconButton(onClick = onSelectRegion) {
+                        Icon(
+                            imageVector = Icons.Default.Crop,
+                            contentDescription = "Region",
+                            tint = if (customRegionActive) Color(0xFFE0A100) else Color.White,
+                        )
                     }
                 }
                 Row(

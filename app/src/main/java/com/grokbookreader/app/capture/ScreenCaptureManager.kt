@@ -53,12 +53,23 @@ class ScreenCaptureManager(private val context: Context) {
     suspend fun captureAndRecognize(
         cropTopPx: Int,
         cropBottomPx: Int,
+        region: ReadingRegion? = null,
     ): String = withContext(Dispatchers.Default) {
         val bitmap = captureBitmap()
         try {
-            val cropped = cropBitmap(bitmap, cropTopPx, cropBottomPx)
+            val crop = if (region != null) {
+                region.toPixelRect(bitmap.width, bitmap.height)
+            } else {
+                PixelRect(
+                    left = 0,
+                    top = cropTopPx.coerceIn(0, bitmap.height - 1),
+                    right = bitmap.width,
+                    bottom = (bitmap.height - cropBottomPx).coerceIn(1, bitmap.height),
+                )
+            }
+            val cropped = cropBitmap(bitmap, crop)
             try {
-                recognize(cropped, cropTopPx, bitmap.height)
+                recognize(cropped)
             } finally {
                 if (cropped !== bitmap) cropped.recycle()
             }
@@ -114,7 +125,7 @@ class ScreenCaptureManager(private val context: Context) {
         }
     }
 
-    private suspend fun recognize(bitmap: Bitmap, cropTopPx: Int, originalHeight: Int): String {
+    private suspend fun recognize(bitmap: Bitmap): String {
         val image = InputImage.fromBitmap(bitmap, 0)
         val result = suspendCancellableCoroutine { cont ->
             recognizer.process(image)
@@ -127,27 +138,28 @@ class ScreenCaptureManager(private val context: Context) {
                 OcrLine(
                     text = line.text,
                     left = box.left,
-                    top = box.top + cropTopPx,
+                    top = box.top,
                     right = box.right,
-                    bottom = box.bottom + cropTopPx,
+                    bottom = box.bottom,
                 )
             }
         }
         return OcrParagraphAssembler.assemble(
             lines = lines,
             imageWidth = bitmap.width,
-            imageHeight = originalHeight,
-            cropTopPx = cropTopPx,
+            imageHeight = bitmap.height,
+            cropTopPx = 0,
             cropBottomPx = 0,
         )
     }
 
-    private fun cropBitmap(bitmap: Bitmap, cropTopPx: Int, cropBottomPx: Int): Bitmap {
-        val top = cropTopPx.coerceIn(0, bitmap.height - 1)
-        val bottom = (bitmap.height - cropBottomPx).coerceIn(top + 1, bitmap.height)
-        val height = bottom - top
-        if (top == 0 && height == bitmap.height) return bitmap
-        return Bitmap.createBitmap(bitmap, 0, top, bitmap.width, height)
+    private fun cropBitmap(bitmap: Bitmap, crop: PixelRect): Bitmap {
+        val left = crop.left.coerceIn(0, bitmap.width - 1)
+        val top = crop.top.coerceIn(0, bitmap.height - 1)
+        val right = crop.right.coerceIn(left + 1, bitmap.width)
+        val bottom = crop.bottom.coerceIn(top + 1, bitmap.height)
+        if (left == 0 && top == 0 && right == bitmap.width && bottom == bitmap.height) return bitmap
+        return Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top)
     }
 
     private fun displayMetrics(): DisplayMetrics {

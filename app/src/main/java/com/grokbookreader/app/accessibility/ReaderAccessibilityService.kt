@@ -8,6 +8,7 @@ import android.os.Build
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.grokbookreader.app.GrokBookReaderApp
 import com.grokbookreader.app.capture.AccessibilityTextExtractor
 import com.grokbookreader.app.capture.TextNode
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -53,6 +54,12 @@ class ReaderAccessibilityService : AccessibilityService() {
         roots.forEach { root ->
             collect(root, nodes, seen)
         }
+        val settings = GrokBookReaderApp.instance.settingsRepository.current()
+        val region = if (settings.useCustomRegion) {
+            settings.readingRegion().toPixelRect(screenWidth, screenHeight)
+        } else {
+            null
+        }
         return AccessibilityTextExtractor.extract(
             nodes = nodes,
             screenWidth = screenWidth,
@@ -60,6 +67,7 @@ class ReaderAccessibilityService : AccessibilityService() {
             ownPackage = packageName,
             statusBarPx = statusBar,
             navBarPx = navBar,
+            region = region,
         )
     }
 

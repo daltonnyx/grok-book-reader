@@ -219,6 +219,17 @@ class MainActivity : ComponentActivity() {
                     onCheckOAuthNow = {
                         app.oauthClient.requestImmediatePoll()
                     },
+                    onSelectRegion = {
+                        if (PermissionHelper.canDrawOverlays(this)) {
+                            OverlayService.requestRegionSelector(this)
+                            moveTaskToBack(true)
+                        } else {
+                            startActivity(PermissionHelper.overlaySettingsIntent(this))
+                        }
+                    },
+                    onResetRegion = {
+                        app.settingsRepository.update { it.resetReadingRegion() }
+                    },
                 )
             }
         }
