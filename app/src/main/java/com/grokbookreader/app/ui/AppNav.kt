@@ -3,6 +3,7 @@ package com.grokbookreader.app.ui
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -20,6 +21,7 @@ import androidx.navigation.compose.rememberNavController
 import com.grokbookreader.app.auth.DeviceLoginState
 import com.grokbookreader.app.data.AppSettings
 import com.grokbookreader.app.data.VoiceInfo
+import com.grokbookreader.app.memory.BookMemoryRepository
 import com.grokbookreader.app.playback.ReaderEngine
 
 @Composable
@@ -36,6 +38,7 @@ fun AppNav(
     oauthSignedIn: Boolean,
     oauthLoginState: DeviceLoginState,
     engine: ReaderEngine,
+    bookMemoryRepository: BookMemoryRepository,
     onOpenOverlaySettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onRequestCapture: () -> Unit,
@@ -65,6 +68,12 @@ fun AppNav(
                     onClick = { navController.navigate("home") { launchSingleTop = true } },
                     icon = { Icon(Icons.Default.Home, contentDescription = "Home") },
                     label = { Text("Home") },
+                )
+                NavigationBarItem(
+                    selected = route == "books",
+                    onClick = { navController.navigate("books") { launchSingleTop = true } },
+                    icon = { Icon(Icons.Default.MenuBook, contentDescription = "Book Memory") },
+                    label = { Text("Books") },
                 )
                 NavigationBarItem(
                     selected = route == "settings",
@@ -98,7 +107,11 @@ fun AppNav(
                     onRequestNotifications = onRequestNotifications,
                     onToggleOverlay = onToggleOverlay,
                     onOpenAuthSettings = { navController.navigate("settings") { launchSingleTop = true } },
+                    onOpenBookMemory = { navController.navigate("books") { launchSingleTop = true } },
                 )
+            }
+            composable("books") {
+                BookMemoryScreen(bookMemoryRepository)
             }
             composable("settings") {
                 SettingsScreen(

@@ -130,7 +130,10 @@ class PageTurnAndPrefetchTest {
         assertThat(prompt).doesNotContain("ended mid-sentence")
         assertThat(prompt).doesNotContain("Continue that unfinished sentence")
         assertThat(prompt).contains("walked into the quiet room.")
-        assertThat(TranslationPrompt.systemPrompt("vi")).contains("tôi/anh/em/hắn/cô/ông")
+        assertThat(TranslationPrompt.systemPrompt("vi")).contains("pronouns, honorifics, and forms of address")
+        assertThat(TranslationPrompt.systemPrompt("vi")).contains("Vietnamese")
+        assertThat(TranslationPrompt.systemPrompt("fr")).contains("French")
+        assertThat(TranslationPrompt.systemPrompt("fr")).doesNotContain("tôi/anh/em/hắn/cô/ông")
         assertThat(TranslationPrompt.systemPrompt("vi")).contains("Never repeat, restate, or re-translate")
     }
 

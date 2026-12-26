@@ -5,6 +5,8 @@ import com.grokbookreader.app.auth.AuthSession
 import com.grokbookreader.app.auth.OkHttpFormClient
 import com.grokbookreader.app.auth.XaiOAuthClient
 import com.grokbookreader.app.data.SettingsRepository
+import com.grokbookreader.app.memory.BookMemoryRepository
+import com.grokbookreader.app.memory.SharedPreferencesBookMemoryPersistence
 import com.grokbookreader.app.network.GrokApiClient
 import com.grokbookreader.app.playback.ReaderEngine
 
@@ -19,6 +21,8 @@ class GrokBookReaderApp : Application() {
         private set
     lateinit var readerEngine: ReaderEngine
         private set
+    lateinit var bookMemoryRepository: BookMemoryRepository
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -30,7 +34,8 @@ class GrokBookReaderApp : Application() {
             tokenStore = settingsRepository.credentials,
         )
         authSession = AuthSession(settingsRepository, settingsRepository.credentials, oauthClient)
-        readerEngine = ReaderEngine(this, settingsRepository, grokApiClient, authSession)
+        bookMemoryRepository = BookMemoryRepository(SharedPreferencesBookMemoryPersistence(this))
+        readerEngine = ReaderEngine(this, settingsRepository, grokApiClient, authSession, bookMemoryRepository)
     }
 
     companion object {

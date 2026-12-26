@@ -1,0 +1,161 @@
+package com.grokbookreader.app.memory
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.UUID
+
+interface BookMemoryPersistence {
+    fun read(): String?
+    fun write(json: String)
+}
+
+class InMemoryBookMemoryPersistence(
+    initial: String? = null,
+) : BookMemoryPersistence {
+    private var stored: String? = initial
+
+    override fun read(): String? = stored
+
+    override fun write(json: String) {
+        stored = json
+    }
+}
+
+class SharedPreferencesBookMemoryPersistence(context: Context) : BookMemoryPersistence {
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    override fun read(): String? = prefs.getString(KEY_SNAPSHOT, null)
+
+    override fun write(json: String) {
+        prefs.edit().putString(KEY_SNAPSHOT, json).apply()
+    }
+
+    companion object {
+        private const val PREFS = "grok_book_memory"
+        private const val KEY_SNAPSHOT = "snapshot_json"
+    }
+}
+
+class BookMemoryRepository(
+    private val persistence: BookMemoryPersistence,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val idFactory: () -> String = { UUID.randomUUID().toString() },
+) {
+    private val mutex = Mutex()
+    private val profileMutexes = mutableMapOf<String, Mutex>()
+    private val _snapshot = MutableStateFlow(loadOrCreate())
+    val snapshot: StateFlow<BookMemorySnapshot> = _snapshot.asStateFlow()
+
+    fun current(): BookMemorySnapshot = _snapshot.value
+
+    fun activeProfile(): BookProfile? = _snapshot.value.activeProfile()
+
+    @Synchronized
+    fun setActive(profileId: String?) {
+        val nextId = profileId?.takeIf { id -> _snapshot.value.profiles.any { it.id == id } }
+        publish(_snapshot.value.copy(activeBookProfileId = nextId))
+    }
+
+    @Synchronized
+    fun createAndActivate(title: String? = null): BookProfile {
+        val profiles = _snapshot.value.profiles
+        val nextTitle = title?.trim().orEmpty().ifBlank { nextBookTitle(profiles) }
+        val profile = BookProfile(
+            id = idFactory(),
+            title = nextTitle,
+            updatedAtMs = clock(),
+        )
+        publish(
+            BookMemorySnapshot(
+                profiles = profiles + profile,
+                activeBookProfileId = profile.id,
+            ),
+        )
+        return profile
+    }
+
+    @Synchronized
+    fun rename(profileId: String, title: String) {
+        val clean = title.trim()
+        if (clean.isBlank()) return
+        updateProfile(profileId) { it.copy(title = clean, updatedAtMs = clock()) }
+    }
+
+    @Synchronized
+    fun delete(profileId: String) {
+        val remaining = _snapshot.value.profiles.filterNot { it.id == profileId }
+        val active = _snapshot.value.activeBookProfileId.takeIf { id -> remaining.any { it.id == id } }
+        profileMutexes.remove(profileId)
+        publish(BookMemorySnapshot(profiles = remaining, activeBookProfileId = active))
+    }
+
+    @Synchronized
+    fun clearMemory(profileId: String) {
+        updateProfile(profileId) { it.cleared(clock()) }
+    }
+
+    @Synchronized
+    fun replaceProfile(profile: BookProfile) {
+        mutate(profile.id) { profile }
+    }
+
+    @Synchronized
+    fun mutate(profileId: String, transform: (BookProfile) -> BookProfile) {
+        updateProfile(profileId) { current ->
+            BookMemoryMerger.enforceCaps(transform(current)).copy(updatedAtMs = clock())
+        }
+    }
+
+    suspend fun applyUpdate(profileId: String, update: BookMemoryUpdate): BookProfile? {
+        val profileMutex = mutex.withLock {
+            profileMutexes.getOrPut(profileId) { Mutex() }
+        }
+        return profileMutex.withLock {
+            synchronized(this) {
+                val current = _snapshot.value.profiles.firstOrNull { it.id == profileId } ?: return@synchronized null
+                val merged = BookMemoryMerger.merge(current, update, clock())
+                updateProfile(profileId) { merged }
+                merged
+            }
+        }
+    }
+
+    private fun updateProfile(profileId: String, transform: (BookProfile) -> BookProfile) {
+        val snapshot = _snapshot.value
+        val profiles = snapshot.profiles.map { profile ->
+            if (profile.id == profileId) transform(profile) else profile
+        }
+        publish(snapshot.copy(profiles = profiles))
+    }
+
+    private fun loadOrCreate(): BookMemorySnapshot {
+        val decoded = BookMemoryJson.decode(persistence.read())
+        if (decoded != null && decoded.profiles.isNotEmpty()) {
+            return decoded
+        }
+        val profile = BookProfile(
+            id = idFactory(),
+            title = BookMemoryLimits.DEFAULT_TITLE,
+            updatedAtMs = clock(),
+        )
+        val created = BookMemorySnapshot(profiles = listOf(profile), activeBookProfileId = profile.id)
+        persistence.write(BookMemoryJson.encode(created))
+        return created
+    }
+
+    private fun publish(snapshot: BookMemorySnapshot) {
+        persistence.write(BookMemoryJson.encode(snapshot))
+        _snapshot.value = snapshot
+    }
+
+    private fun nextBookTitle(profiles: List<BookProfile>): String {
+        var index = profiles.size + 1
+        val titles = profiles.map { it.title.lowercase() }.toSet()
+        while ("book $index" in titles) index++
+        return "Book $index"
+    }
+}

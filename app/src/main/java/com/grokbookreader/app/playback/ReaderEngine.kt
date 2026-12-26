@@ -5,10 +5,15 @@ import com.grokbookreader.app.auth.AuthMode
 import com.grokbookreader.app.auth.AuthSession
 import com.grokbookreader.app.data.SettingsRepository
 import com.grokbookreader.app.data.VoiceInfo
+import com.grokbookreader.app.memory.BookMemoryExtractorPrompt
+import com.grokbookreader.app.memory.BookMemoryJson
+import com.grokbookreader.app.memory.BookMemoryPrompt
+import com.grokbookreader.app.memory.BookMemoryRepository
 import com.grokbookreader.app.network.GrokApiClient
 import com.grokbookreader.app.translation.ReadingContext
 import com.grokbookreader.app.translation.TextChunker
 import com.grokbookreader.app.util.LanguageCatalog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,6 +30,7 @@ class ReaderEngine(
     private val settingsRepository: SettingsRepository,
     private val api: GrokApiClient,
     private val authSession: AuthSession,
+    private val bookMemoryRepository: BookMemoryRepository,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val player = ChunkedTtsPlayer(context, scope)
@@ -251,6 +257,7 @@ class ReaderEngine(
             if (rememberPage) {
                 rememberSpokenPage(incoming, translated)
             }
+            scheduleBookMemoryUpdate(incoming, translated)
             speakTranslated(translated, incoming, rememberPage = false)
             true
         } catch (error: Exception) {
@@ -278,6 +285,7 @@ class ReaderEngine(
         val incoming = prepared.speakText
         if (incoming.isBlank() || !authSession.isConfigured()) return null
         val translated = translatePage(incoming)
+        scheduleBookMemoryUpdate(incoming, translated)
         val chunks = TextChunker.chunkTranslatedTextForPlayback(
             translated,
             isolateFirstSentence = hasCarriedOverSentence && returnedToPreviousPage,
@@ -394,7 +402,42 @@ class ReaderEngine(
                 previousContext = readingContext.previousOriginalTail.ifBlank { null },
                 allowResponsesFallback = settings.authMode == AuthMode.OAUTH,
                 readingContext = readingContext.takeUnless { it.isEmpty },
+                bookMemory = BookMemoryPrompt.formatBookMemoryForPrompt(
+                    bookMemoryRepository.activeProfile(),
+                    settings.targetLanguage,
+                ),
             )
+        }
+    }
+
+    private fun scheduleBookMemoryUpdate(sourceText: String, translatedText: String) {
+        val profile = bookMemoryRepository.activeProfile() ?: return
+        if (!authSession.isConfigured()) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                val settings = settingsRepository.current()
+                val raw = api.extractBookMemory(
+                    token = authSession.getValidAccessToken(),
+                    model = settings.translationModel,
+                    systemPrompt = BookMemoryExtractorPrompt.systemPrompt(
+                        settings.sourceLanguage,
+                        settings.targetLanguage,
+                    ),
+                    userPrompt = BookMemoryExtractorPrompt.userPrompt(
+                        profile = profile,
+                        sourceText = sourceText,
+                        translatedText = translatedText,
+                        sourceLanguage = settings.sourceLanguage,
+                        targetLanguage = settings.targetLanguage,
+                    ),
+                )
+                val update = BookMemoryJson.parseUpdate(raw) ?: return@launch
+                bookMemoryRepository.applyUpdate(profile.id, update)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Book memory is best-effort and must never interrupt reading.
+            }
         }
     }
 

@@ -190,11 +190,15 @@ class OverlayService : Service() {
             setContent {
                 val app = application as GrokBookReaderApp
                 val settings by app.settingsRepository.settings.collectAsStateWithLifecycle()
+                val bookMemory by app.bookMemoryRepository.snapshot.collectAsStateWithLifecycle()
                 GrokBookReaderTheme {
                     FloatingReaderOverlay(
                         engine = engine,
                         showOriginal = settings.showOriginalText,
                         customRegionActive = settings.useCustomRegion,
+                        bookMemory = bookMemory,
+                        onSelectBookProfile = { id -> app.bookMemoryRepository.setActive(id) },
+                        onCreateBookProfile = { app.bookMemoryRepository.createAndActivate() },
                         onDrag = { dx, dy -> moveOverlay(dx, dy) },
                         onReadPage = { readPage() },
                         onSelectRegion = { showRegionSelector() },

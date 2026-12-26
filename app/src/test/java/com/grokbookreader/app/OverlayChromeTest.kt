@@ -57,6 +57,25 @@ class OverlayChromeTest {
     }
 
     @Test
+    fun bookSwitcherOpensOnTapAndClosesTranscript() {
+        val chrome = OverlayChromeState()
+        assertThat(chrome.bookSwitcherOpen).isFalse()
+
+        val opened = chrome.toggleBookSwitcher()
+        assertThat(opened.bookSwitcherOpen).isTrue()
+        assertThat(opened.transcriptOpen).isFalse()
+
+        val transcript = opened.toggleTranscript()
+        assertThat(transcript.transcriptOpen).isTrue()
+        assertThat(transcript.bookSwitcherOpen).isFalse()
+
+        val closed = transcript.toggleBookSwitcher().closeBookSwitcher()
+        assertThat(closed.bookSwitcherOpen).isFalse()
+        assertThat(chrome.toggleBookSwitcher().minimize().bookSwitcherOpen).isFalse()
+        assertThat(chrome.toggleBookSwitcher().dismiss().bookSwitcherOpen).isFalse()
+    }
+
+    @Test
     fun playButtonReadsOnlyWhenIdleAndLoadingShowsBadge() {
         assertThat(OverlayChrome.playButtonReadsPage(ReaderPhase.IDLE)).isTrue()
         assertThat(OverlayChrome.playButtonReadsPage(ReaderPhase.ERROR)).isTrue()

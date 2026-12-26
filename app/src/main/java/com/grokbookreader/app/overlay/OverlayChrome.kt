@@ -5,17 +5,23 @@ import com.grokbookreader.app.playback.ReaderPhase
 data class OverlayChromeState(
     val minimized: Boolean = false,
     val transcriptOpen: Boolean = false,
+    val bookSwitcherOpen: Boolean = false,
 ) {
-    fun minimize(): OverlayChromeState = copy(minimized = true, transcriptOpen = false)
+    fun minimize(): OverlayChromeState = copy(minimized = true, transcriptOpen = false, bookSwitcherOpen = false)
 
     fun expand(): OverlayChromeState = copy(minimized = false)
 
     fun toggleTranscript(): OverlayChromeState =
-        if (minimized) this else copy(transcriptOpen = !transcriptOpen)
+        if (minimized) this else copy(transcriptOpen = !transcriptOpen, bookSwitcherOpen = false)
 
     fun closeTranscript(): OverlayChromeState = copy(transcriptOpen = false)
 
-    fun dismiss(): OverlayChromeState = copy(minimized = false, transcriptOpen = false)
+    fun toggleBookSwitcher(): OverlayChromeState =
+        if (minimized) this else copy(bookSwitcherOpen = !bookSwitcherOpen, transcriptOpen = false)
+
+    fun closeBookSwitcher(): OverlayChromeState = copy(bookSwitcherOpen = false)
+
+    fun dismiss(): OverlayChromeState = copy(minimized = false, transcriptOpen = false, bookSwitcherOpen = false)
 
     fun afterPlaybackStarted(): OverlayChromeState = this
 }

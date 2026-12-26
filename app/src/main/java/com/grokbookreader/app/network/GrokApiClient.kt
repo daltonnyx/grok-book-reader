@@ -122,6 +122,7 @@ class GrokApiClient(
         previousContext: String?,
         allowResponsesFallback: Boolean,
         readingContext: ReadingContext? = null,
+        bookMemory: String = "",
     ): String {
         return try {
             translateWithChatCompletions(
@@ -132,6 +133,7 @@ class GrokApiClient(
                 targetLanguage = targetLanguage,
                 previousContext = previousContext,
                 readingContext = readingContext,
+                bookMemory = bookMemory,
             )
         } catch (error: GrokApiException) {
             if (!allowResponsesFallback) throw error
@@ -144,6 +146,7 @@ class GrokApiClient(
                     targetLanguage = targetLanguage,
                     previousContext = previousContext,
                     readingContext = readingContext,
+                    bookMemory = bookMemory,
                 )
             } catch (fallback: GrokApiException) {
                 throw GrokApiException(
@@ -151,6 +154,36 @@ class GrokApiClient(
                     fallback.statusCode ?: error.statusCode,
                 )
             }
+        }
+    }
+
+    fun extractBookMemory(
+        token: String,
+        model: String,
+        systemPrompt: String,
+        userPrompt: String,
+    ): String {
+        val payload = JSONObject()
+            .put("model", model)
+            .put("temperature", 0.2)
+            .put(
+                "messages",
+                JSONArray()
+                    .put(JSONObject().put("role", "system").put("content", systemPrompt))
+                    .put(JSONObject().put("role", "user").put("content", userPrompt)),
+            )
+        val request = Request.Builder()
+            .url("$baseUrl/chat/completions")
+            .header("Authorization", "Bearer $token")
+            .header("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody(JSON))
+            .build()
+        http.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw GrokApiException(errorMessage(body, response.code), response.code)
+            }
+            return parseChatContent(body)
         }
     }
 
@@ -206,6 +239,7 @@ class GrokApiClient(
         targetLanguage: String,
         previousContext: String?,
         readingContext: ReadingContext? = null,
+        bookMemory: String = "",
     ): String {
         val payload = JSONObject()
             .put("model", model)
@@ -216,7 +250,7 @@ class GrokApiClient(
                     .put(
                         JSONObject()
                             .put("role", "system")
-                            .put("content", TranslationPrompt.systemPrompt(targetLanguage)),
+                            .put("content", TranslationPrompt.systemPrompt(targetLanguage, bookMemory)),
                     )
                     .put(
                         JSONObject()
@@ -263,11 +297,12 @@ class GrokApiClient(
         targetLanguage: String,
         previousContext: String?,
         readingContext: ReadingContext? = null,
+        bookMemory: String = "",
     ): String {
         val payload = JSONObject()
             .put("model", model)
             .put("store", false)
-            .put("instructions", TranslationPrompt.systemPrompt(targetLanguage))
+            .put("instructions", TranslationPrompt.systemPrompt(targetLanguage, bookMemory))
             .put(
                 "input",
                 TranslationPrompt.userPrompt(

@@ -46,6 +46,7 @@ fun HomeScreen(
     onRequestNotifications: () -> Unit,
     onToggleOverlay: () -> Unit,
     onOpenAuthSettings: () -> Unit,
+    onOpenBookMemory: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -114,8 +115,14 @@ fun HomeScreen(
         ) {
             Text(if (overlayRunning) "Stop Floating Reader" else "Start Floating Reader")
         }
+        OutlinedButton(
+            onClick = onOpenBookMemory,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Book Memory")
+        }
         Text(
-            "Open a book, then tap Read on the slim floating bar. The transcript stays hidden until you tap the Transcript icon. Minimize tucks the bar into a tiny edge pill.",
+            "Open a book, then tap Read on the slim floating bar. The Book icon switches the active book profile. The transcript stays hidden until you tap the Transcript icon. Minimize tucks the bar into a tiny edge pill.",
             style = MaterialTheme.typography.bodyMedium,
         )
     }

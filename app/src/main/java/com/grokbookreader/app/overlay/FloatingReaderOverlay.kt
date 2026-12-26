@@ -57,6 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.grokbookreader.app.memory.BookMemorySnapshot
 import com.grokbookreader.app.playback.ReaderEngine
 import com.grokbookreader.app.playback.ReaderPhase
 
@@ -75,8 +76,12 @@ fun FloatingReaderOverlay(
     onSelectRegion: () -> Unit,
     onMinimizedChanged: (Boolean) -> Unit,
     onClose: () -> Unit,
+    bookMemory: BookMemorySnapshot,
+    onSelectBookProfile: (String?) -> Unit,
+    onCreateBookProfile: () -> Unit,
 ) {
     val state by engine.state.collectAsStateWithLifecycle()
+    val activeProfile = bookMemory.activeProfile()
     var chrome by remember { mutableStateOf(OverlayChromeState()) }
     val loading = OverlayChrome.isLoading(state.phase)
     val playing = state.phase == ReaderPhase.PLAYING
@@ -185,6 +190,13 @@ fun FloatingReaderOverlay(
                     highlighted = customRegionActive,
                 )
                 CompactIconButton(
+                    onClick = { updateChrome(chrome.toggleBookSwitcher()) },
+                    contentDescription = if (activeProfile == null) "Book memory off" else "Book memory ${activeProfile.title}",
+                    tint = if (activeProfile != null) Gold else Color(0x99F4EFE4),
+                    icon = Icons.Default.MenuBook,
+                    highlighted = chrome.bookSwitcherOpen || activeProfile != null,
+                )
+                CompactIconButton(
                     onClick = { updateChrome(chrome.toggleTranscript()) },
                     contentDescription = "Transcript",
                     tint = if (chrome.transcriptOpen) Gold else IconIdle,
@@ -218,11 +230,21 @@ fun FloatingReaderOverlay(
             )
         }
 
+        if (chrome.bookSwitcherOpen) {
+            BookProfileSwitcherCard(
+                snapshot = bookMemory,
+                onSelect = onSelectBookProfile,
+                onCreate = onCreateBookProfile,
+                onClose = { updateChrome(chrome.closeBookSwitcher()) },
+            )
+        }
+
         if (chrome.transcriptOpen) {
             TranscriptCard(
                 translatedText = state.translatedText,
                 originalText = state.originalText,
                 showOriginal = showOriginal,
+                profileLabel = activeProfile?.title ?: "Book memory off",
                 onClose = { updateChrome(chrome.closeTranscript()) },
             )
         }
@@ -339,10 +361,102 @@ private fun StatusBadge(text: String, error: Boolean) {
 }
 
 @Composable
+private fun BookProfileSwitcherCard(
+    snapshot: BookMemorySnapshot,
+    onSelect: (String?) -> Unit,
+    onCreate: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val active = snapshot.activeProfile()
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0xCC12232E),
+        shadowElevation = 6.dp,
+        modifier = Modifier.widthIn(max = 280.dp),
+    ) {
+        Column(Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = if (active == null) {
+                        "Book memory off"
+                    } else {
+                        "${active.title} · ${active.glossary.size} terms"
+                    },
+                    color = Gold,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close book switcher",
+                        tint = IconIdle,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            if (active != null) {
+                Text(
+                    text = "${active.pagesProcessed} pages learned",
+                    color = Color(0xFFD5E4EA),
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(end = 8.dp, bottom = 6.dp),
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .padding(end = 8.dp)
+                    .heightIn(max = 200.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                BookSwitcherRow(
+                    label = "Off (No Book Memory)",
+                    selected = active == null,
+                    onClick = { onSelect(null) },
+                )
+                snapshot.profiles.forEach { profile ->
+                    BookSwitcherRow(
+                        label = "${profile.title} · ${profile.glossary.size} terms",
+                        selected = profile.id == snapshot.activeBookProfileId,
+                        onClick = { onSelect(profile.id) },
+                    )
+                }
+                BookSwitcherRow(
+                    label = "+ New Book",
+                    selected = false,
+                    onClick = onCreate,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BookSwitcherRow(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Text(
+        text = label,
+        color = if (selected) Gold else Color.White,
+        fontSize = 13.sp,
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+    )
+}
+
+@Composable
 private fun TranscriptCard(
     translatedText: String,
     originalText: String,
     showOriginal: Boolean,
+    profileLabel: String,
     onClose: () -> Unit,
 ) {
     Surface(
@@ -353,13 +467,21 @@ private fun TranscriptCard(
     ) {
         Column(Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "Transcript",
-                    color = Gold,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp,
-                    modifier = Modifier.weight(1f),
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Transcript",
+                        color = Gold,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        text = profileLabel,
+                        color = Color(0xFFD5E4EA),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
                     Icon(
                         imageVector = Icons.Default.Close,

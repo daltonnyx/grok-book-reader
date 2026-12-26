@@ -1,0 +1,430 @@
+package com.grokbookreader.app.memory
+
+import com.grokbookreader.app.util.LanguageCatalog
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class GlossaryEntry(
+    val sourceTerm: String,
+    val targetTerm: String,
+    val note: String = "",
+    val userEdited: Boolean = false,
+)
+
+data class CharacterNote(
+    val name: String,
+    val targetName: String,
+    val addressStyle: String,
+    val userEdited: Boolean = false,
+)
+
+data class BookProfile(
+    val id: String,
+    val title: String,
+    val glossary: List<GlossaryEntry> = emptyList(),
+    val charactersAndAddress: List<CharacterNote> = emptyList(),
+    val toneAndStyle: String = "",
+    val rollingSummary: String = "",
+    val pagesProcessed: Int = 0,
+    val updatedAtMs: Long = 0L,
+    val toneLocked: Boolean = false,
+    val summaryLocked: Boolean = false,
+) {
+    val hasMemory: Boolean
+        get() = glossary.isNotEmpty() ||
+            charactersAndAddress.isNotEmpty() ||
+            toneAndStyle.isNotBlank() ||
+            rollingSummary.isNotBlank()
+
+    fun cleared(nowMs: Long = System.currentTimeMillis()): BookProfile = copy(
+        glossary = emptyList(),
+        charactersAndAddress = emptyList(),
+        toneAndStyle = "",
+        rollingSummary = "",
+        pagesProcessed = 0,
+        updatedAtMs = nowMs,
+        toneLocked = false,
+        summaryLocked = false,
+    )
+}
+
+data class BookMemorySnapshot(
+    val profiles: List<BookProfile> = emptyList(),
+    val activeBookProfileId: String? = null,
+) {
+    fun activeProfile(): BookProfile? =
+        activeBookProfileId?.let { id -> profiles.firstOrNull { it.id == id } }
+}
+
+data class BookMemoryUpdate(
+    val glossaryUpdates: List<GlossaryEntry> = emptyList(),
+    val characterUpdates: List<CharacterNote> = emptyList(),
+    val toneAndStyle: String = "",
+    val rollingSummary: String = "",
+)
+
+object BookMemoryLimits {
+    const val MAX_GLOSSARY = 50
+    const val MAX_CHARACTERS = 25
+    const val MAX_PROMPT_CHARS = 1800
+    const val DEFAULT_TITLE = "Book 1"
+}
+
+object BookMemoryJson {
+    fun encode(snapshot: BookMemorySnapshot): String {
+        val root = JSONObject()
+        if (snapshot.activeBookProfileId == null) {
+            root.put("activeBookProfileId", JSONObject.NULL)
+        } else {
+            root.put("activeBookProfileId", snapshot.activeBookProfileId)
+        }
+        val profiles = JSONArray()
+        snapshot.profiles.forEach { profiles.put(encodeProfile(it)) }
+        root.put("profiles", profiles)
+        return root.toString()
+    }
+
+    fun decode(raw: String?): BookMemorySnapshot? {
+        if (raw.isNullOrBlank()) return null
+        return runCatching {
+            val root = JSONObject(raw)
+            val active = if (root.isNull("activeBookProfileId")) {
+                null
+            } else {
+                root.optString("activeBookProfileId").ifBlank { null }
+            }
+            val profilesJson = root.optJSONArray("profiles") ?: JSONArray()
+            val profiles = buildList {
+                for (index in 0 until profilesJson.length()) {
+                    val item = profilesJson.optJSONObject(index) ?: continue
+                    decodeProfile(item)?.let { add(it) }
+                }
+            }
+            val safeActive = active?.takeIf { id -> profiles.any { it.id == id } }
+            BookMemorySnapshot(profiles = profiles, activeBookProfileId = safeActive)
+        }.getOrNull()
+    }
+
+    fun parseUpdate(raw: String): BookMemoryUpdate? {
+        val cleaned = stripFence(raw)
+        if (cleaned.isBlank()) return null
+        return runCatching {
+            val root = JSONObject(cleaned)
+            BookMemoryUpdate(
+                glossaryUpdates = readGlossary(root.optJSONArray("glossaryUpdates")),
+                characterUpdates = readCharacters(root.optJSONArray("characterUpdates")),
+                toneAndStyle = root.optString("toneAndStyle").trim(),
+                rollingSummary = root.optString("rollingSummary").trim(),
+            )
+        }.getOrNull()
+    }
+
+    private fun encodeProfile(profile: BookProfile): JSONObject {
+        val glossary = JSONArray()
+        profile.glossary.forEach { entry ->
+            glossary.put(
+                JSONObject()
+                    .put("sourceTerm", entry.sourceTerm)
+                    .put("targetTerm", entry.targetTerm)
+                    .put("note", entry.note)
+                    .put("userEdited", entry.userEdited),
+            )
+        }
+        val characters = JSONArray()
+        profile.charactersAndAddress.forEach { note ->
+            characters.put(
+                JSONObject()
+                    .put("name", note.name)
+                    .put("targetName", note.targetName)
+                    .put("addressStyle", note.addressStyle)
+                    .put("userEdited", note.userEdited),
+            )
+        }
+        return JSONObject()
+            .put("id", profile.id)
+            .put("title", profile.title)
+            .put("glossary", glossary)
+            .put("charactersAndAddress", characters)
+            .put("toneAndStyle", profile.toneAndStyle)
+            .put("rollingSummary", profile.rollingSummary)
+            .put("pagesProcessed", profile.pagesProcessed)
+            .put("updatedAtMs", profile.updatedAtMs)
+            .put("toneLocked", profile.toneLocked)
+            .put("summaryLocked", profile.summaryLocked)
+    }
+
+    private fun decodeProfile(json: JSONObject): BookProfile? {
+        val id = json.optString("id").trim()
+        val title = json.optString("title").trim()
+        if (id.isBlank() || title.isBlank()) return null
+        return BookProfile(
+            id = id,
+            title = title,
+            glossary = readGlossary(json.optJSONArray("glossary")),
+            charactersAndAddress = readCharacters(json.optJSONArray("charactersAndAddress")),
+            toneAndStyle = json.optString("toneAndStyle"),
+            rollingSummary = json.optString("rollingSummary"),
+            pagesProcessed = json.optInt("pagesProcessed", 0).coerceAtLeast(0),
+            updatedAtMs = json.optLong("updatedAtMs", 0L),
+            toneLocked = json.optBoolean("toneLocked", false),
+            summaryLocked = json.optBoolean("summaryLocked", false),
+        )
+    }
+
+    private fun readGlossary(array: JSONArray?): List<GlossaryEntry> {
+        if (array == null) return emptyList()
+        return buildList {
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                val source = item.optString("sourceTerm").trim()
+                val target = item.optString("targetTerm").trim()
+                if (source.isBlank() || target.isBlank()) continue
+                add(
+                    GlossaryEntry(
+                        sourceTerm = source,
+                        targetTerm = target,
+                        note = item.optString("note").trim(),
+                        userEdited = item.optBoolean("userEdited", false),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun readCharacters(array: JSONArray?): List<CharacterNote> {
+        if (array == null) return emptyList()
+        return buildList {
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                val name = item.optString("name").trim()
+                if (name.isBlank()) continue
+                add(
+                    CharacterNote(
+                        name = name,
+                        targetName = item.optString("targetName").trim().ifBlank { name },
+                        addressStyle = item.optString("addressStyle").trim(),
+                        userEdited = item.optBoolean("userEdited", false),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun stripFence(raw: String): String {
+        var text = raw.trim()
+        if (text.startsWith("```")) {
+            text = text.removePrefix("```").substringAfter('\n', text.removePrefix("```"))
+            if (text.endsWith("```")) text = text.removeSuffix("```")
+        }
+        val start = text.indexOf('{')
+        val end = text.lastIndexOf('}')
+        return if (start >= 0 && end > start) text.substring(start, end + 1) else text.trim()
+    }
+}
+
+object BookMemoryMerger {
+    fun merge(profile: BookProfile, update: BookMemoryUpdate, nowMs: Long): BookProfile {
+        val glossary = mergeGlossary(profile.glossary, update.glossaryUpdates)
+        val characters = mergeCharacters(profile.charactersAndAddress, update.characterUpdates)
+        val tone = when {
+            profile.toneLocked -> profile.toneAndStyle
+            update.toneAndStyle.isNotBlank() -> update.toneAndStyle.trim()
+            else -> profile.toneAndStyle
+        }
+        val summary = when {
+            profile.summaryLocked -> profile.rollingSummary
+            update.rollingSummary.isNotBlank() -> update.rollingSummary.trim()
+            else -> profile.rollingSummary
+        }
+        return profile.copy(
+            glossary = glossary,
+            charactersAndAddress = characters,
+            toneAndStyle = tone,
+            rollingSummary = summary,
+            pagesProcessed = profile.pagesProcessed + 1,
+            updatedAtMs = nowMs,
+        )
+    }
+
+    fun mergeGlossary(existing: List<GlossaryEntry>, updates: List<GlossaryEntry>): List<GlossaryEntry> {
+        val merged = existing.toMutableList()
+        updates.forEach { incoming ->
+            val source = incoming.sourceTerm.trim()
+            val target = incoming.targetTerm.trim()
+            if (source.isBlank() || target.isBlank()) return@forEach
+            val index = merged.indexOfFirst { it.sourceTerm.equals(source, ignoreCase = true) }
+            if (index < 0) {
+                merged += GlossaryEntry(source, target, incoming.note.trim(), userEdited = false)
+            } else {
+                val current = merged[index]
+                merged[index] = if (current.userEdited) {
+                    current
+                } else {
+                    current.copy(
+                        targetTerm = target,
+                        note = incoming.note.trim().ifBlank { current.note },
+                    )
+                }
+            }
+        }
+        return capGlossary(merged)
+    }
+
+    fun mergeCharacters(existing: List<CharacterNote>, updates: List<CharacterNote>): List<CharacterNote> {
+        val merged = existing.toMutableList()
+        updates.forEach { incoming ->
+            val name = incoming.name.trim()
+            if (name.isBlank()) return@forEach
+            val index = merged.indexOfFirst { it.name.equals(name, ignoreCase = true) }
+            if (index < 0) {
+                merged += CharacterNote(
+                    name = name,
+                    targetName = incoming.targetName.trim().ifBlank { name },
+                    addressStyle = incoming.addressStyle.trim(),
+                    userEdited = false,
+                )
+            } else {
+                val current = merged[index]
+                merged[index] = if (current.userEdited) {
+                    current
+                } else {
+                    current.copy(
+                        targetName = incoming.targetName.trim().ifBlank { current.targetName },
+                        addressStyle = incoming.addressStyle.trim().ifBlank { current.addressStyle },
+                    )
+                }
+            }
+        }
+        return capCharacters(merged)
+    }
+
+    fun enforceCaps(profile: BookProfile): BookProfile = profile.copy(
+        glossary = capGlossary(profile.glossary),
+        charactersAndAddress = capCharacters(profile.charactersAndAddress),
+    )
+
+    private fun capGlossary(entries: List<GlossaryEntry>): List<GlossaryEntry> {
+        if (entries.size <= BookMemoryLimits.MAX_GLOSSARY) return entries
+        val locked = entries.filter { it.userEdited }
+        val learned = entries.filterNot { it.userEdited }
+        val room = (BookMemoryLimits.MAX_GLOSSARY - locked.size).coerceAtLeast(0)
+        return (locked + learned.takeLast(room)).take(BookMemoryLimits.MAX_GLOSSARY)
+    }
+
+    private fun capCharacters(entries: List<CharacterNote>): List<CharacterNote> {
+        if (entries.size <= BookMemoryLimits.MAX_CHARACTERS) return entries
+        val locked = entries.filter { it.userEdited }
+        val learned = entries.filterNot { it.userEdited }
+        val room = (BookMemoryLimits.MAX_CHARACTERS - locked.size).coerceAtLeast(0)
+        return (locked + learned.takeLast(room)).take(BookMemoryLimits.MAX_CHARACTERS)
+    }
+}
+
+object BookMemoryPrompt {
+    fun formatBookMemoryForPrompt(profile: BookProfile?, targetLanguage: String): String {
+        if (profile == null || !profile.hasMemory) return ""
+        val targetName = LanguageCatalog.languageName(targetLanguage)
+        val text = buildString {
+            append("Book memory for consistent translation into ")
+            append(targetName)
+            append(". Follow these locked glossary terms, character names, forms of address, register, and tone strictly. ")
+            append("Translate only the new page text.\n")
+            if (profile.toneAndStyle.isNotBlank()) {
+                append("Tone and style: ")
+                append(profile.toneAndStyle.trim())
+                append('\n')
+            }
+            if (profile.rollingSummary.isNotBlank()) {
+                append("Rolling summary: ")
+                append(profile.rollingSummary.trim())
+                append('\n')
+            }
+            if (profile.glossary.isNotEmpty()) {
+                append("Glossary:\n")
+                profile.glossary.forEach { entry ->
+                    append("- ")
+                    append(entry.sourceTerm)
+                    append(" => ")
+                    append(entry.targetTerm)
+                    if (entry.note.isNotBlank()) {
+                        append(" (")
+                        append(entry.note)
+                        append(')')
+                    }
+                    append('\n')
+                }
+            }
+            if (profile.charactersAndAddress.isNotEmpty()) {
+                append("Characters and address:\n")
+                profile.charactersAndAddress.forEach { note ->
+                    append("- ")
+                    append(note.name)
+                    append(" => ")
+                    append(note.targetName)
+                    if (note.addressStyle.isNotBlank()) {
+                        append("; ")
+                        append(note.addressStyle)
+                    }
+                    append('\n')
+                }
+            }
+        }.trim()
+        return if (text.length <= BookMemoryLimits.MAX_PROMPT_CHARS) {
+            text
+        } else {
+            text.take(BookMemoryLimits.MAX_PROMPT_CHARS).trimEnd()
+        }
+    }
+}
+
+object BookMemoryExtractorPrompt {
+    fun systemPrompt(sourceLanguage: String, targetLanguage: String): String {
+        val sourceName = LanguageCatalog.languageName(sourceLanguage)
+        val targetName = LanguageCatalog.languageName(targetLanguage)
+        return buildString {
+            append("You maintain a compact book-memory profile for literary translation from ")
+            append(sourceName)
+            append(" into ")
+            append(targetName)
+            append(". Return ONLY a JSON object with keys glossaryUpdates, characterUpdates, toneAndStyle, and rollingSummary. ")
+            append("Include only new or refined entries. ")
+            append("glossaryUpdates items use sourceTerm, targetTerm, and optional note for recurring terms, proper nouns, idioms, and stable spellings that read well aloud. ")
+            append("characterUpdates items use name, targetName, and addressStyle for recurring people, locked ")
+            append(targetName)
+            append(" names, and pronouns, honorifics, formality, or relationships in ")
+            append(targetName)
+            append(". ")
+            append("toneAndStyle is one or two concise sentences about genre, register, narrator voice, and translation style, and should change only if clearer. ")
+            append("rollingSummary is three to five concise sentences of key context. ")
+            append("Do not add markdown or commentary.")
+        }
+    }
+
+    fun userPrompt(
+        profile: BookProfile,
+        sourceText: String,
+        translatedText: String,
+        sourceLanguage: String,
+        targetLanguage: String,
+    ): String {
+        val sourceName = LanguageCatalog.languageName(sourceLanguage)
+        val targetName = LanguageCatalog.languageName(targetLanguage)
+        val memory = BookMemoryPrompt.formatBookMemoryForPrompt(profile, targetLanguage).ifBlank { "No book memory yet." }
+        return buildString {
+            append("Source language: ")
+            append(sourceName)
+            append("\nTarget language: ")
+            append(targetName)
+            append("\n\nCurrent book memory:\n")
+            append(memory)
+            append("\n\nNewly translated page source (")
+            append(sourceName)
+            append("):\n")
+            append(sourceText.trim())
+            append("\n\nNewly translated page (")
+            append(targetName)
+            append("):\n")
+            append(translatedText.trim())
+        }
+    }
+}

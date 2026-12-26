@@ -1,0 +1,230 @@
+package com.grokbookreader.app
+
+import com.google.common.truth.Truth.assertThat
+import com.grokbookreader.app.memory.BookMemoryJson
+import com.grokbookreader.app.memory.BookMemoryLimits
+import com.grokbookreader.app.memory.BookMemoryMerger
+import com.grokbookreader.app.memory.BookMemoryPrompt
+import com.grokbookreader.app.memory.BookMemoryRepository
+import com.grokbookreader.app.memory.BookMemorySnapshot
+import com.grokbookreader.app.memory.BookMemoryUpdate
+import com.grokbookreader.app.memory.BookProfile
+import com.grokbookreader.app.memory.CharacterNote
+import com.grokbookreader.app.memory.GlossaryEntry
+import com.grokbookreader.app.memory.InMemoryBookMemoryPersistence
+import com.grokbookreader.app.translation.TranslationPrompt
+import kotlinx.coroutines.runBlocking
+import org.junit.Test
+
+class BookMemoryTest {
+    @Test
+    fun repositoryPersistsProfilesActiveSwitchCreateDeleteAndOff() {
+        val persistence = InMemoryBookMemoryPersistence()
+        var nextId = 0
+        val repository = BookMemoryRepository(
+            persistence = persistence,
+            clock = { 1_000L },
+            idFactory = { "id-${++nextId}" },
+        )
+
+        val created = repository.current()
+        assertThat(created.profiles).hasSize(1)
+        assertThat(created.profiles.first().title).isEqualTo("Book 1")
+        assertThat(created.activeBookProfileId).isEqualTo("id-1")
+
+        val second = repository.createAndActivate()
+        assertThat(second.title).isEqualTo("Book 2")
+        assertThat(repository.current().activeBookProfileId).isEqualTo(second.id)
+
+        repository.setActive(null)
+        assertThat(repository.current().activeBookProfileId).isNull()
+        assertThat(repository.activeProfile()).isNull()
+
+        repository.rename(second.id, "Harbor")
+        repository.setActive(second.id)
+        repository.delete("id-1")
+        assertThat(repository.current().profiles.map { it.title }).containsExactly("Harbor")
+        assertThat(repository.current().activeBookProfileId).isEqualTo(second.id)
+
+        val reloaded = BookMemoryRepository(persistence, clock = { 2_000L }, idFactory = { "id-new" })
+        assertThat(reloaded.current().profiles.single().title).isEqualTo("Harbor")
+        assertThat(reloaded.current().activeBookProfileId).isEqualTo(second.id)
+
+        reloaded.clearMemory(second.id)
+        assertThat(reloaded.activeProfile()?.glossary).isEmpty()
+        assertThat(reloaded.activeProfile()?.pagesProcessed).isEqualTo(0)
+
+        reloaded.setActive(null)
+        val offReload = BookMemoryRepository(persistence, clock = { 3_000L }, idFactory = { "unused" })
+        assertThat(offReload.current().activeBookProfileId).isNull()
+        assertThat(offReload.current().profiles.single().title).isEqualTo("Harbor")
+    }
+
+    @Test
+    fun jsonRoundTripKeepsGlossaryCharactersAndOffState() {
+        val snapshot = BookMemorySnapshot(
+            profiles = listOf(
+                BookProfile(
+                    id = "book",
+                    title = "Harbor",
+                    glossary = listOf(GlossaryEntry("tide", "marée", "sea", userEdited = true)),
+                    charactersAndAddress = listOf(CharacterNote("Mara", "Mara", "vous", userEdited = true)),
+                    toneAndStyle = "Spare narration.",
+                    rollingSummary = "Mara reached the harbor.",
+                    pagesProcessed = 4,
+                    updatedAtMs = 12L,
+                    toneLocked = true,
+                    summaryLocked = true,
+                ),
+            ),
+            activeBookProfileId = null,
+        )
+        val decoded = BookMemoryJson.decode(BookMemoryJson.encode(snapshot))
+        assertThat(decoded).isEqualTo(snapshot)
+    }
+
+    @Test
+    fun malformedStoredJsonFallsBackToDefaultBook() {
+        val repository = BookMemoryRepository(
+            persistence = InMemoryBookMemoryPersistence("{not-json"),
+            clock = { 5L },
+            idFactory = { "fresh" },
+        )
+        assertThat(repository.current().profiles.single().id).isEqualTo("fresh")
+        assertThat(repository.current().activeBookProfileId).isEqualTo("fresh")
+    }
+
+    @Test
+    fun mergerDeduplicatesCaseInsensitivelyPreservesUserEditsAndCapsEntries() {
+        val existing = BookProfile(
+            id = "book",
+            title = "Book 1",
+            glossary = listOf(
+                GlossaryEntry("Harbor", "Cảng", userEdited = true),
+                GlossaryEntry("lantern", "đèn"),
+            ),
+            charactersAndAddress = listOf(
+                CharacterNote("Mara", "Mara", "cô", userEdited = true),
+            ),
+            toneAndStyle = "Quiet literary narration.",
+            toneLocked = true,
+        )
+        val merged = BookMemoryMerger.merge(
+            existing,
+            BookMemoryUpdate(
+                glossaryUpdates = listOf(
+                    GlossaryEntry("harbor", "bến cảng"),
+                    GlossaryEntry("LANTERN", "đèn lồng", "light"),
+                    GlossaryEntry("tide", "thủy triều"),
+                ),
+                characterUpdates = listOf(
+                    CharacterNote("mara", "Ma-ra", "anh"),
+                    CharacterNote("Jon", "Jon", "anh"),
+                ),
+                toneAndStyle = "Should not replace a locked tone.",
+                rollingSummary = "Mara reached the harbor.",
+            ),
+            nowMs = 9L,
+        )
+        assertThat(merged.glossary.map { it.sourceTerm.lowercase() }).containsExactly("harbor", "lantern", "tide")
+        assertThat(merged.glossary.first { it.sourceTerm.equals("Harbor", true) }.targetTerm).isEqualTo("Cảng")
+        assertThat(merged.glossary.first { it.sourceTerm.equals("lantern", true) }.targetTerm).isEqualTo("đèn lồng")
+        assertThat(merged.charactersAndAddress.first { it.name.equals("Mara", true) }.addressStyle).isEqualTo("cô")
+        assertThat(merged.charactersAndAddress.map { it.name.lowercase() }).contains("jon")
+        assertThat(merged.toneAndStyle).isEqualTo("Quiet literary narration.")
+        assertThat(merged.rollingSummary).isEqualTo("Mara reached the harbor.")
+        assertThat(merged.pagesProcessed).isEqualTo(1)
+        assertThat(merged.updatedAtMs).isEqualTo(9L)
+
+        val overflow = BookMemoryMerger.mergeGlossary(
+            existing = emptyList(),
+            updates = (1..60).map { GlossaryEntry("term$it", "nghĩa$it") },
+        )
+        assertThat(overflow).hasSize(BookMemoryLimits.MAX_GLOSSARY)
+
+        val characters = BookMemoryMerger.mergeCharacters(
+            existing = emptyList(),
+            updates = (1..30).map { CharacterNote("Name$it", "Name$it", "formal") },
+        )
+        assertThat(characters).hasSize(BookMemoryLimits.MAX_CHARACTERS)
+    }
+
+    @Test
+    fun malformedUpdateJsonIsIgnored() {
+        assertThat(BookMemoryJson.parseUpdate("not json")).isNull()
+        assertThat(BookMemoryJson.parseUpdate("")).isNull()
+        val parsed = BookMemoryJson.parseUpdate(
+            """
+            ```json
+            {"glossaryUpdates":[{"sourceTerm":"tide","targetTerm":"thủy triều"}],"characterUpdates":[],"toneAndStyle":"Calm.","rollingSummary":"A quiet harbor."}
+            ```
+            """.trimIndent(),
+        )
+        assertThat(parsed).isNotNull()
+        assertThat(parsed!!.glossaryUpdates.single().sourceTerm).isEqualTo("tide")
+        assertThat(parsed.toneAndStyle).isEqualTo("Calm.")
+    }
+
+    @Test
+    fun repositoryAppliesUpdatesWithoutLosingOtherProfiles() = runBlocking {
+        val repository = BookMemoryRepository(
+            persistence = InMemoryBookMemoryPersistence(),
+            clock = { 3L },
+            idFactory = { "only" },
+        )
+        repository.applyUpdate(
+            "only",
+            BookMemoryUpdate(
+                glossaryUpdates = listOf(GlossaryEntry("tide", "thủy triều")),
+                rollingSummary = "The tide came in.",
+            ),
+        )
+        val profile = repository.activeProfile()
+        assertThat(profile?.glossary?.single()?.targetTerm).isEqualTo("thủy triều")
+        assertThat(profile?.pagesProcessed).isEqualTo(1)
+
+        repository.mutate("only") { current ->
+            current.copy(toneAndStyle = "Locked tone.", toneLocked = true)
+        }
+        val edited = repository.activeProfile()
+        assertThat(edited?.glossary?.single()?.sourceTerm).isEqualTo("tide")
+        assertThat(edited?.toneAndStyle).isEqualTo("Locked tone.")
+        assertThat(edited?.toneLocked).isTrue()
+    }
+
+    @Test
+    fun formatBookMemoryForPromptIsLanguageAgnosticAndCapped() {
+        assertThat(BookMemoryPrompt.formatBookMemoryForPrompt(null, "fr")).isEmpty()
+        assertThat(
+            BookMemoryPrompt.formatBookMemoryForPrompt(BookProfile(id = "a", title = "Book 1"), "fr"),
+        ).isEmpty()
+
+        val profile = BookProfile(
+            id = "a",
+            title = "Book 1",
+            glossary = listOf(GlossaryEntry("harbor", "port", "place")),
+            charactersAndAddress = listOf(CharacterNote("Mara", "Mara", "vous")),
+            toneAndStyle = " spare literary narration ".trim(),
+            rollingSummary = "Mara arrived at the harbor.",
+        )
+        val french = BookMemoryPrompt.formatBookMemoryForPrompt(profile, "fr")
+        assertThat(french).contains("French")
+        assertThat(french).contains("harbor => port")
+        assertThat(french).contains("Mara => Mara; vous")
+        assertThat(french).contains("Follow these locked glossary terms")
+        assertThat(french).doesNotContain("tôi/anh")
+
+        val huge = profile.copy(
+            glossary = (1..50).map { GlossaryEntry("source-term-$it", "target-term-$it", "note ".repeat(20)) },
+            rollingSummary = "Summary sentence. ".repeat(80),
+        )
+        val capped = BookMemoryPrompt.formatBookMemoryForPrompt(huge, "de")
+        assertThat(capped.length).isAtMost(BookMemoryLimits.MAX_PROMPT_CHARS)
+        assertThat(capped).contains("German")
+
+        val system = TranslationPrompt.systemPrompt("de", french)
+        assertThat(system).contains("Follow the locked glossary terms")
+        assertThat(system).contains("harbor => port")
+        assertThat(system).contains("pronouns, honorifics, and forms of address consistent in German")
+    }
+}

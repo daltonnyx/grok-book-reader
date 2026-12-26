@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity() {
                     oauthSignedIn = oauthSignedIn,
                     oauthLoginState = oauthLoginState,
                     engine = app.readerEngine,
+                    bookMemoryRepository = app.bookMemoryRepository,
                     onOpenOverlaySettings = {
                         startActivity(PermissionHelper.overlaySettingsIntent(this))
                     },

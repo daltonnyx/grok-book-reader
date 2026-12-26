@@ -3,9 +3,9 @@ package com.grokbookreader.app.translation
 import com.grokbookreader.app.util.LanguageCatalog
 
 object TranslationPrompt {
-    fun systemPrompt(targetLanguage: String): String {
+    fun systemPrompt(targetLanguage: String, bookMemory: String = ""): String {
         val targetName = LanguageCatalog.languageName(targetLanguage)
-        val vietnameseHint = if (targetLanguage == "vi") {
+        val styleHint = if (targetLanguage == "vi") {
             " Write natural, literary Vietnamese suitable for spoken narration, using correct diacritics and everyday Vietnamese cadence rather than stiff word-for-word translation."
         } else {
             " Write natural, literary $targetName suitable for spoken audiobook narration."
@@ -13,16 +13,20 @@ object TranslationPrompt {
         return buildString {
             append("You are a literary translator for spoken audiobook narration. ")
             append("Translate the book page into $targetName.")
-            append(vietnameseHint)
+            append(styleHint)
             append(" Preserve the author's tone, writing style, character names, and paragraph breaks. ")
-            append("Keep pronouns and honorifics consistent across pages")
-            if (targetLanguage == "vi") {
-                append(" (for Vietnamese, keep forms such as tôi/anh/em/hắn/cô/ông stable unless the source clearly changes them)")
-            }
-            append(". ")
-            append("Any previous-page excerpt is strictly reference context for tone, character names, and pronouns. ")
+            append("Keep pronouns, honorifics, and forms of address consistent in ")
+            append(targetName)
+            append(" across pages unless the source clearly changes them. ")
+            append("Any previous-page excerpt is strictly reference context for tone, character names, and register. ")
             append("Never repeat, restate, or re-translate that excerpt. ")
             append("Translate only the new page text. ")
+            if (bookMemory.isNotBlank()) {
+                append("Follow the locked glossary terms, character names, forms of address, register, and tone in the book memory strictly for consistency across the entire book. ")
+                append('\n')
+                append(bookMemory.trim())
+                append(' ')
+            }
             append("Do not add markdown symbols, footnotes, titles, labels, or commentary. ")
             append("Output only the translation.")
         }
