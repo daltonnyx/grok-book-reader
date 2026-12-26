@@ -192,9 +192,6 @@ fun SettingsScreen(
         ToggleRow("Auto-turn page", settings.autoTurnPage) { checked ->
             onSettingsChange { it.copy(autoTurnPage = checked) }
         }
-        ToggleRow("Show translation overlay", settings.showTranslationOverlay) { checked ->
-            onSettingsChange { it.copy(showTranslationOverlay = checked) }
-        }
         ToggleRow("Show original text on card", settings.showOriginalText) { checked ->
             onSettingsChange { it.copy(showOriginalText = checked) }
         }

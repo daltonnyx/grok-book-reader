@@ -161,7 +161,13 @@ class OverlayService : Service() {
                         onDrag = { dx, dy -> moveOverlay(dx, dy) },
                         onReadPage = { readPage() },
                         onSelectRegion = { showRegionSelector() },
-                        onClose = { stopSelf() },
+                        onMinimizedChanged = { minimized ->
+                            overlayView?.post {
+                                overlayView?.post {
+                                    if (minimized) snapOverlayToEdge() else clampOverlay()
+                                }
+                            }
+                        },
                     )
                 }
             }
@@ -237,7 +243,37 @@ class OverlayService : Service() {
         val view = overlayView ?: return
         params.x += dx.toInt()
         params.y += dy.toInt()
-        windowManager.updateViewLayout(view, params)
+        clampOverlay()
+    }
+
+    private fun clampOverlay() {
+        val params = layoutParams ?: return
+        val view = overlayView ?: return
+        val metrics = resources.displayMetrics
+        val (x, y) = OverlayChrome.clampPosition(
+            x = params.x,
+            y = params.y,
+            viewWidth = view.width.coerceAtLeast(1),
+            viewHeight = view.height.coerceAtLeast(1),
+            screenWidth = metrics.widthPixels,
+            screenHeight = metrics.heightPixels,
+        )
+        params.x = x
+        params.y = y
+        runCatching { windowManager.updateViewLayout(view, params) }
+    }
+
+    private fun snapOverlayToEdge() {
+        val params = layoutParams ?: return
+        val view = overlayView ?: return
+        val metrics = resources.displayMetrics
+        params.x = OverlayChrome.snapToNearestEdge(
+            x = params.x,
+            viewWidth = view.width.coerceAtLeast(1),
+            screenWidth = metrics.widthPixels,
+            edgeInsetPx = (4 * metrics.density).toInt(),
+        )
+        clampOverlay()
     }
 
     private fun setOverlayHiddenForCapture(hidden: Boolean) {
@@ -248,10 +284,10 @@ class OverlayService : Service() {
     fun readPage() {
         if (readJob?.isActive == true) return
         autoLoop = engine.state.value.autoNext
-        readJob = scope.launch { readCurrentPage(manual = true) }
+        readJob = scope.launch { readCurrentPage() }
     }
 
-    private suspend fun readCurrentPage(manual: Boolean) {
+    private suspend fun readCurrentPage() {
         val app = application as GrokBookReaderApp
         val settings = app.settingsRepository.current()
         engine.markCapturing()
@@ -264,8 +300,6 @@ class OverlayService : Service() {
         val started = engine.translateAndSpeak(page.text, rememberPage = true)
         if (!started) {
             autoLoop = false
-        } else if (manual && settings.showTranslationOverlay) {
-            engine.setShowCard(true)
         }
         updateNotification()
     }
@@ -296,7 +330,7 @@ class OverlayService : Service() {
     private suspend fun captureWithOcr(): String? {
         if (!captureManager.isReady) {
             startActivity(ScreenCapturePermissionActivity.intent(this))
-            engine.fail("Grant Screen Capture, then tap Read Page again.")
+            engine.fail("Grant Screen Capture, then tap Read again.")
             return null
         }
         val density = resources.displayMetrics.density
@@ -341,7 +375,7 @@ class OverlayService : Service() {
                 return@launch
             }
             delay(1100)
-            readCurrentPage(manual = false)
+            readCurrentPage()
         }
     }
 

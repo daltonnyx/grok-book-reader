@@ -1,0 +1,67 @@
+package com.grokbookreader.app
+
+import com.google.common.truth.Truth.assertThat
+import com.grokbookreader.app.overlay.OverlayChrome
+import com.grokbookreader.app.overlay.OverlayChromeState
+import com.grokbookreader.app.playback.ReaderPhase
+import com.grokbookreader.app.playback.ReaderUiState
+import org.junit.Test
+
+class OverlayChromeTest {
+    @Test
+    fun transcriptDefaultsToHiddenAndDoesNotAutoOpenOnPlayback() {
+        val ui = ReaderUiState()
+        val chrome = OverlayChromeState()
+
+        assertThat(ui.showCard).isFalse()
+        assertThat(chrome.transcriptOpen).isFalse()
+        assertThat(chrome.afterPlaybackStarted().transcriptOpen).isFalse()
+        assertThat(chrome.toggleTranscript().transcriptOpen).isTrue()
+        assertThat(chrome.toggleTranscript().closeTranscript().transcriptOpen).isFalse()
+    }
+
+    @Test
+    fun barDefaultsExpandedAndCanMinimizeThenExpand() {
+        val chrome = OverlayChromeState()
+        assertThat(chrome.minimized).isFalse()
+
+        val minimized = chrome.toggleTranscript().minimize()
+        assertThat(minimized.minimized).isTrue()
+        assertThat(minimized.transcriptOpen).isFalse()
+        assertThat(minimized.toggleTranscript().transcriptOpen).isFalse()
+
+        val expanded = minimized.expand()
+        assertThat(expanded.minimized).isFalse()
+        assertThat(expanded.transcriptOpen).isFalse()
+    }
+
+    @Test
+    fun playButtonReadsOnlyWhenIdleAndLoadingShowsBadge() {
+        assertThat(OverlayChrome.playButtonReadsPage(ReaderPhase.IDLE)).isTrue()
+        assertThat(OverlayChrome.playButtonReadsPage(ReaderPhase.ERROR)).isTrue()
+        assertThat(OverlayChrome.playButtonReadsPage(ReaderPhase.PLAYING)).isFalse()
+        assertThat(OverlayChrome.playButtonReadsPage(ReaderPhase.PAUSED)).isFalse()
+        assertThat(OverlayChrome.isLoading(ReaderPhase.TRANSLATING)).isTrue()
+        assertThat(OverlayChrome.showStatusBadge(ReaderPhase.IDLE)).isFalse()
+        assertThat(OverlayChrome.showStatusBadge(ReaderPhase.PLAYING)).isFalse()
+        assertThat(OverlayChrome.showStatusBadge(ReaderPhase.ERROR)).isTrue()
+    }
+
+    @Test
+    fun minimizedPillSnapsToNearestScreenEdge() {
+        assertThat(OverlayChrome.snapToNearestEdge(x = 40, viewWidth = 38, screenWidth = 1080, edgeInsetPx = 4))
+            .isEqualTo(4)
+        assertThat(OverlayChrome.snapToNearestEdge(x = 900, viewWidth = 38, screenWidth = 1080, edgeInsetPx = 4))
+            .isEqualTo(1080 - 38 - 4)
+
+        val clamped = OverlayChrome.clampPosition(
+            x = 2000,
+            y = -20,
+            viewWidth = 240,
+            viewHeight = 42,
+            screenWidth = 1080,
+            screenHeight = 1920,
+        )
+        assertThat(clamped).isEqualTo(840 to 0)
+    }
+}

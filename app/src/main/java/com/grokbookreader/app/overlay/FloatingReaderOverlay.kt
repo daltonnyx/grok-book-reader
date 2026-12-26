@@ -1,48 +1,69 @@
 package com.grokbookreader.app.overlay
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Crop
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Subtitles
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.grokbookreader.app.playback.ReaderEngine
 import com.grokbookreader.app.playback.ReaderPhase
+
+private val BarColor = Color(0xB312232E)
+private val Gold = Color(0xFFE0A100)
+private val IconIdle = Color(0xFFF4EFE4)
+private val ErrorTint = Color(0xFFFF8A80)
 
 @Composable
 fun FloatingReaderOverlay(
@@ -52,131 +73,313 @@ fun FloatingReaderOverlay(
     onDrag: (Float, Float) -> Unit,
     onReadPage: () -> Unit,
     onSelectRegion: () -> Unit,
-    onClose: () -> Unit,
+    onMinimizedChanged: (Boolean) -> Unit,
 ) {
     val state by engine.state.collectAsStateWithLifecycle()
+    var chrome by remember { mutableStateOf(OverlayChromeState()) }
+    val loading = OverlayChrome.isLoading(state.phase)
     val playing = state.phase == ReaderPhase.PLAYING
     val paused = state.phase == ReaderPhase.PAUSED
 
+    fun updateChrome(next: OverlayChromeState) {
+        val minimizedChanged = next.minimized != chrome.minimized
+        chrome = next
+        if (minimizedChanged) onMinimizedChanged(next.minimized)
+        engine.setShowCard(next.transcriptOpen)
+    }
+
+    if (chrome.minimized) {
+        MinimizedReaderPill(
+            loading = loading,
+            playing = playing,
+            error = state.phase == ReaderPhase.ERROR,
+            onDrag = onDrag,
+            onExpand = { updateChrome(chrome.expand()) },
+        )
+        return
+    }
+
     Column(
-        modifier = Modifier
-            .widthIn(max = 380.dp)
-            .padding(4.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.padding(2.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = Color(0xE612232E),
-            shadowElevation = 10.dp,
+            shape = RoundedCornerShape(22.dp),
+            color = BarColor,
+            shadowElevation = 6.dp,
         ) {
-            Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+            Row(
+                modifier = Modifier
+                    .height(42.dp)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(0.dp),
+            ) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .size(28.dp)
                         .pointerInput(Unit) {
                             detectDragGestures { change, dragAmount ->
                                 change.consume()
                                 onDrag(dragAmount.x, dragAmount.y)
                             }
                         },
+                    contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Default.MenuBook,
-                        contentDescription = "Drag",
-                        tint = Color(0xFFE0A100),
+                        imageVector = Icons.Default.DragHandle,
+                        contentDescription = "Drag reader bar",
+                        tint = Color(0x99F4EFE4),
+                        modifier = Modifier.size(16.dp),
                     )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "Grok Reader",
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.Default.Close, contentDescription = "Close overlay", tint = Color.White)
-                    }
                 }
-                Text(
-                    text = state.status,
-                    color = Color(0xFFD5E4EA),
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                CompactIconButton(
+                    onClick = {
+                        when {
+                            playing || paused -> engine.pauseOrResume()
+                            OverlayChrome.playButtonReadsPage(state.phase) -> onReadPage()
+                        }
+                    },
+                    contentDescription = when {
+                        loading -> "Reading"
+                        playing -> "Pause"
+                        paused -> "Resume"
+                        else -> "Read"
+                    },
+                    highlighted = loading || playing,
                 ) {
-                    FilledTonalButton(onClick = onReadPage) {
-                        Text("Read Page")
-                    }
-                    IconButton(onClick = { engine.pauseOrResume() }) {
+                    if (loading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = Gold,
+                        )
+                    } else {
                         Icon(
                             imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (playing) "Pause" else "Play",
-                            tint = Color.White,
-                        )
-                    }
-                    IconButton(onClick = { engine.stop() }) {
-                        Icon(Icons.Default.Stop, contentDescription = "Stop", tint = Color.White)
-                    }
-                    IconButton(onClick = { engine.toggleCard() }) {
-                        Icon(Icons.Default.Subtitles, contentDescription = "Toggle translation", tint = Color.White)
-                    }
-                    IconButton(onClick = onSelectRegion) {
-                        Icon(
-                            imageVector = Icons.Default.Crop,
-                            contentDescription = "Region",
-                            tint = if (customRegionActive) Color(0xFFE0A100) else Color.White,
+                            contentDescription = null,
+                            tint = Gold,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 8.dp),
-                ) {
-                    Icon(Icons.Default.SkipNext, contentDescription = null, tint = Color(0xFFE0A100))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Auto-next", color = Color.White, modifier = Modifier.weight(1f), fontSize = 13.sp)
-                    Switch(
-                        checked = state.autoNext,
-                        onCheckedChange = { engine.setAutoNext(it) },
-                    )
-                }
+                CompactIconButton(
+                    onClick = { engine.stop() },
+                    contentDescription = "Stop",
+                    tint = if (playing || paused || loading) IconIdle else Color(0x99F4EFE4),
+                    icon = Icons.Default.Stop,
+                )
+                CompactIconButton(
+                    onClick = { engine.setAutoNext(!state.autoNext) },
+                    contentDescription = if (state.autoNext) "Auto-next on" else "Auto-next off",
+                    tint = if (state.autoNext) Gold else IconIdle,
+                    icon = Icons.Default.SkipNext,
+                    highlighted = state.autoNext,
+                )
+                CompactIconButton(
+                    onClick = onSelectRegion,
+                    contentDescription = "Region",
+                    tint = if (customRegionActive) Gold else IconIdle,
+                    icon = Icons.Default.Crop,
+                    highlighted = customRegionActive,
+                )
+                CompactIconButton(
+                    onClick = { updateChrome(chrome.toggleTranscript()) },
+                    contentDescription = "Transcript",
+                    tint = if (chrome.transcriptOpen) Gold else IconIdle,
+                    icon = Icons.Default.Subtitles,
+                    highlighted = chrome.transcriptOpen,
+                )
+                CompactIconButton(
+                    onClick = { updateChrome(chrome.minimize()) },
+                    contentDescription = "Minimize",
+                    icon = Icons.Default.ChevronRight,
+                )
             }
         }
 
-        if (state.showCard && (state.translatedText.isNotBlank() || state.originalText.isNotBlank())) {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = Color(0xCC12232E),
-                shadowElevation = 8.dp,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .padding(14.dp)
-                        .heightIn(max = 280.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    Text("Translation", color = Color(0xFFE0A100), fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = state.translatedText.ifBlank { "Translation will appear here." },
-                        color = Color.White,
-                        fontSize = 16.sp,
-                        lineHeight = 22.sp,
+        if (OverlayChrome.showStatusBadge(state.phase)) {
+            StatusBadge(
+                text = if (state.phase == ReaderPhase.ERROR) {
+                    state.error ?: state.status
+                } else {
+                    state.status
+                },
+                error = state.phase == ReaderPhase.ERROR,
+            )
+        }
+
+        if (chrome.transcriptOpen) {
+            TranscriptCard(
+                translatedText = state.translatedText,
+                originalText = state.originalText,
+                showOriginal = showOriginal,
+                onClose = { updateChrome(chrome.closeTranscript()) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun MinimizedReaderPill(
+    loading: Boolean,
+    playing: Boolean,
+    error: Boolean,
+    onDrag: (Float, Float) -> Unit,
+    onExpand: () -> Unit,
+) {
+    val pulse = rememberInfiniteTransition(label = "pill-pulse")
+    val alpha by pulse.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 700, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "pill-alpha",
+    )
+    val ring = when {
+        error -> ErrorTint
+        playing || loading -> Gold
+        else -> Color(0x66F4EFE4)
+    }
+    Box(
+        modifier = Modifier
+            .padding(2.dp)
+            .size(38.dp)
+            .background(BarColor, CircleShape)
+            .pointerInput(Unit) {
+                detectDragGestures { change, dragAmount ->
+                    change.consume()
+                    onDrag(dragAmount.x, dragAmount.y)
+                }
+            }
+            .clickable(onClick = onExpand)
+            .semantics { contentDescription = "Expand reader bar" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .background(Color.Transparent, CircleShape)
+                .padding(2.dp),
+        )
+        Icon(
+            imageVector = Icons.Default.MenuBook,
+            contentDescription = null,
+            tint = ring,
+            modifier = Modifier
+                .size(18.dp)
+                .alpha(if (loading || playing) alpha else 1f),
+        )
+    }
+}
+
+@Composable
+private fun CompactIconButton(
+    onClick: () -> Unit,
+    contentDescription: String,
+    icon: ImageVector? = null,
+    tint: Color = IconIdle,
+    highlighted: Boolean = false,
+    content: (@Composable () -> Unit)? = null,
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier
+            .size(34.dp)
+            .semantics { this.contentDescription = contentDescription }
+            .then(
+                if (highlighted) {
+                    Modifier.background(Color(0x33E0A100), CircleShape)
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        if (content != null) {
+            content()
+        } else if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun StatusBadge(text: String, error: Boolean) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Color(0xCC12232E),
+    ) {
+        Text(
+            text = text,
+            color = if (error) ErrorTint else Color(0xFFD5E4EA),
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .widthIn(max = 240.dp)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun TranscriptCard(
+    translatedText: String,
+    originalText: String,
+    showOriginal: Boolean,
+    onClose: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0xCC12232E),
+        shadowElevation = 6.dp,
+        modifier = Modifier.widthIn(max = 280.dp),
+    ) {
+        Column(Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Transcript",
+                    color = Gold,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close transcript",
+                        tint = IconIdle,
+                        modifier = Modifier.size(16.dp),
                     )
-                    if (showOriginal && state.originalText.isNotBlank()) {
-                        Spacer(Modifier.height(12.dp))
-                        Text("Original", color = Color(0xFFE0A100), fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = state.originalText,
-                            color = Color(0xFFD5E4EA),
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
-                        )
-                    }
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .padding(end = 8.dp)
+                    .heightIn(max = 200.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = translatedText.ifBlank { "Translation will appear here." },
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                )
+                if (showOriginal && originalText.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = originalText,
+                        color = Color(0xFFD5E4EA),
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
                 }
             }
         }

@@ -172,7 +172,6 @@ class ReaderEngine(
                 status = "Translating with Grok…",
                 originalText = cleaned,
                 translatedText = "",
-                showCard = settings.showTranslationOverlay || it.showCard,
                 error = null,
             )
         }
@@ -260,7 +259,6 @@ class ReaderEngine(
                 status = "Preparing Grok speech…",
                 originalText = original,
                 translatedText = translated,
-                showCard = settings.showTranslationOverlay || it.showCard,
             )
         }
         val language = LanguageCatalog.ttsLanguageFor(settings.targetLanguage)

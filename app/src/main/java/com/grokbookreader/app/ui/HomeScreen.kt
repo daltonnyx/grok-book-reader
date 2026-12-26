@@ -78,7 +78,7 @@ fun HomeScreen(
         )
         PermissionRow(
             title = "Display over other apps",
-            detail = "Shows the floating Read Page controls.",
+            detail = "Shows the compact floating reader bar.",
             granted = permissions.overlay,
             actionLabel = "Open settings",
             onAction = onOpenOverlaySettings,
@@ -115,7 +115,7 @@ fun HomeScreen(
             Text(if (overlayRunning) "Stop Floating Reader" else "Start Floating Reader")
         }
         Text(
-            "Open a book, then tap Read Page on the floating bar. Auto-next turns the page after each reading.",
+            "Open a book, then tap Read on the slim floating bar. The transcript stays hidden until you tap the Transcript icon. Minimize tucks the bar into a tiny edge pill.",
             style = MaterialTheme.typography.bodyMedium,
         )
     }
