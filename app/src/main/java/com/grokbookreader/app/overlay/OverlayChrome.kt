@@ -58,7 +58,7 @@ object OverlayChrome {
             !isLoading(phase)
 
     fun showStatusBadge(phase: ReaderPhase): Boolean =
-        isLoading(phase) || phase == ReaderPhase.ERROR
+        isLoading(phase) || phase == ReaderPhase.ERROR || phase == ReaderPhase.WATCHING_FOR_NEXT_PAGE
 
     fun clampPosition(
         x: Int,

@@ -24,7 +24,29 @@ class ReaderAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Window content is read on demand when the user taps Read Page.
+        val eventPackage = event?.packageName?.toString()
+        if (eventPackage == packageName) return
+        when (event?.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED,
+            AccessibilityEvent.TYPE_VIEW_SCROLLED,
+            -> onPageChangeSignal?.invoke(eventPackage)
+        }
+    }
+
+    fun foregroundPackage(): String? {
+        val active = rootInActiveWindow?.packageName?.toString()
+        if (!active.isNullOrBlank() && active != packageName) return active
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            windows?.forEach { window ->
+                val candidate = window.root?.packageName?.toString()
+                if (!candidate.isNullOrBlank() && candidate != packageName && (window.isActive || window.isFocused)) {
+                    return candidate
+                }
+            }
+        }
+        return active?.takeIf { it != packageName }
     }
 
     override fun onInterrupt() = Unit
@@ -164,6 +186,9 @@ class ReaderAccessibilityService : AccessibilityService() {
         @Volatile
         var instance: ReaderAccessibilityService? = null
             private set
+
+        @Volatile
+        var onPageChangeSignal: ((String?) -> Unit)? = null
 
         fun isEnabled(): Boolean = instance != null
     }

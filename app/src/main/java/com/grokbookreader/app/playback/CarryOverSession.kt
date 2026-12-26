@@ -12,9 +12,9 @@ data class CarryOverSession(
 
     fun clearCarryOver(): CarryOverSession = copy(pendingCarryOverFragment = "")
 
-    fun prepareManualRead(raw: String, autoNext: Boolean): PreparedPage {
+    fun prepareManualRead(raw: String, deferTrailingSentence: Boolean): PreparedPage {
         val cleaned = TextChunker.normalize(raw)
-        if (!autoNext) {
+        if (!deferTrailingSentence) {
             return PreparedPage(
                 speakText = cleaned,
                 session = CarryOverSession(lastRawCapturedPage = cleaned, pendingCarryOverFragment = ""),

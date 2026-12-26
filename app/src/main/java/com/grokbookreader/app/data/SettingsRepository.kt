@@ -3,6 +3,7 @@ package com.grokbookreader.app.data
 import android.content.Context
 import com.grokbookreader.app.auth.AuthMode
 import com.grokbookreader.app.auth.XaiOAuthClient
+import com.grokbookreader.app.playback.ManualPageTurnDetector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,6 +39,13 @@ class SettingsRepository(context: Context) {
             speechSpeed = prefs.getFloat(KEY_SPEED, 1.0f).coerceIn(0.7f, 1.5f),
             captureMode = mode,
             autoTurnPage = prefs.getBoolean(KEY_AUTO_NEXT, false),
+            detectManualPageTurn = ManualPageTurnDetector.storedDetectManualPageTurn(
+                if (prefs.contains(KEY_DETECT_MANUAL_PAGE_TURN)) {
+                    prefs.getBoolean(KEY_DETECT_MANUAL_PAGE_TURN, true)
+                } else {
+                    null
+                },
+            ),
             showTranslationOverlay = prefs.getBoolean(KEY_SHOW_OVERLAY, true),
             showOriginalText = prefs.getBoolean(KEY_SHOW_ORIGINAL, false),
             authMode = authMode,
@@ -74,6 +82,7 @@ class SettingsRepository(context: Context) {
             .putFloat(KEY_SPEED, safe.speechSpeed)
             .putString(KEY_CAPTURE, safe.captureMode.name)
             .putBoolean(KEY_AUTO_NEXT, safe.autoTurnPage)
+            .putBoolean(KEY_DETECT_MANUAL_PAGE_TURN, safe.detectManualPageTurn)
             .putBoolean(KEY_SHOW_OVERLAY, safe.showTranslationOverlay)
             .putBoolean(KEY_SHOW_ORIGINAL, safe.showOriginalText)
             .putString(KEY_AUTH_MODE, safe.authMode.name)
@@ -102,6 +111,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_SPEED = "speech_speed"
         private const val KEY_CAPTURE = "capture_mode"
         private const val KEY_AUTO_NEXT = "auto_turn_page"
+        private const val KEY_DETECT_MANUAL_PAGE_TURN = "detect_manual_page_turn"
         private const val KEY_SHOW_OVERLAY = "show_translation_overlay"
         private const val KEY_SHOW_ORIGINAL = "show_original_text"
         private const val KEY_AUTH_MODE = "auth_mode"

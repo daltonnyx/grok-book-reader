@@ -18,6 +18,7 @@ data class AppSettings(
     val speechSpeed: Float = 1.0f,
     val captureMode: CaptureMode = CaptureMode.AUTO,
     val autoTurnPage: Boolean = false,
+    val detectManualPageTurn: Boolean = true,
     val showTranslationOverlay: Boolean = true,
     val showOriginalText: Boolean = false,
     val authMode: AuthMode = AuthMode.OAUTH,

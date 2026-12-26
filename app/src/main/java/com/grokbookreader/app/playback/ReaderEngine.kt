@@ -97,11 +97,22 @@ class ReaderEngine(
     }
 
     fun setAutoNext(enabled: Boolean) {
+        val watching = isWatchingForNextPage()
         settingsRepository.update { it.copy(autoTurnPage = enabled) }
         _state.update { it.copy(autoNext = enabled) }
-        if (!enabled) {
-            carryOver = carryOver.clearCarryOver()
-            pendingEndOfBookFlush = false
+        if (enabled && watching) {
+            stopWatchingForNextPage(
+                status = "Auto-next is on. Tap Read to continue.",
+                clearCarryOver = false,
+            )
+            onSessionInterrupted?.invoke()
+            return
+        }
+        if (!enabled && !watching) {
+            if (!settingsRepository.current().detectManualPageTurn) {
+                carryOver = carryOver.clearCarryOver()
+                pendingEndOfBookFlush = false
+            }
             onSessionInterrupted?.invoke()
         }
     }
@@ -119,6 +130,8 @@ class ReaderEngine(
     fun isFinalChunkPlaying(): Boolean = player.isFinalChunkPlaying()
 
     fun lastPageText(): String = lastOriginalText
+
+    fun lastRawCapturedPage(): String = carryOver.lastRawCapturedPage
 
     fun pendingCarryOverFragment(): String = carryOver.pendingCarryOverFragment
 
@@ -192,11 +205,15 @@ class ReaderEngine(
     }
 
     fun prepareIncomingPage(raw: String, continuation: Boolean): PreparedPage {
-        val autoNext = settingsRepository.current().autoTurnPage || _state.value.autoNext
+        val settings = settingsRepository.current()
+        val deferTrailing = ManualPageTurnDetector.shouldDeferTrailingSentence(
+            autoNext = settings.autoTurnPage || _state.value.autoNext,
+            detectManualPageTurn = settings.detectManualPageTurn,
+        )
         return if (continuation) {
             carryOver.prepareContinuation(raw)
         } else {
-            carryOver.clear().prepareManualRead(raw, autoNext)
+            carryOver.clear().prepareManualRead(raw, deferTrailing)
         }
     }
 
@@ -209,7 +226,7 @@ class ReaderEngine(
         val prepared = if (rememberPage) {
             prepareIncomingPage(original, continuation)
         } else {
-            carryOver.clear().prepareManualRead(original, autoNext = false)
+            carryOver.clear().prepareManualRead(original, deferTrailingSentence = false)
         }
         if (rememberPage && !prepared.flushCarryOver) {
             carryOver = prepared.session
@@ -369,6 +386,35 @@ class ReaderEngine(
         }
     }
 
+    fun beginWatchingForNextPage() {
+        sessionJobActive = true
+        _state.update {
+            it.copy(
+                phase = ReaderPhase.WATCHING_FOR_NEXT_PAGE,
+                status = "Waiting for next page...",
+                error = null,
+            )
+        }
+    }
+
+    fun stopWatchingForNextPage(
+        status: String = "Stopped waiting for the next page.",
+        clearCarryOver: Boolean = true,
+    ) {
+        sessionJobActive = false
+        if (clearCarryOver) {
+            sessionOpen = false
+            pendingEndOfBookFlush = false
+            resetPageMemory()
+        }
+        _state.update {
+            it.copy(phase = ReaderPhase.IDLE, status = status, error = null)
+        }
+    }
+
+    fun isWatchingForNextPage(): Boolean =
+        _state.value.phase == ReaderPhase.WATCHING_FOR_NEXT_PAGE
+
     fun resetPageMemory() {
         lastOriginalText = ""
         readingContext = ReadingContext()
@@ -379,7 +425,8 @@ class ReaderEngine(
         val phase = _state.value.phase
         return sessionJobActive || phase == ReaderPhase.CAPTURING ||
             phase == ReaderPhase.TRANSLATING || phase == ReaderPhase.SYNTHESIZING ||
-            phase == ReaderPhase.PLAYING || phase == ReaderPhase.PAUSED
+            phase == ReaderPhase.PLAYING || phase == ReaderPhase.PAUSED ||
+            phase == ReaderPhase.WATCHING_FOR_NEXT_PAGE
     }
 
     fun markCapturing() {

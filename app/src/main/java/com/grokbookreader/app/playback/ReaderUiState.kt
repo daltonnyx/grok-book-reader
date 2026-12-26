@@ -8,6 +8,7 @@ enum class ReaderPhase {
     PLAYING,
     PAUSED,
     ERROR,
+    WATCHING_FOR_NEXT_PAGE,
 }
 
 data class ReaderUiState(

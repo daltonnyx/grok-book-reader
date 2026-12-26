@@ -32,6 +32,7 @@ class PageTurnAndPrefetchTest {
             ReaderSettings.sanitize(AppSettings(returnToPageAfterPrefetch = false)).returnToPageAfterPrefetch,
         ).isFalse()
         assertThat(settings.earlyTurnLeadSeconds).isEqualTo(6)
+        assertThat(settings.detectManualPageTurn).isTrue()
         assertThat(settings.maxGlossaryTerms).isEqualTo(100)
         assertThat(settings.maxMemoryPromptChars).isEqualTo(5000)
         assertThat(ReaderSettings.sanitizeMaxGlossaryTerms(7)).isEqualTo(10)

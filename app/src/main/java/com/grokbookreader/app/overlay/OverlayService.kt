@@ -34,6 +34,7 @@ import com.grokbookreader.app.data.CaptureMode
 import com.grokbookreader.app.data.PageTurnGesture
 import com.grokbookreader.app.playback.ForwardFlipPlan
 import com.grokbookreader.app.playback.ForwardTurnTiming
+import com.grokbookreader.app.playback.ManualPageTurnDetector
 import com.grokbookreader.app.playback.PrefetchReturn
 import com.grokbookreader.app.playback.PrefetchTrigger
 import com.grokbookreader.app.playback.PrefetchedPage
@@ -78,6 +79,12 @@ class OverlayService : Service() {
     private var pendingFlipPage: PrefetchedPage? = null
     private var pendingFlipPlan: ForwardFlipPlan = ForwardFlipPlan.NONE
     private var autoLoop = false
+    private var watchJob: Job? = null
+    private var watchDebounceJob: Job? = null
+    private var watchGeneration = 0
+    private var watchCaptureInFlight = false
+    private var readingPackage: String? = null
+    private var watchStartedAtMs = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -92,7 +99,13 @@ class OverlayService : Service() {
         engine.onPlaybackChunkProgress = { index, positionMs, _ -> onPlaybackChunkProgress(index, positionMs) }
         engine.onPlaybackChunkFinished = { index, _ -> onPlaybackChunkFinished(index) }
         engine.onPlaybackFailed = { clearDeferredForwardTurn(completeWaiters = true) }
-        engine.onSessionInterrupted = { cancelPrefetch() }
+        engine.onSessionInterrupted = {
+            cancelPrefetch()
+            cancelManualPageWatch(resetEngine = false)
+        }
+        ReaderAccessibilityService.onPageChangeSignal = { eventPackage ->
+            onManualPageChangeSignal(eventPackage)
+        }
         createChannels()
         startAsForeground(includeProjection = pendingProjection != null)
         pendingProjection?.let { (code, data) ->
@@ -147,6 +160,8 @@ class OverlayService : Service() {
     override fun onDestroy() {
         readJob?.cancel()
         cancelPrefetch()
+        cancelManualPageWatch(resetEngine = false)
+        ReaderAccessibilityService.onPageChangeSignal = null
         autoLoop = false
         engine.onPlaybackFinished = null
         engine.onPlaybackChunkStarted = null
@@ -327,6 +342,7 @@ class OverlayService : Service() {
         readJob?.cancel()
         readJob = null
         cancelPrefetch()
+        cancelManualPageWatch(resetEngine = false)
         autoLoop = false
         hideRegionSelector()
         engine.setShowCard(false)
@@ -336,9 +352,17 @@ class OverlayService : Service() {
 
     fun readPage() {
         if (readJob?.isActive == true) return
+        val watching = engine.isWatchingForNextPage()
         cancelPrefetch()
+        cancelManualPageWatch(resetEngine = false)
         autoLoop = engine.state.value.autoNext
-        readJob = scope.launch { readCurrentPage(continuation = false) }
+        readJob = scope.launch {
+            if (watching) {
+                readWatchedPage()
+            } else {
+                readCurrentPage(continuation = false)
+            }
+        }
     }
 
     private suspend fun readCurrentPage(continuation: Boolean = false) {
@@ -351,6 +375,7 @@ class OverlayService : Service() {
             autoLoop = false
             return
         }
+        readingPackage = ReaderAccessibilityService.instance?.foregroundPackage() ?: readingPackage
         val started = engine.translateAndSpeak(
             original = page.text,
             rememberPage = true,
@@ -509,7 +534,10 @@ class OverlayService : Service() {
             }
             return
         }
-        if (!autoLoop || !engine.state.value.autoNext) return
+        if (!autoLoop || !engine.state.value.autoNext) {
+            maybeStartManualPageWatch()
+            return
+        }
         val settings = (application as GrokBookReaderApp).settingsRepository.current()
         if (settings.prefetchNextPage && prefetchTriggered) {
             val generation = prefetchGeneration
@@ -557,6 +585,136 @@ class OverlayService : Service() {
             return
         }
         maybeAutoNext()
+    }
+
+    private fun maybeStartManualPageWatch() {
+        val settings = (application as GrokBookReaderApp).settingsRepository.current()
+        val autoNext = engine.state.value.autoNext || settings.autoTurnPage
+        if (!ManualPageTurnDetector.shouldWatch(autoNext, settings.detectManualPageTurn)) return
+        if (engine.lastRawCapturedPage().isBlank()) return
+        startManualPageWatch()
+    }
+
+    private fun startManualPageWatch() {
+        cancelManualPageWatch(resetEngine = false)
+        val generation = ++watchGeneration
+        watchStartedAtMs = System.currentTimeMillis()
+        engine.beginWatchingForNextPage()
+        updateNotification()
+        watchJob = scope.launch {
+            inspectManualPageTurn(generation)
+            while (generation == watchGeneration && engine.isWatchingForNextPage()) {
+                if (System.currentTimeMillis() - watchStartedAtMs >= ManualPageTurnDetector.IDLE_TIMEOUT_MS) {
+                    cancelManualPageWatch(resetEngine = true)
+                    updateNotification()
+                    break
+                }
+                val settings = (application as GrokBookReaderApp).settingsRepository.current()
+                val autoNext = engine.state.value.autoNext || settings.autoTurnPage
+                if (!ManualPageTurnDetector.shouldWatch(autoNext, settings.detectManualPageTurn)) {
+                    cancelManualPageWatch(resetEngine = true, clearCarryOver = false)
+                    updateNotification()
+                    break
+                }
+                delay(ManualPageTurnDetector.POLL_INTERVAL_MS)
+                inspectManualPageTurn(generation)
+            }
+        }
+    }
+
+    private fun onManualPageChangeSignal(eventPackage: String?) {
+        if (!engine.isWatchingForNextPage()) return
+        if (eventPackage == packageName) return
+        val generation = watchGeneration
+        watchDebounceJob?.cancel()
+        watchDebounceJob = scope.launch {
+            delay(ManualPageTurnDetector.EVENT_DEBOUNCE_MS)
+            inspectManualPageTurn(generation)
+        }
+    }
+
+    private suspend fun inspectManualPageTurn(generation: Int) {
+        if (generation != watchGeneration || !engine.isWatchingForNextPage()) return
+        if (watchCaptureInFlight || readJob?.isActive == true) return
+        val settings = (application as GrokBookReaderApp).settingsRepository.current()
+        val autoNext = engine.state.value.autoNext || settings.autoTurnPage
+        if (!ManualPageTurnDetector.shouldWatch(autoNext, settings.detectManualPageTurn)) {
+            cancelManualPageWatch(resetEngine = true, clearCarryOver = false)
+            return
+        }
+        val accessibility = ReaderAccessibilityService.instance
+        val currentPackage = accessibility?.foregroundPackage()
+        if (accessibility != null &&
+            !ManualPageTurnDetector.foregroundMatches(readingPackage, currentPackage, packageName)
+        ) {
+            return
+        }
+        watchCaptureInFlight = true
+        val page = try {
+            capturePage(settings.captureMode, silent = true)
+        } finally {
+            watchCaptureInFlight = false
+        }
+        if (generation != watchGeneration || !engine.isWatchingForNextPage()) return
+        if (page == null || page.text.isBlank()) return
+        if (!ManualPageTurnDetector.isMeaningfullyDifferentPage(engine.lastRawCapturedPage(), page.text)) return
+        readingPackage = currentPackage ?: readingPackage
+        val nextText = page.text
+        readJob = scope.launch {
+            engine.markCapturing()
+            val started = engine.translateAndSpeak(
+                original = nextText,
+                rememberPage = true,
+                continuation = true,
+            )
+            if (engine.consumeEndOfBookFlush()) {
+                autoLoop = false
+            } else if (!started) {
+                autoLoop = false
+            }
+            updateNotification()
+        }
+        cancelManualPageWatch(resetEngine = false)
+    }
+
+    private suspend fun readWatchedPage() {
+        val app = application as GrokBookReaderApp
+        val settings = app.settingsRepository.current()
+        engine.markCapturing()
+        val page = capturePage(settings.captureMode)
+        if (page == null || page.text.isBlank()) {
+            engine.fail("Could not read text from this screen. Try OCR mode or grant the missing permission.")
+            autoLoop = false
+            return
+        }
+        val changed = ManualPageTurnDetector.isMeaningfullyDifferentPage(
+            engine.lastRawCapturedPage(),
+            page.text,
+        )
+        readingPackage = ReaderAccessibilityService.instance?.foregroundPackage() ?: readingPackage
+        val started = engine.translateAndSpeak(
+            original = page.text,
+            rememberPage = true,
+            continuation = changed,
+        )
+        if (engine.consumeEndOfBookFlush()) {
+            autoLoop = false
+        } else if (!started) {
+            autoLoop = false
+        }
+        updateNotification()
+    }
+
+    private fun cancelManualPageWatch(resetEngine: Boolean, clearCarryOver: Boolean = true) {
+        watchGeneration++
+        watchJob?.cancel()
+        watchJob = null
+        watchDebounceJob?.cancel()
+        watchDebounceJob = null
+        watchCaptureInFlight = false
+        if (resetEngine && engine.isWatchingForNextPage()) {
+            engine.stopWatchingForNextPage(clearCarryOver = clearCarryOver)
+        }
     }
 
     private fun maybeAutoNext() {

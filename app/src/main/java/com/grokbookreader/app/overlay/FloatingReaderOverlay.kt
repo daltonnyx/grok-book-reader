@@ -86,6 +86,7 @@ fun FloatingReaderOverlay(
     val loading = OverlayChrome.isLoading(state.phase)
     val playing = state.phase == ReaderPhase.PLAYING
     val paused = state.phase == ReaderPhase.PAUSED
+    val watching = state.phase == ReaderPhase.WATCHING_FOR_NEXT_PAGE
 
     fun updateChrome(next: OverlayChromeState) {
         val minimizedChanged = next.minimized != chrome.minimized
@@ -171,7 +172,7 @@ fun FloatingReaderOverlay(
                 CompactIconButton(
                     onClick = { engine.stop() },
                     contentDescription = "Stop",
-                    tint = if (playing || paused || loading) IconIdle else Color(0x99F4EFE4),
+                    tint = if (playing || paused || loading || watching) IconIdle else Color(0x99F4EFE4),
                     icon = Icons.Default.Stop,
                 )
                 CompactIconButton(
@@ -240,6 +241,7 @@ fun FloatingReaderOverlay(
                 originalText = state.originalText,
                 showOriginal = showOriginal,
                 profileLabel = activeProfile?.title ?: "Book memory off",
+                status = if (watching) state.status else null,
                 onClose = { updateChrome(chrome.closeTranscript()) },
             )
         }
@@ -444,6 +446,7 @@ private fun TranscriptCard(
     originalText: String,
     showOriginal: Boolean,
     profileLabel: String,
+    status: String?,
     onClose: () -> Unit,
 ) {
     Surface(
@@ -468,6 +471,15 @@ private fun TranscriptCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (!status.isNullOrBlank()) {
+                        Text(
+                            text = status,
+                            color = Color(0xFFD5E4EA),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
                     Icon(

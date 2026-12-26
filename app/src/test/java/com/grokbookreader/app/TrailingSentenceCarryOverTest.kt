@@ -2,6 +2,7 @@ package com.grokbookreader.app
 
 import com.google.common.truth.Truth.assertThat
 import com.grokbookreader.app.playback.CarryOverSession
+import com.grokbookreader.app.playback.ManualPageTurnDetector
 import com.grokbookreader.app.translation.TrailingSentenceSplitter
 import org.junit.Test
 
@@ -102,7 +103,7 @@ class TrailingSentenceCarryOverTest {
     fun identicalNextPageFlushesPendingCarryOverBeforeStopping() {
         val first = CarryOverSession().prepareManualRead(
             raw = "The harbor lights came on. She folded the letter and",
-            autoNext = true,
+            deferTrailingSentence = true,
         )
         assertThat(first.speakText).isEqualTo("The harbor lights came on.")
         assertThat(first.session.pendingCarryOverFragment).isEqualTo("She folded the letter and")
@@ -116,10 +117,33 @@ class TrailingSentenceCarryOverTest {
     }
 
     @Test
-    fun autoNextOffDoesNotDeferTrailingText() {
+    fun trailingSentenceIsDeferredWhenAutoNextOrManualDetectionIsOn() {
+        val autoNextOnly = ManualPageTurnDetector.shouldDeferTrailingSentence(
+            autoNext = true,
+            detectManualPageTurn = false,
+        )
+        val manualOnly = ManualPageTurnDetector.shouldDeferTrailingSentence(
+            autoNext = false,
+            detectManualPageTurn = true,
+        )
+        val bothOff = ManualPageTurnDetector.shouldDeferTrailingSentence(
+            autoNext = false,
+            detectManualPageTurn = false,
+        )
+        assertThat(autoNextOnly).isTrue()
+        assertThat(manualOnly).isTrue()
+        assertThat(bothOff).isFalse()
+
+        val deferred = CarryOverSession().prepareManualRead(
+            raw = "The harbor lights came on. She folded the letter and",
+            deferTrailingSentence = manualOnly,
+        )
+        assertThat(deferred.speakText).isEqualTo("The harbor lights came on.")
+        assertThat(deferred.session.pendingCarryOverFragment).isEqualTo("She folded the letter and")
+
         val prepared = CarryOverSession().prepareManualRead(
             raw = "The harbor lights came on. She folded the letter and",
-            autoNext = false,
+            deferTrailingSentence = bothOff,
         )
         assertThat(prepared.speakText)
             .isEqualTo("The harbor lights came on. She folded the letter and")
@@ -130,7 +154,7 @@ class TrailingSentenceCarryOverTest {
     fun stopAndFreshManualReadClearPendingCarryOver() {
         val session = CarryOverSession().prepareManualRead(
             raw = "The harbor lights came on. She folded the letter and",
-            autoNext = true,
+            deferTrailingSentence = true,
         ).session
         assertThat(session.pendingCarryOverFragment).isNotEmpty()
         assertThat(session.clear().pendingCarryOverFragment).isEmpty()
@@ -138,7 +162,7 @@ class TrailingSentenceCarryOverTest {
 
         val fresh = session.clear().prepareManualRead(
             raw = "A new page starts here.",
-            autoNext = true,
+            deferTrailingSentence = true,
         )
         assertThat(fresh.session.pendingCarryOverFragment).isEmpty()
         assertThat(fresh.speakText).isEqualTo("A new page starts here.")
@@ -148,7 +172,7 @@ class TrailingSentenceCarryOverTest {
     fun continuationPrependsCarryOverThenSplitsAgain() {
         val first = CarryOverSession().prepareManualRead(
             raw = "The harbor lights came on. She folded the letter and",
-            autoNext = true,
+            deferTrailingSentence = true,
         )
         val next = first.session.prepareContinuation(
             "waited by the door. Morning arrived without a sound and",

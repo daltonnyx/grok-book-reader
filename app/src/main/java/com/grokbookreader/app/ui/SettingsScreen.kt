@@ -203,6 +203,13 @@ fun SettingsScreen(
         ToggleRow("Auto-turn page", settings.autoTurnPage) { checked ->
             onSettingsChange { it.copy(autoTurnPage = checked) }
         }
+        ToggleRow(
+            label = "Continue on manual page turn",
+            checked = settings.detectManualPageTurn,
+            subtitle = "When Auto-next is off, detect when you turn the page and keep reading",
+        ) { checked ->
+            onSettingsChange { it.copy(detectManualPageTurn = checked) }
+        }
         DropdownField(
             label = "Page-turn gesture",
             value = settings.pageTurnGesture.label,
