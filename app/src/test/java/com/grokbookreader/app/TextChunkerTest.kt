@@ -19,6 +19,24 @@ class TextChunkerTest {
         assertThat(chunks.all { it.length <= 80 }).isTrue()
         assertThat(chunks.joinToString(" ")).contains("First paragraph")
         assertThat(chunks.joinToString(" ")).contains("Third paragraph")
+        assertThat(chunks).containsExactly(
+            "First paragraph is short.",
+            "Second paragraph is also reasonably short.",
+            "Third paragraph continues the page.",
+        ).inOrder()
+    }
+
+    @Test
+    fun paragraphBreaksStaySeparateEvenWithoutTerminalPunctuation() {
+        val chunks = TextChunker.chunk(
+            "Chapter 5\n\nHe walked down the hall\n\nThe door was open",
+            maxChars = 700,
+        )
+        assertThat(chunks).containsExactly(
+            "Chapter 5",
+            "He walked down the hall",
+            "The door was open",
+        ).inOrder()
     }
 
     @Test

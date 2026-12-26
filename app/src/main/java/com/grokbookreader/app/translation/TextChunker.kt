@@ -40,6 +40,7 @@ object TextChunker {
         }
 
         for (paragraph in paragraphs(cleaned)) {
+            flush()
             val pieces = if (paragraph.length <= maxChars) {
                 listOf(paragraph)
             } else {
@@ -48,15 +49,15 @@ object TextChunker {
             for (piece in pieces) {
                 if (buffer.isEmpty()) {
                     buffer.append(piece)
-                } else if (buffer.length + 2 + piece.length <= maxChars) {
-                    buffer.append("\n\n").append(piece)
+                } else if (buffer.length + 1 + piece.length <= maxChars) {
+                    buffer.append(' ').append(piece)
                 } else {
                     flush()
                     buffer.append(piece)
                 }
             }
+            flush()
         }
-        flush()
         return chunks
     }
 

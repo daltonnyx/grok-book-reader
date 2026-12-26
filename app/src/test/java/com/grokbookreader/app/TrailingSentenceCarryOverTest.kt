@@ -49,6 +49,34 @@ class TrailingSentenceCarryOverTest {
     }
 
     @Test
+    fun paragraphBreaksCountAsSentenceBoundaries() {
+        val heading = TrailingSentenceSplitter.splitIncompleteTrailingSentence(
+            "Chapter 5\n\nHe walked down the hall and opened",
+        )
+        assertThat(heading.completeText).isEqualTo("Chapter 5")
+        assertThat(heading.deferredFragment).isEqualTo("He walked down the hall and opened")
+
+        val windowsBreak = TrailingSentenceSplitter.splitIncompleteTrailingSentence(
+            "Chapter 5\r\n\r\nHe walked down the hall and opened",
+        )
+        assertThat(windowsBreak.completeText).isEqualTo("Chapter 5")
+        assertThat(windowsBreak.deferredFragment).isEqualTo("He walked down the hall and opened")
+
+        val laterPunctuation = TrailingSentenceSplitter.splitIncompleteTrailingSentence(
+            "Paragraph one without period\n\nParagraph two with a sentence. And an unfinished",
+        )
+        assertThat(laterPunctuation.completeText)
+            .isEqualTo("Paragraph one without period\n\nParagraph two with a sentence.")
+        assertThat(laterPunctuation.deferredFragment).isEqualTo("And an unfinished")
+
+        val unfinishedParagraph = TrailingSentenceSplitter.splitIncompleteTrailingSentence(
+            "Paragraph one without period\n\nParagraph two without period",
+        )
+        assertThat(unfinishedParagraph.completeText).isEqualTo("Paragraph one without period")
+        assertThat(unfinishedParagraph.deferredFragment).isEqualTo("Paragraph two without period")
+    }
+
+    @Test
     fun titleOrSingleIncompleteSentenceIsReadInFull() {
         val title = TrailingSentenceSplitter.splitIncompleteTrailingSentence("Chapter One")
         assertThat(title.completeText).isEqualTo("Chapter One")

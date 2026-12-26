@@ -16,6 +16,7 @@ object TrailingSentenceSplitter {
     private val abbreviations = setOf(
         "mr", "mrs", "ms", "dr", "st", "prof", "sr", "jr", "vs", "e.g", "i.e",
     )
+    private val paragraphBreak = Regex("\\r?\\n\\s*\\r?\\n")
 
     fun splitIncompleteTrailingSentence(text: String): PageSentenceSplit {
         val cleaned = TextChunker.normalize(text)
@@ -49,15 +50,15 @@ object TrailingSentenceSplitter {
     }
 
     fun splitFirstCompleteSentence(text: String): FirstSentenceSplit {
-        val cleaned = TextChunker.normalize(text).replace('\n', ' ').trim()
+        val cleaned = TextChunker.normalize(text)
         if (cleaned.isBlank()) return FirstSentenceSplit("", "")
         val boundaryEnd = firstRealSentenceBoundaryEnd(cleaned)
         if (boundaryEnd <= 0 || boundaryEnd >= cleaned.length) {
-            return FirstSentenceSplit(cleaned, "")
+            return FirstSentenceSplit(flattenParagraph(cleaned), "")
         }
-        val first = cleaned.substring(0, boundaryEnd).trim()
+        val first = flattenParagraph(cleaned.substring(0, boundaryEnd))
         val remainder = cleaned.substring(boundaryEnd).trim()
-        if (first.isBlank()) return FirstSentenceSplit(cleaned, "")
+        if (first.isBlank()) return FirstSentenceSplit(flattenParagraph(cleaned), "")
         return FirstSentenceSplit(first, remainder)
     }
 
@@ -70,6 +71,16 @@ object TrailingSentenceSplitter {
     }
 
     private fun firstRealSentenceBoundaryEnd(text: String): Int {
+        val punctuationEnd = firstPunctuationBoundaryEnd(text)
+        val paragraphEnd = firstParagraphBoundaryEnd(text)
+        return earliestBoundary(punctuationEnd, paragraphEnd)
+    }
+
+    private fun lastRealSentenceBoundaryEnd(text: String): Int {
+        return maxOf(lastPunctuationBoundaryEnd(text), lastParagraphBoundaryEnd(text))
+    }
+
+    private fun firstPunctuationBoundaryEnd(text: String): Int {
         var index = 0
         while (index < text.length) {
             val char = text[index]
@@ -85,7 +96,7 @@ object TrailingSentenceSplitter {
         return -1
     }
 
-    private fun lastRealSentenceBoundaryEnd(text: String): Int {
+    private fun lastPunctuationBoundaryEnd(text: String): Int {
         var lastEnd = -1
         var index = 0
         while (index < text.length) {
@@ -101,6 +112,36 @@ object TrailingSentenceSplitter {
         }
         return lastEnd
     }
+
+    private fun firstParagraphBoundaryEnd(text: String): Int {
+        val match = paragraphBreak.find(text) ?: return -1
+        val end = match.range.last + 1
+        val before = text.substring(0, match.range.first).trim()
+        val after = text.substring(end).trim()
+        return if (before.isNotEmpty() && after.isNotEmpty()) end else -1
+    }
+
+    private fun lastParagraphBoundaryEnd(text: String): Int {
+        var lastEnd = -1
+        paragraphBreak.findAll(text).forEach { match ->
+            val end = match.range.last + 1
+            val before = text.substring(0, match.range.first).trim()
+            val after = text.substring(end).trim()
+            if (before.isNotEmpty() && after.isNotEmpty()) {
+                lastEnd = end
+            }
+        }
+        return lastEnd
+    }
+
+    private fun earliestBoundary(first: Int, second: Int): Int = when {
+        first < 0 -> second
+        second < 0 -> first
+        else -> minOf(first, second)
+    }
+
+    private fun flattenParagraph(text: String): String =
+        text.replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
 
     private fun isAbbreviationPeriod(text: String, periodIndex: Int): Boolean {
         if (periodIndex <= 0 || text[periodIndex] != '.') return false

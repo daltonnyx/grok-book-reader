@@ -323,6 +323,20 @@ class PageTurnAndPrefetchTest {
             isolateFirstSentence = false,
         )
         assertThat(normal).isEqualTo(TextChunker.chunk("Cô ấy gấp lá thư lại. Buổi sáng đến."))
+
+        val paragraphFirst = TextChunker.chunkTranslatedTextForPlayback(
+            "Chương 5\n\nAnh bước xuống hành lang và mở cửa.",
+            isolateFirstSentence = true,
+        )
+        assertThat(paragraphFirst.first()).isEqualTo("Chương 5")
+        assertThat(paragraphFirst.drop(1).joinToString(" ")).contains("Anh bước xuống hành lang")
+
+        val punctuationBeforeParagraph = TextChunker.chunkTranslatedTextForPlayback(
+            "Anh bước vào phòng. Rồi anh ngồi xuống.\n\nĐoạn tiếp theo.",
+            isolateFirstSentence = true,
+        )
+        assertThat(punctuationBeforeParagraph.first()).isEqualTo("Anh bước vào phòng.")
+        assertThat(punctuationBeforeParagraph.drop(1).joinToString(" ")).contains("Rồi anh ngồi xuống.")
     }
 
     @Test
