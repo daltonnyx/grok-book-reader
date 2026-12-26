@@ -261,6 +261,24 @@ fun SettingsScreen(
                 onSettingsChange { it.copy(maxGlossaryTerms = ReaderSettings.sanitizeMaxGlossaryTerms(value.toInt())) }
             },
             valueRange = ReaderSettings.MIN_MAX_GLOSSARY_TERMS.toFloat()..ReaderSettings.MAX_MAX_GLOSSARY_TERMS.toFloat(),
+            steps = 17,
+        )
+        Text(
+            "Max Book Memory prompt length: ${settings.maxMemoryPromptChars} characters",
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            "Caps the glossary, character, tone, and summary block injected into each translation prompt.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Slider(
+            value = settings.maxMemoryPromptChars.toFloat(),
+            onValueChange = { value ->
+                onSettingsChange {
+                    it.copy(maxMemoryPromptChars = ReaderSettings.sanitizeMaxMemoryPromptChars(value.toInt()))
+                }
+            },
+            valueRange = ReaderSettings.MIN_MAX_MEMORY_PROMPT_CHARS.toFloat()..ReaderSettings.MAX_MAX_MEMORY_PROMPT_CHARS.toFloat(),
             steps = 7,
         )
 

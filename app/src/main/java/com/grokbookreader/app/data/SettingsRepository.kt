@@ -57,6 +57,10 @@ class SettingsRepository(context: Context) {
             ),
             earlyTurnLeadSeconds = prefs.getInt(KEY_EARLY_TURN_LEAD, ReaderSettings.DEFAULT_EARLY_TURN_LEAD_SECONDS),
             maxGlossaryTerms = prefs.getInt(KEY_MAX_GLOSSARY_TERMS, ReaderSettings.DEFAULT_MAX_GLOSSARY_TERMS),
+            maxMemoryPromptChars = prefs.getInt(
+                KEY_MAX_MEMORY_PROMPT_CHARS,
+                ReaderSettings.DEFAULT_MAX_MEMORY_PROMPT_CHARS,
+            ),
         ))
     }
 
@@ -85,6 +89,7 @@ class SettingsRepository(context: Context) {
             .putBoolean(KEY_RETURN_TO_PAGE_AFTER_PREFETCH, safe.returnToPageAfterPrefetch)
             .putInt(KEY_EARLY_TURN_LEAD, safe.earlyTurnLeadSeconds)
             .putInt(KEY_MAX_GLOSSARY_TERMS, safe.maxGlossaryTerms)
+            .putInt(KEY_MAX_MEMORY_PROMPT_CHARS, safe.maxMemoryPromptChars)
             .apply()
     }
 
@@ -112,5 +117,6 @@ class SettingsRepository(context: Context) {
         private const val KEY_RETURN_TO_PAGE_AFTER_PREFETCH = "return_to_page_after_prefetch"
         private const val KEY_EARLY_TURN_LEAD = "early_turn_lead_seconds"
         private const val KEY_MAX_GLOSSARY_TERMS = "max_glossary_terms"
+        private const val KEY_MAX_MEMORY_PROMPT_CHARS = "max_memory_prompt_chars"
     }
 }

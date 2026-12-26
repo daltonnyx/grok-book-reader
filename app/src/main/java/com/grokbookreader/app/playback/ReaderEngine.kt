@@ -411,6 +411,7 @@ class ReaderEngine(
                 bookMemory = BookMemoryPrompt.formatBookMemoryForPrompt(
                     bookMemoryRepository.activeProfile(),
                     settings.targetLanguage,
+                    settings.maxMemoryPromptChars,
                 ),
             )
             usageStatsRepository.recordTranslation(
@@ -442,6 +443,7 @@ class ReaderEngine(
                         translatedText = translatedText,
                         sourceLanguage = settings.sourceLanguage,
                         targetLanguage = settings.targetLanguage,
+                        maxPromptChars = settings.maxMemoryPromptChars,
                     ),
                 )
                 usageStatsRepository.recordMemory(

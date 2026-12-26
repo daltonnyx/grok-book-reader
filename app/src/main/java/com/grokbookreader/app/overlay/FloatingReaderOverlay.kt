@@ -152,7 +152,6 @@ fun FloatingReaderOverlay(
                         paused -> "Resume"
                         else -> "Read"
                     },
-                    highlighted = loading || playing,
                 ) {
                     if (loading) {
                         CircularProgressIndicator(
@@ -180,28 +179,24 @@ fun FloatingReaderOverlay(
                     contentDescription = if (state.autoNext) "Auto-next on" else "Auto-next off",
                     tint = if (state.autoNext) Gold else IconIdle,
                     icon = Icons.Default.SkipNext,
-                    highlighted = state.autoNext,
                 )
                 CompactIconButton(
                     onClick = onSelectRegion,
                     contentDescription = "Region",
                     tint = if (customRegionActive) Gold else IconIdle,
                     icon = Icons.Default.Crop,
-                    highlighted = customRegionActive,
                 )
                 CompactIconButton(
                     onClick = { updateChrome(chrome.toggleBookSwitcher()) },
                     contentDescription = if (activeProfile == null) "Book memory off" else "Book memory ${activeProfile.title}",
-                    tint = if (activeProfile != null) Gold else Color(0x99F4EFE4),
+                    tint = if (activeProfile != null || chrome.bookSwitcherOpen) Gold else Color(0x99F4EFE4),
                     icon = Icons.Default.MenuBook,
-                    highlighted = chrome.bookSwitcherOpen || activeProfile != null,
                 )
                 CompactIconButton(
                     onClick = { updateChrome(chrome.toggleTranscript()) },
                     contentDescription = "Transcript",
                     tint = if (chrome.transcriptOpen) Gold else IconIdle,
                     icon = Icons.Default.Subtitles,
-                    highlighted = chrome.transcriptOpen,
                 )
                 CompactIconButton(
                     onClick = { updateChrome(chrome.minimize()) },
@@ -312,21 +307,13 @@ private fun CompactIconButton(
     contentDescription: String,
     icon: ImageVector? = null,
     tint: Color = IconIdle,
-    highlighted: Boolean = false,
     content: (@Composable () -> Unit)? = null,
 ) {
     IconButton(
         onClick = onClick,
         modifier = Modifier
             .size(32.dp)
-            .semantics { this.contentDescription = contentDescription }
-            .then(
-                if (highlighted) {
-                    Modifier.background(Color(0x33E0A100), CircleShape)
-                } else {
-                    Modifier
-                },
-            ),
+            .semantics { this.contentDescription = contentDescription },
     ) {
         if (content != null) {
             content()

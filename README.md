@@ -11,7 +11,7 @@ It works over Kindle, Google Play Books, Moon+ Reader, Libby, PDF readers, brows
 - **xAI OAuth Device-Code or API Key login.** Sign in with a Grok / xAI account, or paste an API key. Tokens and keys stay on the device.
 - **Grok translation and TTS.** Each page is translated into the selected target language and read aloud with a Grok voice.
 - **Configurable page-turn gestures and early prefetch.** Choose swipe, tap-edge, or scroll page turns. Auto-next can prefetch the next page before the current audio ends, then return to the current page so you can keep reading along before the forward flip.
-- **Language-agnostic Book Memory.** Named book profiles keep glossary terms, character names, forms of address, and tone consistent for any source and target language pair. Memory updates in the background and can be turned off for articles or casual browsing. Settings can cap glossary terms per book from 10 to 50.
+- **Language-agnostic Book Memory.** Named book profiles keep glossary terms, character names, forms of address, and tone consistent for any source and target language pair. Memory updates in the background and can be turned off for articles or casual browsing. Settings can cap glossary terms per book from 10 to 100 and the injected Book Memory prompt from 1,000 to 5,000 characters.
 - **Per-book usage stats.** The Stats tab shows pages read, translation and Book Memory tokens, TTS characters, and estimated API-equivalent cost for each book.
 
 ## What you need

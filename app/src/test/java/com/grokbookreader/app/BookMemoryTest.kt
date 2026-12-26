@@ -138,10 +138,11 @@ class BookMemoryTest {
 
         val overflow = BookMemoryMerger.mergeGlossary(
             existing = emptyList(),
-            updates = (1..60).map { GlossaryEntry("term$it", "nghĩa$it") },
+            updates = (1..120).map { GlossaryEntry("term$it", "nghĩa$it") },
             maxGlossaryTerms = BookMemoryLimits.MAX_GLOSSARY,
         )
         assertThat(overflow).hasSize(BookMemoryLimits.MAX_GLOSSARY)
+        assertThat(BookMemoryLimits.MAX_GLOSSARY).isEqualTo(100)
 
         val characters = BookMemoryMerger.mergeCharacters(
             existing = emptyList(),
@@ -216,12 +217,18 @@ class BookMemoryTest {
         assertThat(french).doesNotContain("tôi/anh")
 
         val huge = profile.copy(
-            glossary = (1..50).map { GlossaryEntry("source-term-$it", "target-term-$it", "note ".repeat(20)) },
+            glossary = (1..100).map { GlossaryEntry("source-term-$it", "target-term-$it", "note ".repeat(20)) },
             rollingSummary = "Summary sentence. ".repeat(80),
         )
         val capped = BookMemoryPrompt.formatBookMemoryForPrompt(huge, "de")
         assertThat(capped.length).isAtMost(BookMemoryLimits.MAX_PROMPT_CHARS)
+        assertThat(BookMemoryLimits.MAX_PROMPT_CHARS).isEqualTo(5000)
         assertThat(capped).contains("German")
+
+        val customCap = BookMemoryPrompt.formatBookMemoryForPrompt(huge, "de", maxPromptChars = 1200)
+        assertThat(customCap.length).isAtMost(1200)
+        assertThat(customCap.length).isLessThan(capped.length)
+        assertThat(customCap).contains("German")
 
         val system = TranslationPrompt.systemPrompt("de", french)
         assertThat(system).contains("Follow the locked glossary terms")

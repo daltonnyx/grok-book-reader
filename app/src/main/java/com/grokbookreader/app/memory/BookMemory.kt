@@ -64,10 +64,10 @@ data class BookMemoryUpdate(
 )
 
 object BookMemoryLimits {
-    const val MAX_GLOSSARY = 50
-    const val DEFAULT_MAX_GLOSSARY = 30
+    const val MAX_GLOSSARY = 100
+    const val DEFAULT_MAX_GLOSSARY = 100
     const val MAX_CHARACTERS = 25
-    const val MAX_PROMPT_CHARS = 1800
+    const val MAX_PROMPT_CHARS = 5000
     const val DEFAULT_TITLE = "Book 1"
 }
 
@@ -338,7 +338,11 @@ object BookMemoryMerger {
 }
 
 object BookMemoryPrompt {
-    fun formatBookMemoryForPrompt(profile: BookProfile?, targetLanguage: String): String {
+    fun formatBookMemoryForPrompt(
+        profile: BookProfile?,
+        targetLanguage: String,
+        maxPromptChars: Int = BookMemoryLimits.MAX_PROMPT_CHARS,
+    ): String {
         if (profile == null || !profile.hasMemory) return ""
         val targetName = LanguageCatalog.languageName(targetLanguage)
         val text = buildString {
@@ -386,10 +390,11 @@ object BookMemoryPrompt {
                 }
             }
         }.trim()
-        return if (text.length <= BookMemoryLimits.MAX_PROMPT_CHARS) {
+        val cap = maxPromptChars.coerceAtLeast(1)
+        return if (text.length <= cap) {
             text
         } else {
-            text.take(BookMemoryLimits.MAX_PROMPT_CHARS).trimEnd()
+            text.take(cap).trimEnd()
         }
     }
 }
@@ -426,10 +431,15 @@ object BookMemoryExtractorPrompt {
         translatedText: String,
         sourceLanguage: String,
         targetLanguage: String,
+        maxPromptChars: Int = BookMemoryLimits.MAX_PROMPT_CHARS,
     ): String {
         val sourceName = LanguageCatalog.languageName(sourceLanguage)
         val targetName = LanguageCatalog.languageName(targetLanguage)
-        val memory = BookMemoryPrompt.formatBookMemoryForPrompt(profile, targetLanguage).ifBlank { "No book memory yet." }
+        val memory = BookMemoryPrompt.formatBookMemoryForPrompt(
+            profile,
+            targetLanguage,
+            maxPromptChars,
+        ).ifBlank { "No book memory yet." }
         return buildString {
             append("Source language: ")
             append(sourceName)

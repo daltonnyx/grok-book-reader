@@ -10,9 +10,13 @@ object ReaderSettings {
     const val DEFAULT_EARLY_TURN_LEAD_SECONDS = 6
     const val DEFAULT_RETURN_TO_PAGE_AFTER_PREFETCH = true
     const val MIN_MAX_GLOSSARY_TERMS = 10
-    const val MAX_MAX_GLOSSARY_TERMS = 50
+    const val MAX_MAX_GLOSSARY_TERMS = 100
     const val MAX_GLOSSARY_TERMS_STEP = 5
-    const val DEFAULT_MAX_GLOSSARY_TERMS = 30
+    const val DEFAULT_MAX_GLOSSARY_TERMS = 100
+    const val MIN_MAX_MEMORY_PROMPT_CHARS = 1000
+    const val MAX_MAX_MEMORY_PROMPT_CHARS = 5000
+    const val MAX_MEMORY_PROMPT_CHARS_STEP = 500
+    const val DEFAULT_MAX_MEMORY_PROMPT_CHARS = 5000
 
     fun storedBoolean(value: Boolean?, default: Boolean): Boolean = value ?: default
 
@@ -31,10 +35,17 @@ object ReaderSettings {
         return stepped.coerceIn(MIN_MAX_GLOSSARY_TERMS, MAX_MAX_GLOSSARY_TERMS)
     }
 
+    fun sanitizeMaxMemoryPromptChars(value: Int): Int {
+        val clamped = value.coerceIn(MIN_MAX_MEMORY_PROMPT_CHARS, MAX_MAX_MEMORY_PROMPT_CHARS)
+        val stepped = ((clamped + MAX_MEMORY_PROMPT_CHARS_STEP / 2) / MAX_MEMORY_PROMPT_CHARS_STEP) * MAX_MEMORY_PROMPT_CHARS_STEP
+        return stepped.coerceIn(MIN_MAX_MEMORY_PROMPT_CHARS, MAX_MAX_MEMORY_PROMPT_CHARS)
+    }
+
     fun sanitize(settings: AppSettings): AppSettings = settings.copy(
         pageTurnDelayMs = sanitizeDelayMs(settings.pageTurnDelayMs),
         earlyTurnLeadSeconds = sanitizeLeadSeconds(settings.earlyTurnLeadSeconds),
         speechSpeed = settings.speechSpeed.coerceIn(0.7f, 1.5f),
         maxGlossaryTerms = sanitizeMaxGlossaryTerms(settings.maxGlossaryTerms),
+        maxMemoryPromptChars = sanitizeMaxMemoryPromptChars(settings.maxMemoryPromptChars),
     )
 }
