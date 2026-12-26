@@ -4,6 +4,15 @@ Grok Book Reader is an Android app that reads the current page of any book app, 
 
 It works over Kindle, Google Play Books, Moon+ Reader, Libby, PDF readers, browsers, and other Android apps.
 
+## Features
+
+- **Screen reading with ML Kit OCR fallback.** Accessibility text is used when a book app exposes it. If the page text is too thin, the app captures the screen and runs on-device ML Kit OCR.
+- **Reading Region selector.** Draw a box over the book text so status bars, headers, page numbers, and footer controls stay out of the capture. The same region is used for Accessibility and OCR.
+- **xAI OAuth Device-Code or API Key login.** Sign in with a Grok / xAI account, or paste an API key. Tokens and keys stay on the device.
+- **Grok translation and TTS.** Each page is translated into the selected target language and read aloud with a Grok voice.
+- **Configurable page-turn gestures and early prefetch.** Choose swipe, tap-edge, or scroll page turns. Auto-next can prefetch the next page before the current audio ends, then return to the current page so you can keep reading along before the forward flip.
+- **Language-agnostic Book Memory.** Named book profiles keep glossary terms, character names, forms of address, and tone consistent for any source and target language pair. Memory updates in the background and can be turned off for articles or casual browsing.
+
 ## What you need
 
 - An Android phone running Android 8.0 (API 26) or newer
@@ -43,7 +52,7 @@ It works over Kindle, Google Play Books, Moon+ Reader, Libby, PDF readers, brows
 5. Tap **Auto-next** for hands-free reading. In **Settings → Page Turning**, choose the gesture (swipe, tap edge, or scroll), the settle timeout, and whether to prefetch the next page a few seconds before the current audio ends. **Return to current page after prefetch** turns back after capturing the next page so you can keep reading along, then flips forward when that page starts speaking. The app keeps a short cross-page context so translation and voice stay continuous, strips repeated overlap from scroll captures, and stops if the next capture matches the previous page.
 6. Tap **Region** on the floating bar to draw a reading box over the book text. Save it to ignore status bars, headers, page numbers, and footer controls. The same box is used for Accessibility and OCR. **Settings → Reading Region** can enable, redraw, or reset the box. Even without a custom box, standalone page numbers, progress lines, clocks, and short nav labels are skipped.
 7. Tap **Minimize** to collapse the bar into a tiny pill against the screen edge. Tap the pill to expand the bar again. Tap **Close** (`×`) to stop playback, clear the session, and dismiss the overlay.
-8. Tap the **Book** icon to switch book profiles or turn Book Memory off. An active profile keeps glossary terms, character names, forms of address, and tone consistent across the book. Edit or rename profiles in the **Books** tab. Memory updates in the background while audio plays and survives Stop and app restarts.
+8. Tap the **Book** icon to switch book profiles or turn Book Memory off. An active profile keeps glossary terms, character names, forms of address, and tone consistent across the book for the configured source and target languages. Edit or rename profiles in the **Books** tab. Memory updates in the background while audio plays and survives Stop and app restarts.
 
 Capture mode:
 
@@ -53,7 +62,7 @@ Capture mode:
 
 ## Quick Test
 
-Open the **Quick Test** tab, paste an English passage, and tap **Translate & Read** to check your API key, translation, and voice without opening another app.
+Open the **Quick Test** tab, paste a passage, and tap **Translate & Read** to check your API key, translation, and voice without opening another app.
 
 ## Build from source
 
