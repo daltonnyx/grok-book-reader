@@ -47,6 +47,7 @@ fun HomeScreen(
     onToggleOverlay: () -> Unit,
     onOpenAuthSettings: () -> Unit,
     onOpenBookMemory: () -> Unit,
+    onOpenQuickTest: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -120,6 +121,12 @@ fun HomeScreen(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text("Book Memory")
+        }
+        OutlinedButton(
+            onClick = onOpenQuickTest,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Quick Test")
         }
         Text(
             "Open a book, then tap Read on the slim floating bar. The Book icon switches the active book profile. The transcript stays hidden until you tap the Transcript icon. Minimize tucks the bar into a tiny edge pill.",

@@ -4,6 +4,8 @@ import com.grokbookreader.app.auth.AuthMode
 import com.grokbookreader.app.data.VoiceInfo
 import com.grokbookreader.app.translation.ReadingContext
 import com.grokbookreader.app.translation.TranslationPrompt
+import com.grokbookreader.app.usage.TokenUsage
+import com.grokbookreader.app.usage.XaiUsageParser
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -20,6 +22,12 @@ data class EndpointCheck(
     val ok: Boolean,
     val statusCode: Int?,
     val detail: String,
+)
+
+data class LlmCallResult(
+    val text: String,
+    val usage: TokenUsage,
+    val model: String,
 )
 
 data class ConnectionTestReport(
@@ -123,7 +131,7 @@ class GrokApiClient(
         allowResponsesFallback: Boolean,
         readingContext: ReadingContext? = null,
         bookMemory: String = "",
-    ): String {
+    ): LlmCallResult {
         return try {
             translateWithChatCompletions(
                 token = token,
@@ -162,7 +170,7 @@ class GrokApiClient(
         model: String,
         systemPrompt: String,
         userPrompt: String,
-    ): String {
+    ): LlmCallResult {
         val payload = JSONObject()
             .put("model", model)
             .put("temperature", 0.2)
@@ -183,7 +191,11 @@ class GrokApiClient(
             if (!response.isSuccessful) {
                 throw GrokApiException(errorMessage(body, response.code), response.code)
             }
-            return parseChatContent(body)
+            return LlmCallResult(
+                text = parseChatContent(body),
+                usage = XaiUsageParser.parseChatCompletions(body),
+                model = model,
+            )
         }
     }
 
@@ -240,7 +252,7 @@ class GrokApiClient(
         previousContext: String?,
         readingContext: ReadingContext? = null,
         bookMemory: String = "",
-    ): String {
+    ): LlmCallResult {
         val payload = JSONObject()
             .put("model", model)
             .put("temperature", 0.3)
@@ -285,7 +297,11 @@ class GrokApiClient(
             if (cleaned.isBlank()) {
                 throw GrokApiException("Grok returned an empty translation.")
             }
-            return cleaned
+            return LlmCallResult(
+                text = cleaned,
+                usage = XaiUsageParser.parseChatCompletions(body),
+                model = model,
+            )
         }
     }
 
@@ -298,7 +314,7 @@ class GrokApiClient(
         previousContext: String?,
         readingContext: ReadingContext? = null,
         bookMemory: String = "",
-    ): String {
+    ): LlmCallResult {
         val payload = JSONObject()
             .put("model", model)
             .put("store", false)
@@ -331,7 +347,11 @@ class GrokApiClient(
             if (cleaned.isBlank()) {
                 throw GrokApiException("Grok Responses API returned an empty translation.")
             }
-            return cleaned
+            return LlmCallResult(
+                text = cleaned,
+                usage = XaiUsageParser.parseResponses(body),
+                model = model,
+            )
         }
     }
 
@@ -374,9 +394,9 @@ class GrokApiClient(
             )
             EndpointCheck(
                 name = "Translation",
-                ok = translated.isNotBlank(),
+                ok = translated.text.isNotBlank(),
                 statusCode = 200,
-                detail = if (translated.isNotBlank()) "OK" else "Empty translation.",
+                detail = if (translated.text.isNotBlank()) "OK" else "Empty translation.",
             )
         } catch (error: GrokApiException) {
             EndpointCheck("Translation", false, error.statusCode, error.message ?: "Translation failed.")

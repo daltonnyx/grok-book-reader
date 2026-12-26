@@ -32,6 +32,10 @@ class PageTurnAndPrefetchTest {
             ReaderSettings.sanitize(AppSettings(returnToPageAfterPrefetch = false)).returnToPageAfterPrefetch,
         ).isFalse()
         assertThat(settings.earlyTurnLeadSeconds).isEqualTo(6)
+        assertThat(settings.maxGlossaryTerms).isEqualTo(30)
+        assertThat(ReaderSettings.sanitizeMaxGlossaryTerms(7)).isEqualTo(10)
+        assertThat(ReaderSettings.sanitizeMaxGlossaryTerms(33)).isEqualTo(35)
+        assertThat(ReaderSettings.sanitizeMaxGlossaryTerms(80)).isEqualTo(50)
         assertThat(PageTurnGesture.SWIPE_LEFT.label).isEqualTo("Swipe Left")
         assertThat(PageTurnGesture.TAP_RIGHT_EDGE.label).isEqualTo("Tap Right Edge")
         assertThat(PageTurnGesture.SCROLL_DOWN.label).isEqualTo("Scroll Down")

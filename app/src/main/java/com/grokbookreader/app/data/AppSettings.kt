@@ -32,6 +32,7 @@ data class AppSettings(
     val prefetchNextPage: Boolean = true,
     val returnToPageAfterPrefetch: Boolean = ReaderSettings.DEFAULT_RETURN_TO_PAGE_AFTER_PREFETCH,
     val earlyTurnLeadSeconds: Int = ReaderSettings.DEFAULT_EARLY_TURN_LEAD_SECONDS,
+    val maxGlossaryTerms: Int = ReaderSettings.DEFAULT_MAX_GLOSSARY_TERMS,
 ) {
     fun readingRegion(): ReadingRegion =
         ReadingRegion(regionLeft, regionTop, regionRight, regionBottom).sanitized()

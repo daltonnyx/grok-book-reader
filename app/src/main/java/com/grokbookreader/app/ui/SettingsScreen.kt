@@ -246,6 +246,24 @@ fun SettingsScreen(
             steps = 14,
         )
 
+        Text("Book Memory", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            "Max glossary terms per book: ${settings.maxGlossaryTerms}",
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            "Lower values keep prompts tighter. User-edited terms are kept first when the cap is reached.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Slider(
+            value = settings.maxGlossaryTerms.toFloat(),
+            onValueChange = { value ->
+                onSettingsChange { it.copy(maxGlossaryTerms = ReaderSettings.sanitizeMaxGlossaryTerms(value.toInt())) }
+            },
+            valueRange = ReaderSettings.MIN_MAX_GLOSSARY_TERMS.toFloat()..ReaderSettings.MAX_MAX_GLOSSARY_TERMS.toFloat(),
+            steps = 7,
+        )
+
         Text("Reading Region", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(
             "Limit reading to the book text and ignore status bars, headers, page numbers, and footer controls. Open your book, then tap Region on the floating bar or Select Region below.",

@@ -2,9 +2,9 @@ package com.grokbookreader.app.ui
 
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MenuBook
-import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -23,6 +23,7 @@ import com.grokbookreader.app.data.AppSettings
 import com.grokbookreader.app.data.VoiceInfo
 import com.grokbookreader.app.memory.BookMemoryRepository
 import com.grokbookreader.app.playback.ReaderEngine
+import com.grokbookreader.app.usage.UsageStatsRepository
 
 @Composable
 fun AppNav(
@@ -39,6 +40,7 @@ fun AppNav(
     oauthLoginState: DeviceLoginState,
     engine: ReaderEngine,
     bookMemoryRepository: BookMemoryRepository,
+    usageStatsRepository: UsageStatsRepository,
     onOpenOverlaySettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onRequestCapture: () -> Unit,
@@ -76,16 +78,16 @@ fun AppNav(
                     label = { Text("Books") },
                 )
                 NavigationBarItem(
+                    selected = route == "stats",
+                    onClick = { navController.navigate("stats") { launchSingleTop = true } },
+                    icon = { Icon(Icons.Default.BarChart, contentDescription = "Stats") },
+                    label = { Text("Stats") },
+                )
+                NavigationBarItem(
                     selected = route == "settings",
                     onClick = { navController.navigate("settings") { launchSingleTop = true } },
                     icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
                     label = { Text("Settings") },
-                )
-                NavigationBarItem(
-                    selected = route == "test",
-                    onClick = { navController.navigate("test") { launchSingleTop = true } },
-                    icon = { Icon(Icons.Default.Science, contentDescription = "Quick Test") },
-                    label = { Text("Quick Test") },
                 )
             }
         },
@@ -108,10 +110,14 @@ fun AppNav(
                     onToggleOverlay = onToggleOverlay,
                     onOpenAuthSettings = { navController.navigate("settings") { launchSingleTop = true } },
                     onOpenBookMemory = { navController.navigate("books") { launchSingleTop = true } },
+                    onOpenQuickTest = { navController.navigate("test") { launchSingleTop = true } },
                 )
             }
             composable("books") {
                 BookMemoryScreen(bookMemoryRepository)
+            }
+            composable("stats") {
+                StatsScreen(usageStatsRepository, bookMemoryRepository)
             }
             composable("settings") {
                 SettingsScreen(

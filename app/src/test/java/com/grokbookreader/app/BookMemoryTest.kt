@@ -139,6 +139,7 @@ class BookMemoryTest {
         val overflow = BookMemoryMerger.mergeGlossary(
             existing = emptyList(),
             updates = (1..60).map { GlossaryEntry("term$it", "nghĩa$it") },
+            maxGlossaryTerms = BookMemoryLimits.MAX_GLOSSARY,
         )
         assertThat(overflow).hasSize(BookMemoryLimits.MAX_GLOSSARY)
 
@@ -226,5 +227,43 @@ class BookMemoryTest {
         assertThat(system).contains("Follow the locked glossary terms")
         assertThat(system).contains("harbor => port")
         assertThat(system).contains("pronouns, honorifics, and forms of address consistent in German")
+    }
+
+    @Test
+    fun configurableGlossaryCapKeepsUserEditedTermsFirst() {
+        val existing = (1..8).map { GlossaryEntry("locked$it", "giữ$it", userEdited = true) } +
+            (1..20).map { GlossaryEntry("learned$it", "học$it") }
+        val capped = BookMemoryMerger.capGlossary(existing, maxGlossaryTerms = 10)
+        assertThat(capped).hasSize(10)
+        assertThat(capped.count { it.userEdited }).isEqualTo(8)
+        assertThat(capped.filterNot { it.userEdited }.map { it.sourceTerm })
+            .containsExactly("learned19", "learned20")
+            .inOrder()
+
+        val merged = BookMemoryMerger.mergeGlossary(
+            existing = existing,
+            updates = (1..10).map { GlossaryEntry("new$it", "mới$it") },
+            maxGlossaryTerms = 15,
+        )
+        assertThat(merged).hasSize(15)
+        assertThat(merged.filter { it.userEdited }.map { it.sourceTerm })
+            .containsExactlyElementsIn((1..8).map { "locked$it" })
+            .inOrder()
+
+        val repository = BookMemoryRepository(
+            persistence = InMemoryBookMemoryPersistence(),
+            clock = { 4L },
+            idFactory = { "cap" },
+            maxGlossaryTerms = { 10 },
+        )
+        repository.replaceProfile(
+            repository.activeProfile()!!.copy(
+                glossary = (1..4).map { GlossaryEntry("user$it", "sửa$it", userEdited = true) } +
+                    (1..12).map { GlossaryEntry("auto$it", "tự$it") },
+            ),
+        )
+        val stored = repository.activeProfile()!!.glossary
+        assertThat(stored).hasSize(10)
+        assertThat(stored.count { it.userEdited }).isEqualTo(4)
     }
 }

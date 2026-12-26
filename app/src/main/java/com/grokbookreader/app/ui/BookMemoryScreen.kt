@@ -51,7 +51,7 @@ fun BookMemoryScreen(repository: BookMemoryRepository) {
     ) {
         Text("Book Memory", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Text(
-            "Book profiles keep glossary terms, character names, forms of address, and tone consistent across a whole book. Turn memory off for articles or casual browsing.",
+            "Book profiles keep glossary terms, character names, forms of address, and tone consistent across a whole book. Turn memory off for articles or casual browsing. The glossary cap is set in Settings.",
             style = MaterialTheme.typography.bodyMedium,
         )
         OutlinedButton(

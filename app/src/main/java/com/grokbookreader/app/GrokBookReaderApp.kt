@@ -9,6 +9,8 @@ import com.grokbookreader.app.memory.BookMemoryRepository
 import com.grokbookreader.app.memory.SharedPreferencesBookMemoryPersistence
 import com.grokbookreader.app.network.GrokApiClient
 import com.grokbookreader.app.playback.ReaderEngine
+import com.grokbookreader.app.usage.SharedPreferencesUsageStatsPersistence
+import com.grokbookreader.app.usage.UsageStatsRepository
 
 class GrokBookReaderApp : Application() {
     lateinit var settingsRepository: SettingsRepository
@@ -23,6 +25,8 @@ class GrokBookReaderApp : Application() {
         private set
     lateinit var bookMemoryRepository: BookMemoryRepository
         private set
+    lateinit var usageStatsRepository: UsageStatsRepository
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -34,8 +38,19 @@ class GrokBookReaderApp : Application() {
             tokenStore = settingsRepository.credentials,
         )
         authSession = AuthSession(settingsRepository, settingsRepository.credentials, oauthClient)
-        bookMemoryRepository = BookMemoryRepository(SharedPreferencesBookMemoryPersistence(this))
-        readerEngine = ReaderEngine(this, settingsRepository, grokApiClient, authSession, bookMemoryRepository)
+        bookMemoryRepository = BookMemoryRepository(
+            persistence = SharedPreferencesBookMemoryPersistence(this),
+            maxGlossaryTerms = { settingsRepository.current().maxGlossaryTerms },
+        )
+        usageStatsRepository = UsageStatsRepository(SharedPreferencesUsageStatsPersistence(this))
+        readerEngine = ReaderEngine(
+            this,
+            settingsRepository,
+            grokApiClient,
+            authSession,
+            bookMemoryRepository,
+            usageStatsRepository,
+        )
     }
 
     companion object {

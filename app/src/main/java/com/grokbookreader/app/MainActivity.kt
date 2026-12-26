@@ -92,6 +92,7 @@ class MainActivity : ComponentActivity() {
                     oauthLoginState = oauthLoginState,
                     engine = app.readerEngine,
                     bookMemoryRepository = app.bookMemoryRepository,
+                    usageStatsRepository = app.usageStatsRepository,
                     onOpenOverlaySettings = {
                         startActivity(PermissionHelper.overlaySettingsIntent(this))
                     },
@@ -126,6 +127,7 @@ class MainActivity : ComponentActivity() {
                     onSettingsChange = { transform ->
                         app.settingsRepository.update(transform)
                         app.readerEngine.setAutoNext(app.settingsRepository.current().autoTurnPage)
+                        app.bookMemoryRepository.enforceGlossaryCaps()
                         authTick++
                     },
                     onTestConnection = {

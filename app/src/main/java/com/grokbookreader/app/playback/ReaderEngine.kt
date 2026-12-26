@@ -12,6 +12,7 @@ import com.grokbookreader.app.memory.BookMemoryRepository
 import com.grokbookreader.app.network.GrokApiClient
 import com.grokbookreader.app.translation.ReadingContext
 import com.grokbookreader.app.translation.TextChunker
+import com.grokbookreader.app.usage.UsageStatsRepository
 import com.grokbookreader.app.util.LanguageCatalog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +32,7 @@ class ReaderEngine(
     private val api: GrokApiClient,
     private val authSession: AuthSession,
     private val bookMemoryRepository: BookMemoryRepository,
+    private val usageStatsRepository: UsageStatsRepository,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val player = ChunkedTtsPlayer(context, scope)
@@ -186,7 +188,7 @@ class ReaderEngine(
     }
 
     fun readManualText(text: String) {
-        scope.launch { translateAndSpeak(text, rememberPage = false) }
+        scope.launch { translateAndSpeak(text, rememberPage = false, countAsPage = true) }
     }
 
     fun prepareIncomingPage(raw: String, continuation: Boolean): PreparedPage {
@@ -202,6 +204,7 @@ class ReaderEngine(
         original: String,
         rememberPage: Boolean,
         continuation: Boolean = false,
+        countAsPage: Boolean = rememberPage,
     ): Boolean {
         val prepared = if (rememberPage) {
             prepareIncomingPage(original, continuation)
@@ -258,6 +261,7 @@ class ReaderEngine(
                 rememberSpokenPage(incoming, translated)
             }
             scheduleBookMemoryUpdate(incoming, translated)
+            if (countAsPage) recordPageRead()
             speakTranslated(translated, incoming, rememberPage = false)
             true
         } catch (error: Exception) {
@@ -331,6 +335,7 @@ class ReaderEngine(
             )
         }
         val settings = settingsRepository.current()
+        recordPageRead()
         player.play(
             chunks = page.chunks,
             preparedAudio = page.audio,
@@ -392,8 +397,9 @@ class ReaderEngine(
 
     private suspend fun translatePage(pageText: String): String {
         val settings = settingsRepository.current()
+        val target = currentStatsTarget()
         return withContext(Dispatchers.IO) {
-            api.translate(
+            val result = api.translate(
                 token = authSession.getValidAccessToken(),
                 model = settings.translationModel,
                 pageText = pageText,
@@ -407,6 +413,13 @@ class ReaderEngine(
                     settings.targetLanguage,
                 ),
             )
+            usageStatsRepository.recordTranslation(
+                bookProfileId = target.first,
+                bookTitle = target.second,
+                model = result.model,
+                usage = result.usage,
+            )
+            result.text
         }
     }
 
@@ -416,7 +429,7 @@ class ReaderEngine(
         scope.launch(Dispatchers.IO) {
             try {
                 val settings = settingsRepository.current()
-                val raw = api.extractBookMemory(
+                val result = api.extractBookMemory(
                     token = authSession.getValidAccessToken(),
                     model = settings.translationModel,
                     systemPrompt = BookMemoryExtractorPrompt.systemPrompt(
@@ -431,7 +444,13 @@ class ReaderEngine(
                         targetLanguage = settings.targetLanguage,
                     ),
                 )
-                val update = BookMemoryJson.parseUpdate(raw) ?: return@launch
+                usageStatsRepository.recordMemory(
+                    bookProfileId = profile.id,
+                    bookTitle = profile.title,
+                    model = result.model,
+                    usage = result.usage,
+                )
+                val update = BookMemoryJson.parseUpdate(result.text) ?: return@launch
                 bookMemoryRepository.applyUpdate(profile.id, update)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -449,13 +468,30 @@ class ReaderEngine(
 
     private suspend fun synthesizeChunk(chunk: String): ByteArray {
         val settings = settingsRepository.current()
-        return api.synthesize(
+        val target = currentStatsTarget()
+        val audio = api.synthesize(
             token = authSession.getValidAccessToken(),
             text = chunk,
             voiceId = settings.voiceId,
             language = LanguageCatalog.ttsLanguageFor(settings.targetLanguage),
             speed = settings.speechSpeed,
         )
+        usageStatsRepository.recordTts(target.first, target.second, chunk.length)
+        return audio
+    }
+
+    private fun recordPageRead() {
+        val target = currentStatsTarget()
+        usageStatsRepository.recordPageRead(target.first, target.second)
+    }
+
+    private fun currentStatsTarget(): Pair<String?, String?> {
+        val profile = bookMemoryRepository.activeProfile()
+        return if (profile == null) {
+            null to null
+        } else {
+            profile.id to profile.title
+        }
     }
 
     private fun rememberSpokenPage(original: String, translated: String) {

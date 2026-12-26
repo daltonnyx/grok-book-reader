@@ -65,6 +65,7 @@ data class BookMemoryUpdate(
 
 object BookMemoryLimits {
     const val MAX_GLOSSARY = 50
+    const val DEFAULT_MAX_GLOSSARY = 30
     const val MAX_CHARACTERS = 25
     const val MAX_PROMPT_CHARS = 1800
     const val DEFAULT_TITLE = "Book 1"
@@ -223,8 +224,13 @@ object BookMemoryJson {
 }
 
 object BookMemoryMerger {
-    fun merge(profile: BookProfile, update: BookMemoryUpdate, nowMs: Long): BookProfile {
-        val glossary = mergeGlossary(profile.glossary, update.glossaryUpdates)
+    fun merge(
+        profile: BookProfile,
+        update: BookMemoryUpdate,
+        nowMs: Long,
+        maxGlossaryTerms: Int = BookMemoryLimits.DEFAULT_MAX_GLOSSARY,
+    ): BookProfile {
+        val glossary = mergeGlossary(profile.glossary, update.glossaryUpdates, maxGlossaryTerms)
         val characters = mergeCharacters(profile.charactersAndAddress, update.characterUpdates)
         val tone = when {
             profile.toneLocked -> profile.toneAndStyle
@@ -246,7 +252,11 @@ object BookMemoryMerger {
         )
     }
 
-    fun mergeGlossary(existing: List<GlossaryEntry>, updates: List<GlossaryEntry>): List<GlossaryEntry> {
+    fun mergeGlossary(
+        existing: List<GlossaryEntry>,
+        updates: List<GlossaryEntry>,
+        maxGlossaryTerms: Int = BookMemoryLimits.DEFAULT_MAX_GLOSSARY,
+    ): List<GlossaryEntry> {
         val merged = existing.toMutableList()
         updates.forEach { incoming ->
             val source = incoming.sourceTerm.trim()
@@ -267,7 +277,7 @@ object BookMemoryMerger {
                 }
             }
         }
-        return capGlossary(merged)
+        return capGlossary(merged, maxGlossaryTerms)
     }
 
     fun mergeCharacters(existing: List<CharacterNote>, updates: List<CharacterNote>): List<CharacterNote> {
@@ -298,17 +308,24 @@ object BookMemoryMerger {
         return capCharacters(merged)
     }
 
-    fun enforceCaps(profile: BookProfile): BookProfile = profile.copy(
-        glossary = capGlossary(profile.glossary),
+    fun enforceCaps(
+        profile: BookProfile,
+        maxGlossaryTerms: Int = BookMemoryLimits.DEFAULT_MAX_GLOSSARY,
+    ): BookProfile = profile.copy(
+        glossary = capGlossary(profile.glossary, maxGlossaryTerms),
         charactersAndAddress = capCharacters(profile.charactersAndAddress),
     )
 
-    private fun capGlossary(entries: List<GlossaryEntry>): List<GlossaryEntry> {
-        if (entries.size <= BookMemoryLimits.MAX_GLOSSARY) return entries
+    fun capGlossary(
+        entries: List<GlossaryEntry>,
+        maxGlossaryTerms: Int = BookMemoryLimits.DEFAULT_MAX_GLOSSARY,
+    ): List<GlossaryEntry> {
+        val cap = maxGlossaryTerms.coerceIn(1, BookMemoryLimits.MAX_GLOSSARY)
+        if (entries.size <= cap) return entries
         val locked = entries.filter { it.userEdited }
         val learned = entries.filterNot { it.userEdited }
-        val room = (BookMemoryLimits.MAX_GLOSSARY - locked.size).coerceAtLeast(0)
-        return (locked + learned.takeLast(room)).take(BookMemoryLimits.MAX_GLOSSARY)
+        val room = (cap - locked.size).coerceAtLeast(0)
+        return (locked + learned.takeLast(room)).take(cap)
     }
 
     private fun capCharacters(entries: List<CharacterNote>): List<CharacterNote> {
@@ -388,8 +405,11 @@ object BookMemoryExtractorPrompt {
             append(targetName)
             append(". Return ONLY a JSON object with keys glossaryUpdates, characterUpdates, toneAndStyle, and rollingSummary. ")
             append("Include only new or refined entries. ")
-            append("glossaryUpdates items use sourceTerm, targetTerm, and optional note for recurring terms, proper nouns, idioms, and stable spellings that read well aloud. ")
-            append("characterUpdates items use name, targetName, and addressStyle for recurring people, locked ")
+            append("Add a glossary term or character ONLY when it is genuinely recurring, domain-specific, a proper noun, or ambiguous, and locking its translation is necessary for consistency across the book. ")
+            append("Do NOT extract common everyday vocabulary, ordinary verbs or adjectives, or one-off words that appear only once and need no locked translation. ")
+            append("If this page introduces no essential new terms, return empty glossaryUpdates and characterUpdates arrays. ")
+            append("glossaryUpdates items use sourceTerm, targetTerm, and optional note for those essential recurring terms, proper nouns, idioms, and stable spellings that read well aloud. ")
+            append("characterUpdates items use name, targetName, and addressStyle only for recurring people, locked ")
             append(targetName)
             append(" names, and pronouns, honorifics, formality, or relationships in ")
             append(targetName)
