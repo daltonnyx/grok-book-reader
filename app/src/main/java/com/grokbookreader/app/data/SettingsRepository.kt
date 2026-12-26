@@ -46,6 +46,11 @@ class SettingsRepository(context: Context) {
                     null
                 },
             ),
+            summarizeUnspeakableBlocks = if (prefs.contains(KEY_SUMMARIZE_UNSPEAKABLE)) {
+                prefs.getBoolean(KEY_SUMMARIZE_UNSPEAKABLE, true)
+            } else {
+                true
+            },
             showTranslationOverlay = prefs.getBoolean(KEY_SHOW_OVERLAY, true),
             showOriginalText = prefs.getBoolean(KEY_SHOW_ORIGINAL, false),
             authMode = authMode,
@@ -83,6 +88,7 @@ class SettingsRepository(context: Context) {
             .putString(KEY_CAPTURE, safe.captureMode.name)
             .putBoolean(KEY_AUTO_NEXT, safe.autoTurnPage)
             .putBoolean(KEY_DETECT_MANUAL_PAGE_TURN, safe.detectManualPageTurn)
+            .putBoolean(KEY_SUMMARIZE_UNSPEAKABLE, safe.summarizeUnspeakableBlocks)
             .putBoolean(KEY_SHOW_OVERLAY, safe.showTranslationOverlay)
             .putBoolean(KEY_SHOW_ORIGINAL, safe.showOriginalText)
             .putString(KEY_AUTH_MODE, safe.authMode.name)
@@ -112,6 +118,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_CAPTURE = "capture_mode"
         private const val KEY_AUTO_NEXT = "auto_turn_page"
         private const val KEY_DETECT_MANUAL_PAGE_TURN = "detect_manual_page_turn"
+        private const val KEY_SUMMARIZE_UNSPEAKABLE = "summarize_unspeakable_blocks"
         private const val KEY_SHOW_OVERLAY = "show_translation_overlay"
         private const val KEY_SHOW_ORIGINAL = "show_original_text"
         private const val KEY_AUTH_MODE = "auth_mode"

@@ -12,6 +12,7 @@ import com.grokbookreader.app.memory.BookMemoryRepository
 import com.grokbookreader.app.network.GrokApiClient
 import com.grokbookreader.app.translation.ReadingContext
 import com.grokbookreader.app.translation.TextChunker
+import com.grokbookreader.app.translation.UnspeakableBlockDetector
 import com.grokbookreader.app.usage.UsageStatsRepository
 import com.grokbookreader.app.util.LanguageCatalog
 import kotlinx.coroutines.CancellationException
@@ -135,6 +136,27 @@ class ReaderEngine(
 
     fun pendingCarryOverFragment(): String = carryOver.pendingCarryOverFragment
 
+    fun pendingUnspeakableBlock(): String = carryOver.pendingUnspeakableBlock
+
+    fun carryOverSnapshot(): CarryOverSession = carryOver
+
+    fun hasPendingUnspeakableBlock(): Boolean = carryOver.pendingUnspeakableBlock.isNotBlank()
+
+    fun unspeakablePlanFlags(): UnspeakablePlanFlags {
+        val settings = settingsRepository.current()
+        val autoNext = settings.autoTurnPage || _state.value.autoNext
+        val canContinue = autoNext || settings.detectManualPageTurn
+        return UnspeakablePlanFlags(
+            summarize = settings.summarizeUnspeakableBlocks,
+            deferUnspeakable = settings.summarizeUnspeakableBlocks && canContinue,
+            autoAdvance = settings.summarizeUnspeakableBlocks && autoNext,
+            deferTrailingSentence = ManualPageTurnDetector.shouldDeferTrailingSentence(
+                autoNext = autoNext,
+                detectManualPageTurn = settings.detectManualPageTurn,
+            ),
+        )
+    }
+
     fun consumeEndOfBookFlush(): Boolean {
         val pending = pendingEndOfBookFlush
         pendingEndOfBookFlush = false
@@ -205,15 +227,23 @@ class ReaderEngine(
     }
 
     fun prepareIncomingPage(raw: String, continuation: Boolean): PreparedPage {
-        val settings = settingsRepository.current()
-        val deferTrailing = ManualPageTurnDetector.shouldDeferTrailingSentence(
-            autoNext = settings.autoTurnPage || _state.value.autoNext,
-            detectManualPageTurn = settings.detectManualPageTurn,
-        )
+        val flags = unspeakablePlanFlags()
         return if (continuation) {
-            carryOver.prepareContinuation(raw)
+            carryOver.prepareContinuation(
+                raw = raw,
+                summarizeUnspeakable = flags.summarize,
+                deferUnspeakable = flags.deferUnspeakable,
+                autoAdvanceUnspeakable = flags.autoAdvance,
+                deferTrailingSentence = flags.deferTrailingSentence,
+            )
         } else {
-            carryOver.clear().prepareManualRead(raw, deferTrailing)
+            carryOver.clear().prepareManualRead(
+                raw = raw,
+                deferTrailingSentence = flags.deferTrailingSentence,
+                summarizeUnspeakable = flags.summarize,
+                deferUnspeakable = flags.deferUnspeakable,
+                autoAdvanceUnspeakable = flags.autoAdvance,
+            )
         }
     }
 
@@ -222,26 +252,56 @@ class ReaderEngine(
         rememberPage: Boolean,
         continuation: Boolean = false,
         countAsPage: Boolean = rememberPage,
-    ): Boolean {
+    ): PageSpeakResult {
+        val settings = settingsRepository.current()
         val prepared = if (rememberPage) {
             prepareIncomingPage(original, continuation)
         } else {
-            carryOver.clear().prepareManualRead(original, deferTrailingSentence = false)
+            carryOver.clear().prepareManualRead(
+                raw = original,
+                deferTrailingSentence = false,
+                summarizeUnspeakable = settings.summarizeUnspeakableBlocks,
+                deferUnspeakable = false,
+                autoAdvanceUnspeakable = false,
+            )
         }
         if (rememberPage && !prepared.flushCarryOver) {
             carryOver = prepared.session
         }
         if (prepared.endOfBook && !prepared.flushCarryOver) {
             fail("This page matches the previous page, so reading stopped.")
-            return false
+            return PageSpeakResult.FAILED
         }
         if (prepared.flushCarryOver) {
             carryOver = carryOver.clearCarryOver()
         }
+        if (prepared.needsMorePages || prepared.waitForNextPage) {
+            sessionJobActive = prepared.waitForNextPage
+            _state.update {
+                it.copy(
+                    phase = if (prepared.waitForNextPage) {
+                        ReaderPhase.WATCHING_FOR_NEXT_PAGE
+                    } else {
+                        ReaderPhase.CAPTURING
+                    },
+                    status = if (prepared.waitForNextPage) {
+                        "Captured code continuation — waiting for next page..."
+                    } else {
+                        "Capturing multi-page code..."
+                    },
+                    error = null,
+                )
+            }
+            return if (prepared.waitForNextPage) {
+                PageSpeakResult.WAITING_FOR_NEXT_PAGE
+            } else {
+                PageSpeakResult.HELD_FOR_MORE_PAGES
+            }
+        }
         val incoming = prepared.speakText
         if (incoming.isBlank()) {
             fail("No readable text was found on this page.")
-            return false
+            return PageSpeakResult.FAILED
         }
         pendingEndOfBookFlush = prepared.flushCarryOver
         if (!sessionOpen) {
@@ -249,7 +309,6 @@ class ReaderEngine(
             sessionOpen = true
         }
 
-        val settings = settingsRepository.current()
         if (!authSession.isConfigured()) {
             fail(
                 if (settings.authMode == AuthMode.OAUTH) {
@@ -258,7 +317,7 @@ class ReaderEngine(
                     "Add your xAI API key in Settings."
                 },
             )
-            return false
+            return PageSpeakResult.FAILED
         }
 
         sessionJobActive = true
@@ -277,13 +336,13 @@ class ReaderEngine(
             if (rememberPage) {
                 rememberSpokenPage(incoming, translated)
             }
-            scheduleBookMemoryUpdate(incoming, translated)
+            scheduleBookMemoryUpdate(UnspeakableBlockDetector.textForBookMemory(incoming), translated)
             if (countAsPage) recordPageRead()
             speakTranslated(translated, incoming, rememberPage = false)
-            true
+            PageSpeakResult.SPOKEN
         } catch (error: Exception) {
             fail(error.message ?: "Translation failed.")
-            false
+            PageSpeakResult.FAILED
         }
     }
 
@@ -298,15 +357,25 @@ class ReaderEngine(
         } else {
             0f
         }
-        val prepared = carryOver.prepareContinuation(original)
+        val flags = unspeakablePlanFlags()
+        val prepared = carryOver.prepareContinuation(
+            raw = original,
+            summarizeUnspeakable = flags.summarize,
+            deferUnspeakable = flags.deferUnspeakable,
+            autoAdvanceUnspeakable = flags.autoAdvance,
+            deferTrailingSentence = flags.deferTrailingSentence,
+        )
         if (prepared.endOfBook) {
             pendingEndOfBookFlush = prepared.flushCarryOver
+            return null
+        }
+        if (prepared.needsMorePages || prepared.waitForNextPage || prepared.speakText.isBlank()) {
             return null
         }
         val incoming = prepared.speakText
         if (incoming.isBlank() || !authSession.isConfigured()) return null
         val translated = translatePage(incoming)
-        scheduleBookMemoryUpdate(incoming, translated)
+        scheduleBookMemoryUpdate(UnspeakableBlockDetector.textForBookMemory(incoming), translated)
         val chunks = TextChunker.chunkTranslatedTextForPlayback(
             translated,
             isolateFirstSentence = hasCarriedOverSentence && returnedToPreviousPage,
@@ -320,6 +389,8 @@ class ReaderEngine(
             audio = audio,
             rawCapturedPage = prepared.session.lastRawCapturedPage,
             deferredFragment = prepared.session.pendingCarryOverFragment,
+            pendingUnspeakableBlock = prepared.session.pendingUnspeakableBlock,
+            unspeakableSpanPages = prepared.session.unspeakableSpanPages,
             returnedToPreviousPage = returnedToPreviousPage,
             hasCarriedOverSentence = hasCarriedOverSentence,
             carryOverSplitRatio = carryOverSplitRatio,
@@ -327,17 +398,120 @@ class ReaderEngine(
     }
 
     suspend fun flushCarryOver(): Boolean {
+        val block = carryOver.pendingUnspeakableBlock
         val fragment = carryOver.pendingCarryOverFragment
-        if (fragment.isBlank()) return false
+        if (block.isBlank() && fragment.isBlank()) return false
         carryOver = carryOver.clearCarryOver()
         pendingEndOfBookFlush = false
-        return translateAndSpeak(fragment, rememberPage = false)
+        val speak = buildString {
+            if (block.isNotBlank()) append(UnspeakableBlockDetector.wrapCompleteBlock(block))
+            if (fragment.isNotBlank()) {
+                if (isNotEmpty()) append("\n\n")
+                append(fragment)
+            }
+        }
+        return translateAndSpeak(speak, rememberPage = false) == PageSpeakResult.SPOKEN
+    }
+
+    suspend fun flushPendingUnspeakableNow(): PageSpeakResult {
+        val prepared = carryOver.flushPendingUnspeakable()
+        if (prepared.speakText.isBlank()) return PageSpeakResult.FAILED
+        carryOver = prepared.session
+        return speakAlreadyPrepared(prepared.speakText)
+    }
+
+    fun previewContinuation(session: CarryOverSession, raw: String): PreparedPage {
+        val flags = unspeakablePlanFlags()
+        return session.prepareContinuation(
+            raw = raw,
+            summarizeUnspeakable = flags.summarize,
+            deferUnspeakable = flags.deferUnspeakable,
+            autoAdvanceUnspeakable = flags.autoAdvance,
+            deferTrailingSentence = flags.deferTrailingSentence,
+        )
+    }
+
+    suspend fun prefetchPrepared(
+        prepared: PreparedPage,
+        returnedToPreviousPage: Boolean,
+    ): PrefetchedPage? {
+        if (prepared.endOfBook) {
+            pendingEndOfBookFlush = prepared.flushCarryOver
+            return null
+        }
+        val incoming = prepared.speakText
+        if (incoming.isBlank() || !authSession.isConfigured()) return null
+        val carriedFragment = prepared.session.pendingCarryOverFragment
+        val hasCarriedOverSentence = carriedFragment.isNotBlank() &&
+            prepared.session.pendingUnspeakableBlock.isBlank() &&
+            !UnspeakableBlockDetector.containsMarkedBlock(incoming)
+        val translated = translatePage(incoming)
+        scheduleBookMemoryUpdate(UnspeakableBlockDetector.textForBookMemory(incoming), translated)
+        val chunks = TextChunker.chunkTranslatedTextForPlayback(
+            translated,
+            isolateFirstSentence = hasCarriedOverSentence && returnedToPreviousPage,
+        )
+        if (chunks.isEmpty()) return null
+        val audio = synthesizeChunks(chunks)
+        return PrefetchedPage(
+            originalText = incoming,
+            translatedText = translated,
+            chunks = chunks,
+            audio = audio,
+            rawCapturedPage = prepared.session.lastRawCapturedPage,
+            deferredFragment = prepared.session.pendingCarryOverFragment,
+            pendingUnspeakableBlock = prepared.session.pendingUnspeakableBlock,
+            unspeakableSpanPages = prepared.session.unspeakableSpanPages,
+            returnedToPreviousPage = returnedToPreviousPage,
+            hasCarriedOverSentence = hasCarriedOverSentence && returnedToPreviousPage,
+            carryOverSplitRatio = 0f,
+        )
+    }
+
+    private suspend fun speakAlreadyPrepared(incoming: String): PageSpeakResult {
+        val settings = settingsRepository.current()
+        if (!authSession.isConfigured()) {
+            fail(
+                if (settings.authMode == AuthMode.OAUTH) {
+                    "Sign in with Grok OAuth in Settings."
+                } else {
+                    "Add your xAI API key in Settings."
+                },
+            )
+            return PageSpeakResult.FAILED
+        }
+        sessionJobActive = true
+        if (!sessionOpen) {
+            sessionOpen = true
+        }
+        _state.update {
+            it.copy(
+                phase = ReaderPhase.TRANSLATING,
+                status = "Translating with Grok…",
+                originalText = incoming,
+                translatedText = "",
+                error = null,
+            )
+        }
+        return try {
+            val translated = translatePage(incoming)
+            rememberSpokenPage(incoming, translated)
+            scheduleBookMemoryUpdate(UnspeakableBlockDetector.textForBookMemory(incoming), translated)
+            recordPageRead()
+            speakTranslated(translated, incoming, rememberPage = false)
+            PageSpeakResult.SPOKEN
+        } catch (error: Exception) {
+            fail(error.message ?: "Translation failed.")
+            PageSpeakResult.FAILED
+        }
     }
 
     fun playPrefetched(page: PrefetchedPage) {
         carryOver = CarryOverSession(
             lastRawCapturedPage = page.rawCapturedPage.ifBlank { page.originalText },
             pendingCarryOverFragment = page.deferredFragment,
+            pendingUnspeakableBlock = page.pendingUnspeakableBlock,
+            unspeakableSpanPages = page.unspeakableSpanPages,
         )
         rememberSpokenPage(page.originalText, page.translatedText)
         sessionJobActive = true
@@ -386,15 +560,35 @@ class ReaderEngine(
         }
     }
 
-    fun beginWatchingForNextPage() {
+    fun beginWatchingForNextPage(
+        status: String = if (carryOver.pendingUnspeakableBlock.isNotBlank()) {
+            "Captured code continuation — waiting for next page..."
+        } else {
+            "Waiting for next page..."
+        },
+    ) {
         sessionJobActive = true
         _state.update {
             it.copy(
                 phase = ReaderPhase.WATCHING_FOR_NEXT_PAGE,
-                status = "Waiting for next page...",
+                status = status,
                 error = null,
             )
         }
+    }
+
+    fun markCapturingUnspeakable() {
+        _state.update {
+            it.copy(
+                phase = ReaderPhase.CAPTURING,
+                status = "Capturing multi-page code...",
+                error = null,
+            )
+        }
+    }
+
+    fun clearReadingBuffers() {
+        resetPageMemory()
     }
 
     fun stopWatchingForNextPage(

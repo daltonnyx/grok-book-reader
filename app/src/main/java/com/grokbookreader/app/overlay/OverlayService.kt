@@ -30,11 +30,14 @@ import com.grokbookreader.app.capture.CapturedPage
 import com.grokbookreader.app.capture.ReadingRegion
 import com.grokbookreader.app.capture.ScreenCaptureManager
 import com.grokbookreader.app.capture.ScreenCapturePermissionActivity
+import com.grokbookreader.app.data.AppSettings
 import com.grokbookreader.app.data.CaptureMode
 import com.grokbookreader.app.data.PageTurnGesture
 import com.grokbookreader.app.playback.ForwardFlipPlan
 import com.grokbookreader.app.playback.ForwardTurnTiming
 import com.grokbookreader.app.playback.ManualPageTurnDetector
+import com.grokbookreader.app.playback.PageSpeakResult
+import com.grokbookreader.app.translation.UnspeakableBlockDetector
 import com.grokbookreader.app.playback.PrefetchReturn
 import com.grokbookreader.app.playback.PrefetchTrigger
 import com.grokbookreader.app.playback.PrefetchedPage
@@ -212,7 +215,10 @@ class OverlayService : Service() {
                         showOriginal = settings.showOriginalText,
                         customRegionActive = settings.useCustomRegion,
                         bookMemory = bookMemory,
-                        onSelectBookProfile = { id -> app.bookMemoryRepository.setActive(id) },
+                        onSelectBookProfile = { id ->
+                            app.bookMemoryRepository.setActive(id)
+                            engine.clearReadingBuffers()
+                        },
                         onCreateBookProfile = { app.bookMemoryRepository.createAndActivate() },
                         onDrag = { dx, dy -> moveOverlay(dx, dy) },
                         onReadPage = { readPage() },
@@ -376,19 +382,73 @@ class OverlayService : Service() {
             return
         }
         readingPackage = ReaderAccessibilityService.instance?.foregroundPackage() ?: readingPackage
-        val started = engine.translateAndSpeak(
-            original = page.text,
-            rememberPage = true,
-            continuation = continuation,
-        )
-        if (engine.consumeEndOfBookFlush()) {
+        speakCapturedPage(page.text, continuation)
+        updateNotification()
+    }
+
+    private suspend fun speakCapturedPage(initialText: String, continuation: Boolean) {
+        val settings = (application as GrokBookReaderApp).settingsRepository.current()
+        var text = initialText
+        var cont = continuation
+        var hops = 0
+        while (true) {
+            val result = engine.translateAndSpeak(
+                original = text,
+                rememberPage = true,
+                continuation = cont,
+            )
+            when (result) {
+                PageSpeakResult.SPOKEN -> {
+                    if (engine.consumeEndOfBookFlush()) {
+                        autoLoop = false
+                    } else {
+                        startPrefetchMonitor()
+                    }
+                    return
+                }
+                PageSpeakResult.FAILED -> {
+                    autoLoop = false
+                    return
+                }
+                PageSpeakResult.WAITING_FOR_NEXT_PAGE -> {
+                    startManualPageWatch()
+                    return
+                }
+                PageSpeakResult.HELD_FOR_MORE_PAGES -> {
+                    hops++
+                    val service = ReaderAccessibilityService.instance
+                    if (!autoLoop || !engine.state.value.autoNext || service == null ||
+                        hops >= UnspeakableBlockDetector.MAX_UNSPEAKABLE_SPAN_PAGES
+                    ) {
+                        flushHeldUnspeakable()
+                        return
+                    }
+                    engine.markCapturingUnspeakable()
+                    val turned = service.turnPage(settings.pageTurnGesture)
+                    if (!turned) {
+                        flushHeldUnspeakable()
+                        return
+                    }
+                    delay(settings.pageTurnDelayMs)
+                    val next = capturePage(settings.captureMode, silent = true)
+                    if (next == null || next.text.isBlank() || engine.isSameAsLastPage(next.text)) {
+                        flushHeldUnspeakable()
+                        return
+                    }
+                    text = next.text
+                    cont = true
+                }
+            }
+        }
+    }
+
+    private suspend fun flushHeldUnspeakable() {
+        val flushed = engine.flushPendingUnspeakableNow()
+        if (flushed != PageSpeakResult.SPOKEN) {
             autoLoop = false
-        } else if (!started) {
-            autoLoop = false
-        } else {
+        } else if (engine.state.value.autoNext) {
             startPrefetchMonitor()
         }
-        updateNotification()
     }
 
     private suspend fun capturePage(mode: CaptureMode, silent: Boolean = false): CapturedPage? {
@@ -480,6 +540,50 @@ class OverlayService : Service() {
         }
     }
 
+    private suspend fun prefetchThroughUnspeakable(
+        service: ReaderAccessibilityService,
+        settings: AppSettings,
+        firstRaw: String,
+        generation: Int,
+    ): PrefetchedPage? {
+        engine.markCapturingUnspeakable()
+        var session = engine.carryOverSnapshot()
+        var prepared = engine.previewContinuation(session, firstRaw)
+        var hops = 0
+        while (
+            prepared.needsMorePages &&
+            hops < UnspeakableBlockDetector.MAX_UNSPEAKABLE_SPAN_PAGES &&
+            generation == prefetchGeneration
+        ) {
+            hops++
+            val turned = service.turnPage(settings.pageTurnGesture)
+            if (!turned) break
+            prefetchTurnedPage = true
+            delay(settings.pageTurnDelayMs)
+            if (generation != prefetchGeneration) return null
+            val next = capturePage(settings.captureMode, silent = true)
+            val previousRaw = prepared.session.lastRawCapturedPage
+            if (next == null || next.text.isBlank() ||
+                pageOverlapIsIdentical(previousRaw, next.text)
+            ) {
+                break
+            }
+            session = prepared.session
+            prepared = engine.previewContinuation(session, next.text)
+        }
+        if (prepared.needsMorePages || prepared.waitForNextPage) {
+            val flushed = prepared.session.flushPendingUnspeakable()
+            prepared = flushed.copy(
+                session = flushed.session.copy(lastRawCapturedPage = prepared.session.lastRawCapturedPage),
+            )
+        }
+        return engine.prefetchPrepared(prepared, returnedToPreviousPage = false)
+    }
+
+    private fun pageOverlapIsIdentical(previous: String, next: String): Boolean =
+        previous.isNotBlank() &&
+            com.grokbookreader.app.capture.PageOverlapDeduper.analyze(previous, next).identical
+
     private fun startPrefetch() {
         if (prefetchJob?.isActive == true) return
         val generation = prefetchGeneration
@@ -502,8 +606,10 @@ class OverlayService : Service() {
             val page = capturePage(settings.captureMode, silent = true)
             if (page == null || page.text.isBlank()) return@launch
             val identical = engine.isSameAsLastPage(page.text)
+            val preview = engine.previewContinuation(engine.carryOverSnapshot(), page.text)
+            val capturingCode = engine.hasPendingUnspeakableBlock() || preview.needsMorePages || preview.waitForNextPage
             prefetchReturnedToPage = false
-            if (PrefetchReturn.shouldReturnToPreviousPage(settings.returnToPageAfterPrefetch, identical)) {
+            if (!capturingCode && PrefetchReturn.shouldReturnToPreviousPage(settings.returnToPageAfterPrefetch, identical)) {
                 val returned = service.turnPageBack(settings.pageTurnGesture)
                 prefetchReturnedToPage = PrefetchReturn.returnedToPreviousPage(
                     returnEnabled = settings.returnToPageAfterPrefetch,
@@ -513,7 +619,11 @@ class OverlayService : Service() {
             }
             if (generation != prefetchGeneration) return@launch
             val prepared = runCatching {
-                engine.prefetchPage(page.text, returnedToPreviousPage = prefetchReturnedToPage)
+                if (capturingCode) {
+                    prefetchThroughUnspeakable(service, settings, page.text, generation)
+                } else {
+                    engine.prefetchPage(page.text, returnedToPreviousPage = prefetchReturnedToPage)
+                }
             }.getOrNull()
             if (generation != prefetchGeneration) return@launch
             prefetchedPage = prepared
@@ -662,15 +772,18 @@ class OverlayService : Service() {
         val nextText = page.text
         readJob = scope.launch {
             engine.markCapturing()
-            val started = engine.translateAndSpeak(
+            val result = engine.translateAndSpeak(
                 original = nextText,
                 rememberPage = true,
                 continuation = true,
             )
-            if (engine.consumeEndOfBookFlush()) {
-                autoLoop = false
-            } else if (!started) {
-                autoLoop = false
+            when (result) {
+                PageSpeakResult.WAITING_FOR_NEXT_PAGE -> startManualPageWatch()
+                PageSpeakResult.SPOKEN -> {
+                    if (engine.consumeEndOfBookFlush()) autoLoop = false
+                }
+                PageSpeakResult.HELD_FOR_MORE_PAGES -> flushHeldUnspeakable()
+                PageSpeakResult.FAILED -> autoLoop = false
             }
             updateNotification()
         }
@@ -692,15 +805,11 @@ class OverlayService : Service() {
             page.text,
         )
         readingPackage = ReaderAccessibilityService.instance?.foregroundPackage() ?: readingPackage
-        val started = engine.translateAndSpeak(
-            original = page.text,
-            rememberPage = true,
-            continuation = changed,
-        )
-        if (engine.consumeEndOfBookFlush()) {
-            autoLoop = false
-        } else if (!started) {
-            autoLoop = false
+        if (!changed && engine.hasPendingUnspeakableBlock()) {
+            val flushed = engine.flushPendingUnspeakableNow()
+            if (flushed != PageSpeakResult.SPOKEN) autoLoop = false
+        } else {
+            speakCapturedPage(page.text, continuation = changed)
         }
         updateNotification()
     }

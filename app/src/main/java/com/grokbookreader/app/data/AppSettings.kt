@@ -19,6 +19,7 @@ data class AppSettings(
     val captureMode: CaptureMode = CaptureMode.AUTO,
     val autoTurnPage: Boolean = false,
     val detectManualPageTurn: Boolean = true,
+    val summarizeUnspeakableBlocks: Boolean = true,
     val showTranslationOverlay: Boolean = true,
     val showOriginalText: Boolean = false,
     val authMode: AuthMode = AuthMode.OAUTH,

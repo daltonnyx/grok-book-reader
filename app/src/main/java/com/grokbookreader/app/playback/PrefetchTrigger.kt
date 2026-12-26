@@ -68,6 +68,8 @@ data class PrefetchedPage(
     val audio: List<ByteArray>,
     val rawCapturedPage: String = "",
     val deferredFragment: String = "",
+    val pendingUnspeakableBlock: String = "",
+    val unspeakableSpanPages: Int = 0,
     val returnedToPreviousPage: Boolean = false,
     val hasCarriedOverSentence: Boolean = false,
     val carryOverSplitRatio: Float = 0f,

@@ -194,6 +194,13 @@ fun SettingsScreen(
         ToggleRow("Show original text on card", settings.showOriginalText) { checked ->
             onSettingsChange { it.copy(showOriginalText = checked) }
         }
+        ToggleRow(
+            label = "Summarize code & un-speakable blocks",
+            checked = settings.summarizeUnspeakableBlocks,
+            subtitle = "Summarize code, tables, logs, and other blocks that should not be read aloud verbatim",
+        ) { checked ->
+            onSettingsChange { it.copy(summarizeUnspeakableBlocks = checked) }
+        }
 
         Text("Page Turning", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(

@@ -57,6 +57,12 @@ object TranslationPrompt {
                 append("\n\n")
             }
             append("Translate ONLY the new page text below. Never repeat or re-translate the previous page excerpt.\n\n")
+            if (UnspeakableBlockDetector.containsMarkedBlock(pageText)) {
+                append("Passages between [UNSPEAKABLE_BLOCK] and [/UNSPEAKABLE_BLOCK] must be summarized in ")
+                append(targetName)
+                append(" in one to three natural spoken sentences, not read verbatim. ")
+                append("Translate the surrounding prose normally and do not include the marker tags.\n\n")
+            }
             append("Page text:\n")
             append(pageText.trim())
         }
