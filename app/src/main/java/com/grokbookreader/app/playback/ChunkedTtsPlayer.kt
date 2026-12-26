@@ -39,6 +39,7 @@ class ChunkedTtsPlayer(
     private var speechSpeed: Float = 1.0f
 
     var onChunkStarted: ((index: Int, total: Int) -> Unit)? = null
+    var onChunkFinished: ((index: Int, total: Int) -> Unit)? = null
     var onFinished: (() -> Unit)? = null
     var onError: ((String) -> Unit)? = null
 
@@ -86,6 +87,11 @@ class ChunkedTtsPlayer(
                     }
                     playFile(file, index)
                     file.delete()
+                    if (!stopped) {
+                        withContext(Dispatchers.Main) {
+                            onChunkFinished?.invoke(index, chunks.size)
+                        }
+                    }
                 }
                 if (!stopped) {
                     withContext(Dispatchers.Main) { onFinished?.invoke() }

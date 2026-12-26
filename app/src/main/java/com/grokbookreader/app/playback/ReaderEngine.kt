@@ -39,6 +39,8 @@ class ReaderEngine(
     private var pendingEndOfBookFlush = false
 
     var onPlaybackFinished: (() -> Unit)? = null
+    var onPlaybackChunkFinished: ((index: Int, total: Int) -> Unit)? = null
+    var onPlaybackFailed: (() -> Unit)? = null
     var onSessionInterrupted: (() -> Unit)? = null
     var voices: List<VoiceInfo> = VoiceInfo.FALLBACK
         private set
@@ -53,6 +55,9 @@ class ReaderEngine(
                 )
             }
         }
+        player.onChunkFinished = { index, total ->
+            onPlaybackChunkFinished?.invoke(index, total)
+        }
         player.onFinished = {
             _state.update {
                 it.copy(phase = ReaderPhase.IDLE, status = "Finished page")
@@ -65,6 +70,7 @@ class ReaderEngine(
                 it.copy(phase = ReaderPhase.ERROR, status = message, error = message)
             }
             sessionJobActive = false
+            onPlaybackFailed?.invoke()
         }
     }
 
@@ -247,7 +253,11 @@ class ReaderEngine(
         }
     }
 
-    suspend fun prefetchPage(original: String): PrefetchedPage? {
+    suspend fun prefetchPage(
+        original: String,
+        returnedToPreviousPage: Boolean = false,
+    ): PrefetchedPage? {
+        val hasCarriedOverSentence = carryOver.pendingCarryOverFragment.isNotBlank()
         val prepared = carryOver.prepareContinuation(original)
         if (prepared.endOfBook) {
             pendingEndOfBookFlush = prepared.flushCarryOver
@@ -256,7 +266,10 @@ class ReaderEngine(
         val incoming = prepared.speakText
         if (incoming.isBlank() || !authSession.isConfigured()) return null
         val translated = translatePage(incoming)
-        val chunks = TextChunker.chunk(translated)
+        val chunks = TextChunker.chunkTranslatedTextForPlayback(
+            translated,
+            isolateFirstSentence = hasCarriedOverSentence && returnedToPreviousPage,
+        )
         if (chunks.isEmpty()) return null
         val audio = synthesizeChunks(chunks)
         return PrefetchedPage(
@@ -266,6 +279,8 @@ class ReaderEngine(
             audio = audio,
             rawCapturedPage = prepared.session.lastRawCapturedPage,
             deferredFragment = prepared.session.pendingCarryOverFragment,
+            returnedToPreviousPage = returnedToPreviousPage,
+            hasCarriedOverSentence = hasCarriedOverSentence,
         )
     }
 

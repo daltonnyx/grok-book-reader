@@ -6,9 +6,11 @@ import com.grokbookreader.app.data.AppSettings
 import com.grokbookreader.app.data.PageTurnDirection
 import com.grokbookreader.app.data.PageTurnGesture
 import com.grokbookreader.app.data.ReaderSettings
+import com.grokbookreader.app.playback.ForwardTurnTiming
 import com.grokbookreader.app.playback.PrefetchReturn
 import com.grokbookreader.app.playback.PrefetchTrigger
 import com.grokbookreader.app.playback.PrefetchedPage
+import com.grokbookreader.app.translation.TextChunker
 import com.grokbookreader.app.translation.ReadingContext
 import com.grokbookreader.app.translation.TranslationPrompt
 import org.junit.Test
@@ -283,5 +285,113 @@ class PageTurnAndPrefetchTest {
             PrefetchReturn.shouldTurnForwardWhenPlaybackStarts(page.copy(returnedToPreviousPage = disabled)),
         ).isFalse()
         assertThat(PrefetchedPage("a", "b", emptyList(), emptyList()).returnedToPreviousPage).isFalse()
+        assertThat(PrefetchedPage("a", "b", emptyList(), emptyList()).hasCarriedOverSentence).isFalse()
+    }
+
+    @Test
+    fun isolateFirstSentenceAsChunkZeroForCrossPagePlayback() {
+        val multi = TextChunker.chunkTranslatedTextForPlayback(
+            "Cô ấy gấp lá thư lại. Buổi sáng đến mà không một tiếng động. Căn phòng vẫn yên.",
+            isolateFirstSentence = true,
+        )
+        assertThat(multi.first()).isEqualTo("Cô ấy gấp lá thư lại.")
+        assertThat(multi.drop(1).joinToString(" ")).contains("Buổi sáng đến")
+        assertThat(multi.size).isAtLeast(2)
+
+        val single = TextChunker.chunkTranslatedTextForPlayback(
+            "Cô ấy gấp lá thư lại và chờ bên cửa.",
+            isolateFirstSentence = true,
+        )
+        assertThat(single).containsExactly("Cô ấy gấp lá thư lại và chờ bên cửa.")
+
+        val quoted = TextChunker.chunkTranslatedTextForPlayback(
+            "Anh ấy nói, \"Đợi đã.\" Rồi cô ấy bước đi.",
+            isolateFirstSentence = true,
+        )
+        assertThat(quoted.first()).isEqualTo("Anh ấy nói, \"Đợi đã.\"")
+        assertThat(quoted.drop(1).joinToString(" ")).contains("Rồi cô ấy bước đi.")
+
+        val abbreviated = TextChunker.chunkTranslatedTextForPlayback(
+            "Dr. Harris mở cửa. Căn phòng tối om.",
+            isolateFirstSentence = true,
+        )
+        assertThat(abbreviated.first()).isEqualTo("Dr. Harris mở cửa.")
+        assertThat(abbreviated.drop(1).joinToString(" ")).contains("Căn phòng tối om.")
+
+        val normal = TextChunker.chunkTranslatedTextForPlayback(
+            "Cô ấy gấp lá thư lại. Buổi sáng đến.",
+            isolateFirstSentence = false,
+        )
+        assertThat(normal).isEqualTo(TextChunker.chunk("Cô ấy gấp lá thư lại. Buổi sáng đến."))
+    }
+
+    @Test
+    fun forwardTurnWaitsForCarriedSentenceAndCancelsOnStop() {
+        assertThat(
+            PrefetchReturn.forwardTurnTiming(
+                returnedToPreviousPage = true,
+                hasCarriedOverSentence = false,
+            ),
+        ).isEqualTo(ForwardTurnTiming.IMMEDIATE)
+        assertThat(
+            PrefetchReturn.forwardTurnTiming(
+                returnedToPreviousPage = true,
+                hasCarriedOverSentence = true,
+            ),
+        ).isEqualTo(ForwardTurnTiming.AFTER_FIRST_CHUNK)
+        assertThat(
+            PrefetchReturn.forwardTurnTiming(
+                returnedToPreviousPage = false,
+                hasCarriedOverSentence = true,
+            ),
+        ).isEqualTo(ForwardTurnTiming.NONE)
+        assertThat(
+            PrefetchReturn.forwardTurnTiming(
+                returnedToPreviousPage = true,
+                hasCarriedOverSentence = true,
+                canceled = true,
+            ),
+        ).isEqualTo(ForwardTurnTiming.NONE)
+
+        assertThat(
+            PrefetchReturn.shouldTurnForwardAfterChunk(
+                timing = ForwardTurnTiming.AFTER_FIRST_CHUNK,
+                finishedChunkIndex = 0,
+                alreadyFired = false,
+                canceled = false,
+            ),
+        ).isTrue()
+        assertThat(
+            PrefetchReturn.shouldTurnForwardAfterChunk(
+                timing = ForwardTurnTiming.AFTER_FIRST_CHUNK,
+                finishedChunkIndex = 1,
+                alreadyFired = false,
+                canceled = false,
+            ),
+        ).isFalse()
+        assertThat(
+            PrefetchReturn.shouldTurnForwardAfterChunk(
+                timing = ForwardTurnTiming.AFTER_FIRST_CHUNK,
+                finishedChunkIndex = 0,
+                alreadyFired = true,
+                canceled = false,
+            ),
+        ).isFalse()
+        assertThat(
+            PrefetchReturn.shouldTurnForwardAfterChunk(
+                timing = ForwardTurnTiming.AFTER_FIRST_CHUNK,
+                finishedChunkIndex = 0,
+                alreadyFired = false,
+                canceled = true,
+            ),
+        ).isFalse()
+        assertThat(
+            PrefetchReturn.shouldTurnForwardAfterChunk(
+                timing = ForwardTurnTiming.IMMEDIATE,
+                finishedChunkIndex = 0,
+                alreadyFired = false,
+                canceled = false,
+            ),
+        ).isFalse()
     }
 }

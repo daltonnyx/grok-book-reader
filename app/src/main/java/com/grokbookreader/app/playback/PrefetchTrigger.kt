@@ -69,7 +69,14 @@ data class PrefetchedPage(
     val rawCapturedPage: String = "",
     val deferredFragment: String = "",
     val returnedToPreviousPage: Boolean = false,
+    val hasCarriedOverSentence: Boolean = false,
 )
+
+enum class ForwardTurnTiming {
+    NONE,
+    IMMEDIATE,
+    AFTER_FIRST_CHUNK,
+}
 
 object PrefetchReturn {
     fun shouldReturnToPreviousPage(
@@ -83,7 +90,39 @@ object PrefetchReturn {
         returnGestureSucceeded: Boolean,
     ): Boolean = shouldReturnToPreviousPage(returnEnabled, nextPageIdentical) && returnGestureSucceeded
 
-    fun shouldTurnForwardWhenPlaybackStarts(page: PrefetchedPage): Boolean = page.returnedToPreviousPage
+    fun forwardTurnTiming(
+        returnedToPreviousPage: Boolean,
+        hasCarriedOverSentence: Boolean,
+        canceled: Boolean = false,
+    ): ForwardTurnTiming {
+        if (canceled || !returnedToPreviousPage) return ForwardTurnTiming.NONE
+        return if (hasCarriedOverSentence) {
+            ForwardTurnTiming.AFTER_FIRST_CHUNK
+        } else {
+            ForwardTurnTiming.IMMEDIATE
+        }
+    }
 
-    fun shouldTurnForwardWhenPlaybackStarts(returnedToPreviousPage: Boolean): Boolean = returnedToPreviousPage
+    fun forwardTurnTiming(page: PrefetchedPage, canceled: Boolean = false): ForwardTurnTiming =
+        forwardTurnTiming(
+            returnedToPreviousPage = page.returnedToPreviousPage,
+            hasCarriedOverSentence = page.hasCarriedOverSentence,
+            canceled = canceled,
+        )
+
+    fun shouldTurnForwardWhenPlaybackStarts(page: PrefetchedPage): Boolean =
+        forwardTurnTiming(page) == ForwardTurnTiming.IMMEDIATE
+
+    fun shouldTurnForwardWhenPlaybackStarts(returnedToPreviousPage: Boolean): Boolean =
+        forwardTurnTiming(returnedToPreviousPage, hasCarriedOverSentence = false) == ForwardTurnTiming.IMMEDIATE
+
+    fun shouldTurnForwardAfterChunk(
+        timing: ForwardTurnTiming,
+        finishedChunkIndex: Int,
+        alreadyFired: Boolean,
+        canceled: Boolean,
+    ): Boolean = !canceled &&
+        !alreadyFired &&
+        timing == ForwardTurnTiming.AFTER_FIRST_CHUNK &&
+        finishedChunkIndex == 0
 }

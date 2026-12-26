@@ -19,6 +19,14 @@ object TextChunker {
             .filter { it.isNotBlank() }
     }
 
+    fun chunkTranslatedTextForPlayback(text: String, isolateFirstSentence: Boolean): List<String> {
+        if (!isolateFirstSentence) return chunk(text)
+        val split = TrailingSentenceSplitter.splitFirstCompleteSentence(text)
+        if (split.firstSentence.isBlank()) return chunk(text)
+        if (split.remainder.isBlank()) return listOf(split.firstSentence)
+        return listOf(split.firstSentence) + chunk(split.remainder)
+    }
+
     fun chunk(text: String, maxChars: Int = 700): List<String> {
         val cleaned = normalize(text)
         if (cleaned.isBlank()) return emptyList()
