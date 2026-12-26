@@ -1,9 +1,17 @@
 package com.grokbookreader.app.auth
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 
 class XaiOAuthClient(
     private val http: FormHttpClient,
@@ -14,12 +22,18 @@ class XaiOAuthClient(
     private val deviceEndpoint: String = DEVICE_ENDPOINT,
     private val tokenEndpoint: String = TOKEN_ENDPOINT,
 ) {
+    private val immediatePoll = Channel<Unit>(Channel.CONFLATED)
+
     fun hasRefreshableTokens(): Boolean = !tokenStore.load()?.refreshToken.isNullOrBlank()
 
     fun currentTokens(): OAuthTokens? = tokenStore.load()
 
     fun signOut() {
         tokenStore.clear()
+    }
+
+    fun requestImmediatePoll() {
+        immediatePoll.trySend(Unit)
     }
 
     fun requestDeviceCode(clientId: String): DeviceCodeChallenge {
@@ -43,32 +57,44 @@ class XaiOAuthClient(
         clientId: String,
         challenge: DeviceCodeChallenge,
         isCancelled: () -> Boolean = { false },
+        onStatus: (String) -> Unit = {},
     ): OAuthTokens {
+        drainImmediatePolls()
         val deadline = clock.nowEpochSeconds() + challenge.expiresInSeconds
         var interval = challenge.intervalSeconds.coerceAtLeast(1L)
         while (clock.nowEpochSeconds() < deadline) {
             if (isCancelled()) throw CancellationException("Authorization cancelled")
             val remaining = (deadline - clock.nowEpochSeconds()).coerceAtLeast(0L)
-            sleeper.sleepSeconds(interval.coerceAtMost(remaining.coerceAtLeast(1L)))
+            waitForIntervalOrWake(interval.coerceAtMost(remaining.coerceAtLeast(1L)))
             if (isCancelled()) throw CancellationException("Authorization cancelled")
             if (clock.nowEpochSeconds() >= deadline) break
 
-            val response = http.postForm(
-                tokenEndpoint,
-                mapOf(
-                    "grant_type" to DEVICE_CODE_GRANT,
-                    "client_id" to clientId,
-                    "device_code" to challenge.deviceCode,
-                ),
-            )
+            val response = try {
+                http.postForm(
+                    tokenEndpoint,
+                    mapOf(
+                        "grant_type" to DEVICE_CODE_GRANT,
+                        "client_id" to clientId,
+                        "device_code" to challenge.deviceCode,
+                    ),
+                )
+            } catch (error: IOException) {
+                if (!isTransientNetworkError(error)) throw error
+                onStatus(WAITING_FOR_NETWORK)
+                continue
+            }
             when (val outcome = OAuthJson.classifyPollResponse(response, clock.nowEpochSeconds())) {
                 is DevicePollOutcome.Success -> {
                     tokenStore.save(outcome.tokens)
                     return outcome.tokens
                 }
-                DevicePollOutcome.Pending -> continue
+                DevicePollOutcome.Pending -> {
+                    onStatus(WAITING_FOR_AUTHORIZATION)
+                    continue
+                }
                 DevicePollOutcome.SlowDown -> {
                     interval += 5L
+                    onStatus(WAITING_FOR_AUTHORIZATION)
                     continue
                 }
                 is DevicePollOutcome.Denied -> throw XaiAuthException(outcome.message)
@@ -110,11 +136,47 @@ class XaiOAuthClient(
         refreshed.accessToken
     }
 
+    private suspend fun waitForIntervalOrWake(seconds: Long) {
+        coroutineScope {
+            val sleepJob = launch { sleeper.sleepSeconds(seconds) }
+            val wakeJob = launch { immediatePoll.receive() }
+            select<Unit> {
+                sleepJob.onJoin { }
+                wakeJob.onJoin { }
+            }
+            sleepJob.cancel()
+            wakeJob.cancel()
+        }
+    }
+
+    private fun drainImmediatePolls() {
+        while (immediatePoll.tryReceive().isSuccess) {
+            // Drop stale resume/Check Now signals from a previous login attempt.
+        }
+    }
+
     companion object {
         const val DEVICE_ENDPOINT = "https://auth.x.ai/oauth2/device/code"
         const val TOKEN_ENDPOINT = "https://auth.x.ai/oauth2/token"
         const val DEFAULT_CLIENT_ID = "b1a00492-073a-47ea-816f-4c329264a828"
         const val SCOPES = "openid profile email offline_access grok-cli:access api:access"
         const val DEVICE_CODE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
+        const val WAITING_FOR_AUTHORIZATION = "Waiting for authorization…"
+        const val WAITING_FOR_NETWORK = "Waiting for network / authorization…"
+
+        fun isTransientNetworkError(error: Throwable): Boolean {
+            var current: Throwable? = error
+            while (current != null) {
+                if (current is UnknownHostException ||
+                    current is SocketTimeoutException ||
+                    current is ConnectException ||
+                    current is IOException
+                ) {
+                    return true
+                }
+                current = current.cause
+            }
+            return false
+        }
     }
 }

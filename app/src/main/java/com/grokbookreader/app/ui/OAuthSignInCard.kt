@@ -34,6 +34,7 @@ fun OAuthSignInCard(
     onStartLogin: () -> Unit,
     onCancel: () -> Unit,
     onSignOut: () -> Unit,
+    onCheckNow: () -> Unit,
 ) {
     val context = LocalContext.current
     Card(Modifier.fillMaxWidth()) {
@@ -85,9 +86,12 @@ fun OAuthSignInCard(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         CircularProgressIndicator()
-                        Text("Waiting for authorization…")
+                        Text(state.status)
                     }
-                    OutlinedButton(onClick = onCancel) { Text("Cancel") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onCheckNow) { Text("Check Now") }
+                        OutlinedButton(onClick = onCancel) { Text("Cancel") }
+                    }
                 }
                 is DeviceLoginState.Error -> {
                     Text(state.message, color = MaterialTheme.colorScheme.error)

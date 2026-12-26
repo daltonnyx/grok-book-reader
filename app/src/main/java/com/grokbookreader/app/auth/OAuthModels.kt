@@ -78,6 +78,7 @@ sealed class DeviceLoginState {
         val userCode: String,
         val signInUrl: String,
         val expiresInSeconds: Long,
+        val status: String = "Waiting for authorization…",
     ) : DeviceLoginState()
     data object Success : DeviceLoginState()
     data class Error(val message: String) : DeviceLoginState()

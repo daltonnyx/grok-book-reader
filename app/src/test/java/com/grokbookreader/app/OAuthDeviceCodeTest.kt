@@ -15,6 +15,9 @@ import com.grokbookreader.app.auth.XaiOAuthClient
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.atomic.AtomicInteger
 
 class OAuthDeviceCodeTest {
@@ -178,6 +181,31 @@ class OAuthDeviceCodeTest {
         val http = FormHttpClient { _, _ -> error("Refresh should not run") }
         val token = client(http, store, clock).getValidAccessToken("client")
         assertThat(token).isEqualTo("cached-access")
+    }
+
+    @Test
+    fun transientUnknownHostDuringPollingIsRetriedUntilNetworkRecovers() = runTest {
+        val clock = MutableClock(1_000L)
+        val statuses = mutableListOf<String>()
+        val calls = AtomicInteger(0)
+        val http = FormHttpClient { _, _ ->
+            when (calls.incrementAndGet()) {
+                1 -> throw UnknownHostException("Unable to resolve host \"auth.x.ai\"")
+                2 -> throw SocketTimeoutException("timeout")
+                3 -> throw ConnectException("failed to connect")
+                else -> FormHttpResponse(200, tokenJson("access-net", "refresh-net", 3600))
+            }
+        }
+        val store = InMemoryOAuthTokenStore()
+        val tokens = client(http, store, clock).pollForTokens(
+            clientId = "client",
+            challenge = challenge(),
+            onStatus = { statuses += it },
+        )
+        assertThat(tokens.accessToken).isEqualTo("access-net")
+        assertThat(store.load()?.refreshToken).isEqualTo("refresh-net")
+        assertThat(calls.get()).isEqualTo(4)
+        assertThat(statuses).contains(XaiOAuthClient.WAITING_FOR_NETWORK)
     }
 
     @Test

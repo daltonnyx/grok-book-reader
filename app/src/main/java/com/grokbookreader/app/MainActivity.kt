@@ -33,6 +33,11 @@ class MainActivity : ComponentActivity() {
 
     private var oauthLoginJob: Job? = null
 
+    override fun onResume() {
+        super.onResume()
+        (application as GrokBookReaderApp).oauthClient.requestImmediatePoll()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -60,6 +65,9 @@ class MainActivity : ComponentActivity() {
                     permissions = readPermissions()
                     voices = app.readerEngine.voices
                     oauthSignedIn = app.oauthClient.hasRefreshableTokens()
+                    if (oauthLoginState is DeviceLoginState.Waiting) {
+                        app.oauthClient.requestImmediatePoll()
+                    }
                     onPauseOrDispose { }
                 }
 
@@ -170,6 +178,14 @@ class MainActivity : ComponentActivity() {
                                     app.oauthClient.pollForTokens(
                                         clientId = app.authSession.clientId(),
                                         challenge = challenge,
+                                        onStatus = { status ->
+                                            runOnUiThread {
+                                                val current = oauthLoginState
+                                                if (current is DeviceLoginState.Waiting) {
+                                                    oauthLoginState = current.copy(status = status)
+                                                }
+                                            }
+                                        },
                                     )
                                 }
                                 oauthSignedIn = true
@@ -199,6 +215,9 @@ class MainActivity : ComponentActivity() {
                         oauthLoginState = DeviceLoginState.Idle
                         settingsStatus = "Signed out of Grok OAuth."
                         authTick++
+                    },
+                    onCheckOAuthNow = {
+                        app.oauthClient.requestImmediatePoll()
                     },
                 )
             }

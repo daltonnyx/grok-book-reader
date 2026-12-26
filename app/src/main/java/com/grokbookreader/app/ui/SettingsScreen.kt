@@ -54,6 +54,7 @@ fun SettingsScreen(
     onStartOAuthLogin: () -> Unit,
     onCancelOAuthLogin: () -> Unit,
     onSignOutOAuth: () -> Unit,
+    onCheckOAuthNow: () -> Unit,
 ) {
     var keyVisible by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
@@ -87,6 +88,7 @@ fun SettingsScreen(
                 onStartLogin = onStartOAuthLogin,
                 onCancel = onCancelOAuthLogin,
                 onSignOut = onSignOutOAuth,
+                onCheckNow = onCheckOAuthNow,
             )
             OutlinedButton(onClick = { showAdvanced = !showAdvanced }) {
                 Text(if (showAdvanced) "Hide advanced OAuth" else "Advanced OAuth")
