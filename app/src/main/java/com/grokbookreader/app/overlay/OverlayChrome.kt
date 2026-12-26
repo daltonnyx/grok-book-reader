@@ -15,7 +15,29 @@ data class OverlayChromeState(
 
     fun closeTranscript(): OverlayChromeState = copy(transcriptOpen = false)
 
+    fun dismiss(): OverlayChromeState = copy(minimized = false, transcriptOpen = false)
+
     fun afterPlaybackStarted(): OverlayChromeState = this
+}
+
+data class OverlayShutdown(
+    val stopPlayback: Boolean,
+    val cancelCaptureAndPrefetch: Boolean,
+    val clearCarryOver: Boolean,
+    val closeTranscript: Boolean,
+    val dismissRegionSelector: Boolean,
+    val stopService: Boolean,
+) {
+    companion object {
+        fun request(): OverlayShutdown = OverlayShutdown(
+            stopPlayback = true,
+            cancelCaptureAndPrefetch = true,
+            clearCarryOver = true,
+            closeTranscript = true,
+            dismissRegionSelector = true,
+            stopService = true,
+        )
+    }
 }
 
 object OverlayChrome {

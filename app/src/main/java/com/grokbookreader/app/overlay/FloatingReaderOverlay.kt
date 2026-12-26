@@ -74,6 +74,7 @@ fun FloatingReaderOverlay(
     onReadPage: () -> Unit,
     onSelectRegion: () -> Unit,
     onMinimizedChanged: (Boolean) -> Unit,
+    onClose: () -> Unit,
 ) {
     val state by engine.state.collectAsStateWithLifecycle()
     var chrome by remember { mutableStateOf(OverlayChromeState()) }
@@ -192,8 +193,16 @@ fun FloatingReaderOverlay(
                 )
                 CompactIconButton(
                     onClick = { updateChrome(chrome.minimize()) },
-                    contentDescription = "Minimize",
+                    contentDescription = "Minimize reader bar",
                     icon = Icons.Default.ChevronRight,
+                )
+                CompactIconButton(
+                    onClick = {
+                        updateChrome(chrome.dismiss())
+                        onClose()
+                    },
+                    contentDescription = "Close overlay",
+                    icon = Icons.Default.Close,
                 )
             }
         }
@@ -287,7 +296,7 @@ private fun CompactIconButton(
     IconButton(
         onClick = onClick,
         modifier = Modifier
-            .size(34.dp)
+            .size(32.dp)
             .semantics { this.contentDescription = contentDescription }
             .then(
                 if (highlighted) {

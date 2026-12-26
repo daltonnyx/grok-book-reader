@@ -3,6 +3,7 @@ package com.grokbookreader.app
 import com.google.common.truth.Truth.assertThat
 import com.grokbookreader.app.overlay.OverlayChrome
 import com.grokbookreader.app.overlay.OverlayChromeState
+import com.grokbookreader.app.overlay.OverlayShutdown
 import com.grokbookreader.app.playback.ReaderPhase
 import com.grokbookreader.app.playback.ReaderUiState
 import org.junit.Test
@@ -33,6 +34,26 @@ class OverlayChromeTest {
         val expanded = minimized.expand()
         assertThat(expanded.minimized).isFalse()
         assertThat(expanded.transcriptOpen).isFalse()
+    }
+
+    @Test
+    fun closeDismissesTranscriptWithoutMinimizingAndStopsTheSession() {
+        val open = OverlayChromeState(transcriptOpen = true)
+        val closed = open.dismiss()
+        assertThat(closed.transcriptOpen).isFalse()
+        assertThat(closed.minimized).isFalse()
+
+        val minimized = open.minimize()
+        assertThat(minimized.minimized).isTrue()
+        assertThat(minimized.transcriptOpen).isFalse()
+
+        val shutdown = OverlayShutdown.request()
+        assertThat(shutdown.stopPlayback).isTrue()
+        assertThat(shutdown.cancelCaptureAndPrefetch).isTrue()
+        assertThat(shutdown.clearCarryOver).isTrue()
+        assertThat(shutdown.closeTranscript).isTrue()
+        assertThat(shutdown.dismissRegionSelector).isTrue()
+        assertThat(shutdown.stopService).isTrue()
     }
 
     @Test

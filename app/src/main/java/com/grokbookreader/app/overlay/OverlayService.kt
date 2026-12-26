@@ -182,6 +182,7 @@ class OverlayService : Service() {
                                 }
                             }
                         },
+                        onClose = { dismissReader() },
                     )
                 }
             }
@@ -293,6 +294,17 @@ class OverlayService : Service() {
     private fun setOverlayHiddenForCapture(hidden: Boolean) {
         overlayView?.alpha = if (hidden) 0f else 1f
         overlayView?.visibility = if (hidden) android.view.View.INVISIBLE else android.view.View.VISIBLE
+    }
+
+    fun dismissReader() {
+        readJob?.cancel()
+        readJob = null
+        cancelPrefetch()
+        autoLoop = false
+        hideRegionSelector()
+        engine.setShowCard(false)
+        engine.stop()
+        stopSelf()
     }
 
     fun readPage() {

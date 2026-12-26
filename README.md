@@ -42,7 +42,7 @@ It works over Kindle, Google Play Books, Moon+ Reader, Libby, PDF readers, brows
 4. Tap the **Transcript** icon to open the translation card. It stays hidden until you ask for it, and it does not open automatically when playback starts or the page turns.
 5. Tap **Auto-next** for hands-free reading. In **Settings → Page Turning**, choose the gesture (swipe, tap edge, or scroll), the settle timeout, and whether to prefetch the next page a few seconds before the current audio ends. The app keeps a short cross-page context so translation and voice stay continuous, strips repeated overlap from scroll captures, and stops if the next capture matches the previous page.
 6. Tap **Region** on the floating bar to draw a reading box over the book text. Save it to ignore status bars, headers, page numbers, and footer controls. The same box is used for Accessibility and OCR. **Settings → Reading Region** can enable, redraw, or reset the box. Even without a custom box, standalone page numbers, progress lines, clocks, and short nav labels are skipped.
-7. Tap **Minimize** to collapse the bar into a tiny pill against the screen edge. Tap the pill to expand the bar again.
+7. Tap **Minimize** to collapse the bar into a tiny pill against the screen edge. Tap the pill to expand the bar again. Tap **Close** (`×`) to stop playback, clear the session, and dismiss the overlay.
 
 Capture mode:
 
