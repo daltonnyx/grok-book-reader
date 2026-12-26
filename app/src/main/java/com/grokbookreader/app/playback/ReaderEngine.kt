@@ -39,6 +39,8 @@ class ReaderEngine(
     private var pendingEndOfBookFlush = false
 
     var onPlaybackFinished: (() -> Unit)? = null
+    var onPlaybackChunkStarted: ((index: Int, total: Int, durationMs: Long) -> Unit)? = null
+    var onPlaybackChunkProgress: ((index: Int, positionMs: Long, durationMs: Long) -> Unit)? = null
     var onPlaybackChunkFinished: ((index: Int, total: Int) -> Unit)? = null
     var onPlaybackFailed: (() -> Unit)? = null
     var onSessionInterrupted: (() -> Unit)? = null
@@ -46,7 +48,7 @@ class ReaderEngine(
         private set
 
     init {
-        player.onChunkStarted = { index, total ->
+        player.onChunkStarted = { index, total, durationMs ->
             _state.update {
                 it.copy(
                     phase = ReaderPhase.PLAYING,
@@ -54,6 +56,10 @@ class ReaderEngine(
                     error = null,
                 )
             }
+            onPlaybackChunkStarted?.invoke(index, total, durationMs)
+        }
+        player.onChunkProgress = { index, positionMs, durationMs ->
+            onPlaybackChunkProgress?.invoke(index, positionMs, durationMs)
         }
         player.onChunkFinished = { index, total ->
             onPlaybackChunkFinished?.invoke(index, total)
@@ -257,7 +263,13 @@ class ReaderEngine(
         original: String,
         returnedToPreviousPage: Boolean = false,
     ): PrefetchedPage? {
-        val hasCarriedOverSentence = carryOver.pendingCarryOverFragment.isNotBlank()
+        val carriedFragment = carryOver.pendingCarryOverFragment
+        val hasCarriedOverSentence = carriedFragment.isNotBlank()
+        val carryOverSplitRatio = if (hasCarriedOverSentence) {
+            CarryOverSplit.ratio(carriedFragment, carryOver.continuationSource(original))
+        } else {
+            0f
+        }
         val prepared = carryOver.prepareContinuation(original)
         if (prepared.endOfBook) {
             pendingEndOfBookFlush = prepared.flushCarryOver
@@ -281,6 +293,7 @@ class ReaderEngine(
             deferredFragment = prepared.session.pendingCarryOverFragment,
             returnedToPreviousPage = returnedToPreviousPage,
             hasCarriedOverSentence = hasCarriedOverSentence,
+            carryOverSplitRatio = carryOverSplitRatio,
         )
     }
 

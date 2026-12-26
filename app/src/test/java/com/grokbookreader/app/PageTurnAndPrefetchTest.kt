@@ -6,6 +6,8 @@ import com.grokbookreader.app.data.AppSettings
 import com.grokbookreader.app.data.PageTurnDirection
 import com.grokbookreader.app.data.PageTurnGesture
 import com.grokbookreader.app.data.ReaderSettings
+import com.grokbookreader.app.playback.CarryOverSplit
+import com.grokbookreader.app.playback.ForwardFlipPlan
 import com.grokbookreader.app.playback.ForwardTurnTiming
 import com.grokbookreader.app.playback.PrefetchReturn
 import com.grokbookreader.app.playback.PrefetchTrigger
@@ -286,6 +288,104 @@ class PageTurnAndPrefetchTest {
         ).isFalse()
         assertThat(PrefetchedPage("a", "b", emptyList(), emptyList()).returnedToPreviousPage).isFalse()
         assertThat(PrefetchedPage("a", "b", emptyList(), emptyList()).hasCarriedOverSentence).isFalse()
+        assertThat(PrefetchedPage("a", "b", emptyList(), emptyList()).carryOverSplitRatio).isEqualTo(0f)
+    }
+
+    @Test
+    fun carryOverSplitRatioUsesFragmentAndContinuationLengths() {
+        val shortFragment = "a".repeat(12)
+        val longContinuation = "b".repeat(87) + ". Later sentence."
+        assertThat(CarryOverSplit.ratio(shortFragment, longContinuation)).isWithin(0.001f).of(0.12f)
+
+        val balancedFragment = "c".repeat(25)
+        val balancedContinuation = "d".repeat(24) + "."
+        assertThat(CarryOverSplit.ratio(balancedFragment, balancedContinuation)).isWithin(0.001f).of(0.5f)
+
+        val longFragment = "e".repeat(88)
+        val shortContinuation = "f".repeat(11) + "."
+        assertThat(CarryOverSplit.ratio(longFragment, shortContinuation)).isWithin(0.001f).of(0.88f)
+
+        val paragraphContinuation = "down the hall and opened the door\n\nThe next paragraph starts here."
+        val paragraphFragment = "He walked"
+        val expected = paragraphFragment.length.toFloat() /
+            (paragraphFragment.length + "down the hall and opened the door".length).toFloat()
+        assertThat(CarryOverSplit.ratio(paragraphFragment, paragraphContinuation)).isWithin(0.001f).of(expected)
+        assertThat(CarryOverSplit.continuationPrefix(paragraphContinuation))
+            .isEqualTo("down the hall and opened the door")
+
+        assertThat(CarryOverSplit.ratio("", "waited by the door.")).isEqualTo(0f)
+        assertThat(CarryOverSplit.ratio("She folded the letter and", "")).isEqualTo(1f)
+    }
+
+    @Test
+    fun forwardFlipPlanCoversImmediateMidSentenceAndChunkEnd() {
+        assertThat(
+            PrefetchReturn.computeForwardFlipPlan(
+                returnedToPreviousPage = false,
+                hasCarriedOverSentence = true,
+                carryOverSplitRatio = 0.5f,
+                chunk0DurationMs = 4_000L,
+            ),
+        ).isEqualTo(ForwardFlipPlan.NONE)
+
+        assertThat(
+            PrefetchReturn.computeForwardFlipPlan(
+                returnedToPreviousPage = true,
+                hasCarriedOverSentence = false,
+                carryOverSplitRatio = 0f,
+                chunk0DurationMs = 4_000L,
+            ),
+        ).isEqualTo(ForwardFlipPlan.IMMEDIATE)
+        assertThat(
+            PrefetchReturn.computeForwardFlipPlan(
+                returnedToPreviousPage = true,
+                hasCarriedOverSentence = true,
+                carryOverSplitRatio = 0.12f,
+                chunk0DurationMs = 4_000L,
+            ),
+        ).isEqualTo(ForwardFlipPlan.IMMEDIATE)
+
+        assertThat(
+            PrefetchReturn.computeForwardFlipPlan(
+                returnedToPreviousPage = true,
+                hasCarriedOverSentence = true,
+                carryOverSplitRatio = 0.15f,
+                chunk0DurationMs = 4_000L,
+            ),
+        ).isEqualTo(ForwardFlipPlan.AT_POSITION_MS(600L))
+        assertThat(
+            PrefetchReturn.computeForwardFlipPlan(
+                returnedToPreviousPage = true,
+                hasCarriedOverSentence = true,
+                carryOverSplitRatio = 0.5f,
+                chunk0DurationMs = 4_000L,
+            ),
+        ).isEqualTo(ForwardFlipPlan.AT_POSITION_MS(2_000L))
+        assertThat(
+            PrefetchReturn.computeForwardFlipPlan(
+                returnedToPreviousPage = true,
+                hasCarriedOverSentence = true,
+                carryOverSplitRatio = 0.85f,
+                chunk0DurationMs = 4_000L,
+            ),
+        ).isEqualTo(ForwardFlipPlan.AT_POSITION_MS(3_400L))
+
+        assertThat(
+            PrefetchReturn.computeForwardFlipPlan(
+                returnedToPreviousPage = true,
+                hasCarriedOverSentence = true,
+                carryOverSplitRatio = 0.88f,
+                chunk0DurationMs = 4_000L,
+            ),
+        ).isEqualTo(ForwardFlipPlan.ON_CHUNK_END)
+        assertThat(
+            PrefetchReturn.computeForwardFlipPlan(
+                returnedToPreviousPage = true,
+                hasCarriedOverSentence = true,
+                carryOverSplitRatio = 0.5f,
+                chunk0DurationMs = 0L,
+            ),
+        ).isEqualTo(ForwardFlipPlan.ON_CHUNK_END)
     }
 
     @Test

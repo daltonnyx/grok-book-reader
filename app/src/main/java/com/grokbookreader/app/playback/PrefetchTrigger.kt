@@ -70,12 +70,35 @@ data class PrefetchedPage(
     val deferredFragment: String = "",
     val returnedToPreviousPage: Boolean = false,
     val hasCarriedOverSentence: Boolean = false,
+    val carryOverSplitRatio: Float = 0f,
 )
 
 enum class ForwardTurnTiming {
     NONE,
     IMMEDIATE,
     AFTER_FIRST_CHUNK,
+}
+
+sealed class ForwardFlipPlan {
+    data object NONE : ForwardFlipPlan()
+    data object IMMEDIATE : ForwardFlipPlan()
+    data object ON_CHUNK_END : ForwardFlipPlan()
+    data class AT_POSITION_MS(val targetMs: Long) : ForwardFlipPlan()
+}
+
+object CarryOverSplit {
+    fun continuationPrefix(nextPageAfterOverlap: String): String =
+        com.grokbookreader.app.translation.TrailingSentenceSplitter
+            .splitFirstCompleteSentence(nextPageAfterOverlap)
+            .firstSentence
+
+    fun ratio(fragment: String, nextPageAfterOverlap: String): Float {
+        val fragmentLen = fragment.trim().length
+        if (fragmentLen == 0) return 0f
+        val continuationLen = continuationPrefix(nextPageAfterOverlap).trim().length
+        if (continuationLen == 0) return 1f
+        return (fragmentLen.toFloat() / (fragmentLen + continuationLen).toFloat()).coerceIn(0f, 1f)
+    }
 }
 
 object PrefetchReturn {
@@ -115,6 +138,18 @@ object PrefetchReturn {
 
     fun shouldTurnForwardWhenPlaybackStarts(returnedToPreviousPage: Boolean): Boolean =
         forwardTurnTiming(returnedToPreviousPage, hasCarriedOverSentence = false) == ForwardTurnTiming.IMMEDIATE
+
+    fun computeForwardFlipPlan(
+        returnedToPreviousPage: Boolean,
+        hasCarriedOverSentence: Boolean,
+        carryOverSplitRatio: Float,
+        chunk0DurationMs: Long,
+    ): ForwardFlipPlan {
+        if (!returnedToPreviousPage) return ForwardFlipPlan.NONE
+        if (!hasCarriedOverSentence || carryOverSplitRatio < 0.15f) return ForwardFlipPlan.IMMEDIATE
+        if (carryOverSplitRatio > 0.85f || chunk0DurationMs <= 0L) return ForwardFlipPlan.ON_CHUNK_END
+        return ForwardFlipPlan.AT_POSITION_MS((chunk0DurationMs * carryOverSplitRatio).toLong())
+    }
 
     fun shouldTurnForwardAfterChunk(
         timing: ForwardTurnTiming,

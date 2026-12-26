@@ -34,6 +34,12 @@ data class CarryOverSession(
         )
     }
 
+    fun continuationSource(raw: String): String {
+        val cleaned = TextChunker.normalize(raw)
+        if (lastRawCapturedPage.isBlank()) return cleaned
+        return PageOverlapDeduper.analyze(lastRawCapturedPage, cleaned).text
+    }
+
     fun prepareContinuation(raw: String): PreparedPage {
         val cleaned = TextChunker.normalize(raw)
         val identical = lastRawCapturedPage.isNotBlank() &&

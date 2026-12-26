@@ -38,7 +38,8 @@ class ChunkedTtsPlayer(
     private var currentDurationMs: Long = 0L
     private var speechSpeed: Float = 1.0f
 
-    var onChunkStarted: ((index: Int, total: Int) -> Unit)? = null
+    var onChunkStarted: ((index: Int, total: Int, durationMs: Long) -> Unit)? = null
+    var onChunkProgress: ((index: Int, positionMs: Long, durationMs: Long) -> Unit)? = null
     var onChunkFinished: ((index: Int, total: Int) -> Unit)? = null
     var onFinished: (() -> Unit)? = null
     var onError: ((String) -> Unit)? = null
@@ -82,10 +83,7 @@ class ChunkedTtsPlayer(
                         }
                     }
                     chunkIndex = index
-                    withContext(Dispatchers.Main) {
-                        onChunkStarted?.invoke(index, chunks.size)
-                    }
-                    playFile(file, index)
+                    playFile(file, index, chunks.size)
                     file.delete()
                     if (!stopped) {
                         withContext(Dispatchers.Main) {
@@ -180,7 +178,7 @@ class ChunkedTtsPlayer(
         return file
     }
 
-    private suspend fun playFile(file: File, index: Int) {
+    private suspend fun playFile(file: File, index: Int, total: Int) {
         mutex.withLock {
             if (stopped) return
             val done = CompletableDeferred<Unit>()
@@ -209,8 +207,19 @@ class ChunkedTtsPlayer(
                     }
                     if (!paused && !stopped) start()
                 }
+                onChunkStarted?.invoke(index, total, currentDurationMs)
             }
-            done.await()
+            while (!done.isCompleted && !stopped) {
+                if (!paused) {
+                    val positionMs = withContext(Dispatchers.Main) {
+                        runCatching { player?.currentPosition?.toLong() ?: 0L }.getOrDefault(0L)
+                    }
+                    withContext(Dispatchers.Main) {
+                        onChunkProgress?.invoke(index, positionMs, currentDurationMs)
+                    }
+                }
+                kotlinx.coroutines.withTimeoutOrNull(100L) { done.await() }
+            }
             withContext(Dispatchers.Main) {
                 player?.release()
                 player = null

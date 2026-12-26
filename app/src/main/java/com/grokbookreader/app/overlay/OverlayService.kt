@@ -32,6 +32,7 @@ import com.grokbookreader.app.capture.ScreenCaptureManager
 import com.grokbookreader.app.capture.ScreenCapturePermissionActivity
 import com.grokbookreader.app.data.CaptureMode
 import com.grokbookreader.app.data.PageTurnGesture
+import com.grokbookreader.app.playback.ForwardFlipPlan
 import com.grokbookreader.app.playback.ForwardTurnTiming
 import com.grokbookreader.app.playback.PrefetchReturn
 import com.grokbookreader.app.playback.PrefetchTrigger
@@ -74,6 +75,8 @@ class OverlayService : Service() {
     private var deferredForwardGesture: PageTurnGesture? = null
     private var deferredForwardGeneration = 0
     private var deferredForwardReady: CompletableDeferred<Unit>? = null
+    private var pendingFlipPage: PrefetchedPage? = null
+    private var pendingFlipPlan: ForwardFlipPlan = ForwardFlipPlan.NONE
     private var autoLoop = false
 
     override fun onCreate() {
@@ -85,6 +88,8 @@ class OverlayService : Service() {
         captureManager = ScreenCaptureManager(this)
         engine.setAutoNext(app.settingsRepository.current().autoTurnPage)
         engine.onPlaybackFinished = { onCurrentPageFinished() }
+        engine.onPlaybackChunkStarted = { index, _, durationMs -> onPlaybackChunkStarted(index, durationMs) }
+        engine.onPlaybackChunkProgress = { index, positionMs, _ -> onPlaybackChunkProgress(index, positionMs) }
         engine.onPlaybackChunkFinished = { index, _ -> onPlaybackChunkFinished(index) }
         engine.onPlaybackFailed = { clearDeferredForwardTurn(completeWaiters = true) }
         engine.onSessionInterrupted = { cancelPrefetch() }
@@ -144,6 +149,8 @@ class OverlayService : Service() {
         cancelPrefetch()
         autoLoop = false
         engine.onPlaybackFinished = null
+        engine.onPlaybackChunkStarted = null
+        engine.onPlaybackChunkProgress = null
         engine.onPlaybackChunkFinished = null
         engine.onPlaybackFailed = null
         engine.onSessionInterrupted = null
@@ -516,17 +523,8 @@ class OverlayService : Service() {
                 if (ready != null) {
                     prefetchTriggered = false
                     prefetchTurnedPage = false
-                    val forwardTiming = PrefetchReturn.forwardTurnTiming(ready)
-                    if (forwardTiming == ForwardTurnTiming.AFTER_FIRST_CHUNK) {
-                        scheduleForwardTurn(ready, settings.pageTurnGesture, generation)
-                    } else {
-                        clearDeferredForwardTurn(completeWaiters = true)
-                    }
+                    armForwardFlip(ready, settings.pageTurnGesture, generation)
                     engine.playPrefetched(ready)
-                    if (forwardTiming == ForwardTurnTiming.IMMEDIATE) {
-                        deferredForwardFired = true
-                        turnForwardWithPlayback(settings.pageTurnGesture, generation)
-                    }
                     prefetchReturnedToPage = false
                     startPrefetchMonitor()
                     updateNotification()
@@ -579,42 +577,77 @@ class OverlayService : Service() {
         }
     }
 
-    private fun scheduleForwardTurn(page: PrefetchedPage, gesture: PageTurnGesture, generation: Int) {
+    private fun armForwardFlip(page: PrefetchedPage, gesture: PageTurnGesture, generation: Int) {
         clearDeferredForwardTurn(completeWaiters = true)
-        when (PrefetchReturn.forwardTurnTiming(page)) {
-            ForwardTurnTiming.NONE -> Unit
-            ForwardTurnTiming.IMMEDIATE -> {
-                deferredForwardFired = true
-                turnForwardWithPlayback(gesture, generation)
-            }
-            ForwardTurnTiming.AFTER_FIRST_CHUNK -> {
-                deferredForwardTiming = ForwardTurnTiming.AFTER_FIRST_CHUNK
-                deferredForwardFired = false
-                deferredForwardGesture = gesture
-                deferredForwardGeneration = generation
-                deferredForwardReady = CompletableDeferred()
-            }
+        pendingFlipPage = page
+        deferredForwardGesture = gesture
+        deferredForwardGeneration = generation
+        deferredForwardFired = false
+        if (!page.returnedToPreviousPage) {
+            pendingFlipPlan = ForwardFlipPlan.NONE
+            deferredForwardReady = null
+            return
+        }
+        deferredForwardReady = CompletableDeferred()
+        pendingFlipPlan = PrefetchReturn.computeForwardFlipPlan(
+            returnedToPreviousPage = page.returnedToPreviousPage,
+            hasCarriedOverSentence = page.hasCarriedOverSentence,
+            carryOverSplitRatio = page.carryOverSplitRatio,
+            chunk0DurationMs = 0L,
+        )
+    }
+
+    private fun onPlaybackChunkStarted(index: Int, durationMs: Long) {
+        if (index != 0 || pendingFlipPage == null) return
+        if (deferredForwardGeneration != prefetchGeneration || deferredForwardFired) return
+        val page = pendingFlipPage ?: return
+        pendingFlipPlan = PrefetchReturn.computeForwardFlipPlan(
+            returnedToPreviousPage = page.returnedToPreviousPage,
+            hasCarriedOverSentence = page.hasCarriedOverSentence,
+            carryOverSplitRatio = page.carryOverSplitRatio,
+            chunk0DurationMs = durationMs,
+        )
+        if (pendingFlipPlan == ForwardFlipPlan.IMMEDIATE) {
+            fireForwardFlip()
+        } else if (pendingFlipPlan == ForwardFlipPlan.NONE) {
+            completeForwardFlipWait()
+        }
+    }
+
+    private fun onPlaybackChunkProgress(index: Int, positionMs: Long) {
+        val plan = pendingFlipPlan
+        if (index != 0 || deferredForwardFired) return
+        if (deferredForwardGeneration != prefetchGeneration) return
+        if (plan is ForwardFlipPlan.AT_POSITION_MS && positionMs >= plan.targetMs) {
+            fireForwardFlip()
         }
     }
 
     private fun onPlaybackChunkFinished(index: Int) {
-        if (!PrefetchReturn.shouldTurnForwardAfterChunk(
-                timing = deferredForwardTiming,
-                finishedChunkIndex = index,
-                alreadyFired = deferredForwardFired,
-                canceled = deferredForwardGeneration != prefetchGeneration,
-            )
-        ) {
-            return
+        if (index != 0 || deferredForwardFired) return
+        if (deferredForwardGeneration != prefetchGeneration) return
+        when (pendingFlipPlan) {
+            ForwardFlipPlan.ON_CHUNK_END,
+            is ForwardFlipPlan.AT_POSITION_MS,
+            -> fireForwardFlip()
+            ForwardFlipPlan.IMMEDIATE -> fireForwardFlip()
+            ForwardFlipPlan.NONE -> Unit
         }
+    }
+
+    private fun fireForwardFlip() {
+        if (deferredForwardFired) return
         val gesture = deferredForwardGesture ?: return
         val generation = deferredForwardGeneration
         deferredForwardFired = true
-        deferredForwardTiming = ForwardTurnTiming.NONE
+        pendingFlipPlan = ForwardFlipPlan.NONE
         turnForwardWithPlayback(gesture, generation)
+        completeForwardFlipWait()
+    }
+
+    private fun completeForwardFlipWait() {
         deferredForwardReady?.complete(Unit)
         deferredForwardReady = null
-        deferredForwardGesture = null
     }
 
     private fun turnForwardWithPlayback(gesture: PageTurnGesture, generation: Int) {
@@ -631,6 +664,8 @@ class OverlayService : Service() {
         deferredForwardFired = false
         deferredForwardGesture = null
         deferredForwardGeneration = prefetchGeneration
+        pendingFlipPage = null
+        pendingFlipPlan = ForwardFlipPlan.NONE
         if (completeWaiters) {
             deferredForwardReady?.complete(Unit)
         }
