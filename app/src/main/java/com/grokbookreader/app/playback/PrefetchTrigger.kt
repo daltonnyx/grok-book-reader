@@ -68,4 +68,22 @@ data class PrefetchedPage(
     val audio: List<ByteArray>,
     val rawCapturedPage: String = "",
     val deferredFragment: String = "",
+    val returnedToPreviousPage: Boolean = false,
 )
+
+object PrefetchReturn {
+    fun shouldReturnToPreviousPage(
+        returnEnabled: Boolean,
+        nextPageIdentical: Boolean,
+    ): Boolean = returnEnabled && !nextPageIdentical
+
+    fun returnedToPreviousPage(
+        returnEnabled: Boolean,
+        nextPageIdentical: Boolean,
+        returnGestureSucceeded: Boolean,
+    ): Boolean = shouldReturnToPreviousPage(returnEnabled, nextPageIdentical) && returnGestureSucceeded
+
+    fun shouldTurnForwardWhenPlaybackStarts(page: PrefetchedPage): Boolean = page.returnedToPreviousPage
+
+    fun shouldTurnForwardWhenPlaybackStarts(returnedToPreviousPage: Boolean): Boolean = returnedToPreviousPage
+}

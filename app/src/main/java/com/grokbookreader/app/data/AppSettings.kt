@@ -30,6 +30,7 @@ data class AppSettings(
     val pageTurnGesture: PageTurnGesture = PageTurnGesture.SWIPE_LEFT,
     val pageTurnDelayMs: Long = ReaderSettings.DEFAULT_PAGE_TURN_DELAY_MS,
     val prefetchNextPage: Boolean = true,
+    val returnToPageAfterPrefetch: Boolean = ReaderSettings.DEFAULT_RETURN_TO_PAGE_AFTER_PREFETCH,
     val earlyTurnLeadSeconds: Int = ReaderSettings.DEFAULT_EARLY_TURN_LEAD_SECONDS,
 ) {
     fun readingRegion(): ReadingRegion =

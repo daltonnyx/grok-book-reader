@@ -3,9 +3,12 @@ package com.grokbookreader.app
 import com.google.common.truth.Truth.assertThat
 import com.grokbookreader.app.capture.PageOverlapDeduper
 import com.grokbookreader.app.data.AppSettings
+import com.grokbookreader.app.data.PageTurnDirection
 import com.grokbookreader.app.data.PageTurnGesture
 import com.grokbookreader.app.data.ReaderSettings
+import com.grokbookreader.app.playback.PrefetchReturn
 import com.grokbookreader.app.playback.PrefetchTrigger
+import com.grokbookreader.app.playback.PrefetchedPage
 import com.grokbookreader.app.translation.ReadingContext
 import com.grokbookreader.app.translation.TranslationPrompt
 import org.junit.Test
@@ -17,6 +20,13 @@ class PageTurnAndPrefetchTest {
         assertThat(settings.pageTurnGesture).isEqualTo(PageTurnGesture.SWIPE_LEFT)
         assertThat(settings.pageTurnDelayMs).isEqualTo(1100L)
         assertThat(settings.prefetchNextPage).isTrue()
+        assertThat(settings.returnToPageAfterPrefetch).isTrue()
+        assertThat(ReaderSettings.DEFAULT_RETURN_TO_PAGE_AFTER_PREFETCH).isTrue()
+        assertThat(ReaderSettings.storedBoolean(null, ReaderSettings.DEFAULT_RETURN_TO_PAGE_AFTER_PREFETCH)).isTrue()
+        assertThat(ReaderSettings.storedBoolean(false, ReaderSettings.DEFAULT_RETURN_TO_PAGE_AFTER_PREFETCH)).isFalse()
+        assertThat(
+            ReaderSettings.sanitize(AppSettings(returnToPageAfterPrefetch = false)).returnToPageAfterPrefetch,
+        ).isFalse()
         assertThat(settings.earlyTurnLeadSeconds).isEqualTo(6)
         assertThat(PageTurnGesture.SWIPE_LEFT.label).isEqualTo("Swipe Left")
         assertThat(PageTurnGesture.TAP_RIGHT_EDGE.label).isEqualTo("Tap Right Edge")
@@ -192,5 +202,86 @@ class PageTurnAndPrefetchTest {
             speed = 1.0f,
         )
         assertThat(remaining).isEqualTo(3_200L)
+    }
+
+    @Test
+    fun inverseGesturesMirrorEveryForwardPageTurn() {
+        assertThat(PageTurnGesture.SWIPE_LEFT.inverse()).isEqualTo(PageTurnGesture.SWIPE_RIGHT)
+        assertThat(PageTurnGesture.SWIPE_RIGHT.inverse()).isEqualTo(PageTurnGesture.SWIPE_LEFT)
+        assertThat(PageTurnGesture.TAP_RIGHT_EDGE.inverse()).isEqualTo(PageTurnGesture.TAP_LEFT_EDGE)
+        assertThat(PageTurnGesture.TAP_LEFT_EDGE.inverse()).isEqualTo(PageTurnGesture.TAP_RIGHT_EDGE)
+        assertThat(PageTurnGesture.SCROLL_DOWN.inverse()).isNull()
+
+        val swipeLeftBack = PageTurnGesture.SWIPE_LEFT.spec(1000, 2000, 0, 0, PageTurnDirection.BACKWARD)
+        assertThat(swipeLeftBack.startX).isEqualTo(140f)
+        assertThat(swipeLeftBack.endX).isEqualTo(860f)
+        assertThat(swipeLeftBack.startY).isEqualTo(1040f)
+        assertThat(swipeLeftBack.durationMs).isEqualTo(280L)
+
+        val swipeRightBack = PageTurnGesture.SWIPE_RIGHT.spec(1000, 2000, 0, 0, PageTurnDirection.BACKWARD)
+        assertThat(swipeRightBack.startX).isEqualTo(860f)
+        assertThat(swipeRightBack.endX).isEqualTo(140f)
+        assertThat(swipeRightBack.durationMs).isEqualTo(280L)
+
+        val tapRightBack = PageTurnGesture.TAP_RIGHT_EDGE.spec(1000, 2000, 0, 0, PageTurnDirection.BACKWARD)
+        assertThat(tapRightBack.startX).isEqualTo(80f)
+        assertThat(tapRightBack.endX).isEqualTo(80f)
+        assertThat(tapRightBack.startY).isEqualTo(1000f)
+        assertThat(tapRightBack.durationMs).isEqualTo(60L)
+
+        val tapLeftBack = PageTurnGesture.TAP_LEFT_EDGE.spec(1000, 2000, 0, 0, PageTurnDirection.BACKWARD)
+        assertThat(tapLeftBack.startX).isEqualTo(920f)
+        assertThat(tapLeftBack.endX).isEqualTo(920f)
+        assertThat(tapLeftBack.durationMs).isEqualTo(60L)
+
+        val scrollBack = PageTurnGesture.SCROLL_DOWN.spec(1000, 2000, 0, 0, PageTurnDirection.BACKWARD)
+        assertThat(scrollBack.startX).isEqualTo(500f)
+        assertThat(scrollBack.startY).isEqualTo(500f)
+        assertThat(scrollBack.endY).isEqualTo(1500f)
+        assertThat(scrollBack.durationMs).isEqualTo(350L)
+        assertThat(scrollBack.startY).isLessThan(scrollBack.endY)
+    }
+
+    @Test
+    fun prefetchedPageReturnsOnlyForANewPageWhenTheOptionIsOn() {
+        assertThat(PrefetchReturn.shouldReturnToPreviousPage(returnEnabled = true, nextPageIdentical = false)).isTrue()
+        assertThat(PrefetchReturn.shouldReturnToPreviousPage(returnEnabled = true, nextPageIdentical = true)).isFalse()
+        assertThat(PrefetchReturn.shouldReturnToPreviousPage(returnEnabled = false, nextPageIdentical = false)).isFalse()
+
+        val returned = PrefetchReturn.returnedToPreviousPage(
+            returnEnabled = true,
+            nextPageIdentical = false,
+            returnGestureSucceeded = true,
+        )
+        val identical = PrefetchReturn.returnedToPreviousPage(
+            returnEnabled = true,
+            nextPageIdentical = true,
+            returnGestureSucceeded = true,
+        )
+        val disabled = PrefetchReturn.returnedToPreviousPage(
+            returnEnabled = false,
+            nextPageIdentical = false,
+            returnGestureSucceeded = true,
+        )
+        assertThat(returned).isTrue()
+        assertThat(identical).isFalse()
+        assertThat(disabled).isFalse()
+
+        val page = PrefetchedPage(
+            originalText = "Next page",
+            translatedText = "Trang sau",
+            chunks = listOf("Trang sau"),
+            audio = emptyList(),
+            returnedToPreviousPage = returned,
+        )
+        assertThat(page.returnedToPreviousPage).isTrue()
+        assertThat(PrefetchReturn.shouldTurnForwardWhenPlaybackStarts(page)).isTrue()
+        assertThat(
+            PrefetchReturn.shouldTurnForwardWhenPlaybackStarts(page.copy(returnedToPreviousPage = identical)),
+        ).isFalse()
+        assertThat(
+            PrefetchReturn.shouldTurnForwardWhenPlaybackStarts(page.copy(returnedToPreviousPage = disabled)),
+        ).isFalse()
+        assertThat(PrefetchedPage("a", "b", emptyList(), emptyList()).returnedToPreviousPage).isFalse()
     }
 }

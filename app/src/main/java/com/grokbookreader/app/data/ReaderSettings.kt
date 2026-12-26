@@ -8,6 +8,9 @@ object ReaderSettings {
     const val MIN_EARLY_TURN_LEAD_SECONDS = 0
     const val MAX_EARLY_TURN_LEAD_SECONDS = 15
     const val DEFAULT_EARLY_TURN_LEAD_SECONDS = 6
+    const val DEFAULT_RETURN_TO_PAGE_AFTER_PREFETCH = true
+
+    fun storedBoolean(value: Boolean?, default: Boolean): Boolean = value ?: default
 
     fun sanitizeDelayMs(value: Long): Long {
         val clamped = value.coerceIn(MIN_PAGE_TURN_DELAY_MS, MAX_PAGE_TURN_DELAY_MS)

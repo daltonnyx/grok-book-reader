@@ -31,6 +31,8 @@ import com.grokbookreader.app.capture.ReadingRegion
 import com.grokbookreader.app.capture.ScreenCaptureManager
 import com.grokbookreader.app.capture.ScreenCapturePermissionActivity
 import com.grokbookreader.app.data.CaptureMode
+import com.grokbookreader.app.data.PageTurnGesture
+import com.grokbookreader.app.playback.PrefetchReturn
 import com.grokbookreader.app.playback.PrefetchTrigger
 import com.grokbookreader.app.playback.PrefetchedPage
 import com.grokbookreader.app.playback.ReaderEngine
@@ -59,9 +61,12 @@ class OverlayService : Service() {
     private var readJob: Job? = null
     private var prefetchJob: Job? = null
     private var monitorJob: Job? = null
+    private var syncTurnJob: Job? = null
     private var prefetchedPage: PrefetchedPage? = null
     private var prefetchTriggered = false
     private var prefetchTurnedPage = false
+    private var prefetchReturnedToPage = false
+    private var prefetchGeneration = 0
     private var autoLoop = false
 
     override fun onCreate() {
@@ -401,6 +406,7 @@ class OverlayService : Service() {
         monitorJob?.cancel()
         prefetchTriggered = false
         prefetchTurnedPage = false
+        prefetchReturnedToPage = false
         prefetchedPage = null
         val settings = (application as GrokBookReaderApp).settingsRepository.current()
         if (!autoLoop || !engine.state.value.autoNext || !settings.prefetchNextPage) return
@@ -429,6 +435,7 @@ class OverlayService : Service() {
 
     private fun startPrefetch() {
         if (prefetchJob?.isActive == true) return
+        val generation = prefetchGeneration
         prefetchJob = scope.launch {
             val app = application as GrokBookReaderApp
             val settings = app.settingsRepository.current()
@@ -437,14 +444,30 @@ class OverlayService : Service() {
                 autoLoop = false
                 return@launch
             }
+            syncTurnJob?.join()
+            if (generation != prefetchGeneration) return@launch
             val turned = service.turnPage(settings.pageTurnGesture)
             if (!turned) return@launch
             prefetchTurnedPage = true
             delay(settings.pageTurnDelayMs)
+            if (generation != prefetchGeneration) return@launch
             val page = capturePage(settings.captureMode, silent = true)
             if (page == null || page.text.isBlank()) return@launch
-            prefetchedPage = runCatching { engine.prefetchPage(page.text) }.getOrNull()
-            if (prefetchedPage == null && engine.isSameAsLastPage(page.text) && !engine.hasPendingEndOfBookFlush()) {
+            val identical = engine.isSameAsLastPage(page.text)
+            prefetchReturnedToPage = false
+            if (PrefetchReturn.shouldReturnToPreviousPage(settings.returnToPageAfterPrefetch, identical)) {
+                val returned = service.turnPageBack(settings.pageTurnGesture)
+                prefetchReturnedToPage = PrefetchReturn.returnedToPreviousPage(
+                    returnEnabled = settings.returnToPageAfterPrefetch,
+                    nextPageIdentical = identical,
+                    returnGestureSucceeded = returned,
+                )
+            }
+            if (generation != prefetchGeneration) return@launch
+            val prepared = runCatching { engine.prefetchPage(page.text) }.getOrNull()
+            if (generation != prefetchGeneration) return@launch
+            prefetchedPage = prepared?.copy(returnedToPreviousPage = prefetchReturnedToPage)
+            if (prefetchedPage == null && identical && !engine.hasPendingEndOfBookFlush()) {
                 autoLoop = false
             }
         }
@@ -464,8 +487,10 @@ class OverlayService : Service() {
         if (!autoLoop || !engine.state.value.autoNext) return
         val settings = (application as GrokBookReaderApp).settingsRepository.current()
         if (settings.prefetchNextPage && prefetchTriggered) {
+            val generation = prefetchGeneration
             readJob = scope.launch {
                 prefetchJob?.join()
+                if (generation != prefetchGeneration) return@launch
                 if (engine.hasPendingEndOfBookFlush()) {
                     engine.flushCarryOver()
                     autoLoop = false
@@ -478,12 +503,27 @@ class OverlayService : Service() {
                     prefetchTriggered = false
                     prefetchTurnedPage = false
                     engine.playPrefetched(ready)
+                    if (PrefetchReturn.shouldTurnForwardWhenPlaybackStarts(ready)) {
+                        turnForwardWithPlayback(settings.pageTurnGesture, generation)
+                    }
+                    prefetchReturnedToPage = false
                     startPrefetchMonitor()
                     updateNotification()
                     return@launch
                 }
-                if (!autoLoop) return@launch
-                if (prefetchTurnedPage) {
+                if (!autoLoop || generation != prefetchGeneration) return@launch
+                if (prefetchReturnedToPage) {
+                    val service = ReaderAccessibilityService.instance
+                    prefetchReturnedToPage = false
+                    prefetchTurnedPage = false
+                    prefetchTriggered = false
+                    if (service != null) {
+                        service.turnPage(settings.pageTurnGesture)
+                        delay(settings.pageTurnDelayMs)
+                    }
+                    if (generation != prefetchGeneration) return@launch
+                    readCurrentPage(continuation = true)
+                } else if (prefetchTurnedPage) {
                     prefetchTurnedPage = false
                     prefetchTriggered = false
                     readCurrentPage(continuation = true)
@@ -518,14 +558,27 @@ class OverlayService : Service() {
         }
     }
 
+    private fun turnForwardWithPlayback(gesture: PageTurnGesture, generation: Int) {
+        syncTurnJob?.cancel()
+        syncTurnJob = scope.launch {
+            if (generation != prefetchGeneration) return@launch
+            if (!autoLoop || !engine.state.value.autoNext) return@launch
+            ReaderAccessibilityService.instance?.turnPage(gesture)
+        }
+    }
+
     private fun cancelPrefetch() {
+        prefetchGeneration++
         monitorJob?.cancel()
         monitorJob = null
         prefetchJob?.cancel()
         prefetchJob = null
+        syncTurnJob?.cancel()
+        syncTurnJob = null
         prefetchedPage = null
         prefetchTriggered = false
         prefetchTurnedPage = false
+        prefetchReturnedToPage = false
     }
 
     private fun createChannels() {

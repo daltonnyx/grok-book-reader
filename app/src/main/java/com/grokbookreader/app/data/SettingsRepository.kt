@@ -51,6 +51,10 @@ class SettingsRepository(context: Context) {
             pageTurnGesture = PageTurnGesture.fromStored(prefs.getString(KEY_PAGE_TURN_GESTURE, PageTurnGesture.SWIPE_LEFT.name)),
             pageTurnDelayMs = prefs.getLong(KEY_PAGE_TURN_DELAY, ReaderSettings.DEFAULT_PAGE_TURN_DELAY_MS),
             prefetchNextPage = prefs.getBoolean(KEY_PREFETCH_NEXT, true),
+            returnToPageAfterPrefetch = prefs.getBoolean(
+                KEY_RETURN_TO_PAGE_AFTER_PREFETCH,
+                ReaderSettings.DEFAULT_RETURN_TO_PAGE_AFTER_PREFETCH,
+            ),
             earlyTurnLeadSeconds = prefs.getInt(KEY_EARLY_TURN_LEAD, ReaderSettings.DEFAULT_EARLY_TURN_LEAD_SECONDS),
         ))
     }
@@ -77,6 +81,7 @@ class SettingsRepository(context: Context) {
             .putString(KEY_PAGE_TURN_GESTURE, safe.pageTurnGesture.name)
             .putLong(KEY_PAGE_TURN_DELAY, safe.pageTurnDelayMs)
             .putBoolean(KEY_PREFETCH_NEXT, safe.prefetchNextPage)
+            .putBoolean(KEY_RETURN_TO_PAGE_AFTER_PREFETCH, safe.returnToPageAfterPrefetch)
             .putInt(KEY_EARLY_TURN_LEAD, safe.earlyTurnLeadSeconds)
             .apply()
     }
@@ -102,6 +107,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_PAGE_TURN_GESTURE = "page_turn_gesture"
         private const val KEY_PAGE_TURN_DELAY = "page_turn_delay_ms"
         private const val KEY_PREFETCH_NEXT = "prefetch_next_page"
+        private const val KEY_RETURN_TO_PAGE_AFTER_PREFETCH = "return_to_page_after_prefetch"
         private const val KEY_EARLY_TURN_LEAD = "early_turn_lead_seconds"
     }
 }

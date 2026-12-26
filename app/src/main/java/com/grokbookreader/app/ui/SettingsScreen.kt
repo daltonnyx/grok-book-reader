@@ -224,6 +224,15 @@ fun SettingsScreen(
         ToggleRow("Prefetch next page early", settings.prefetchNextPage) { checked ->
             onSettingsChange { it.copy(prefetchNextPage = checked) }
         }
+        if (settings.prefetchNextPage) {
+            ToggleRow(
+                label = "Return to current page after prefetch",
+                checked = settings.returnToPageAfterPrefetch,
+                subtitle = "Turns back right after capturing the next page, then flips forward when it starts reading",
+            ) { checked ->
+                onSettingsChange { it.copy(returnToPageAfterPrefetch = checked) }
+            }
+        }
         Text(
             "Early turn lead time: ${settings.earlyTurnLeadSeconds}s",
             fontWeight = FontWeight.SemiBold,
@@ -261,12 +270,26 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+private fun ToggleRow(
+    label: String,
+    checked: Boolean,
+    subtitle: String? = null,
+    onCheckedChange: (Boolean) -> Unit,
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, modifier = Modifier.weight(1f))
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(label)
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
