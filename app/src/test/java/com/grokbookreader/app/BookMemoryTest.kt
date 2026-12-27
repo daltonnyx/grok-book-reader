@@ -11,6 +11,8 @@ import com.grokbookreader.app.memory.BookMemoryUpdate
 import com.grokbookreader.app.memory.BookProfile
 import com.grokbookreader.app.memory.CharacterNote
 import com.grokbookreader.app.memory.GlossaryEntry
+import com.grokbookreader.app.memory.GlossaryRewriteApplier
+import com.grokbookreader.app.memory.GlossaryRewritePrompt
 import com.grokbookreader.app.memory.GlossaryTermMatcher
 import com.grokbookreader.app.memory.InMemoryBookMemoryPersistence
 import com.grokbookreader.app.translation.TranslationPrompt
@@ -86,6 +88,7 @@ class BookMemoryTest {
                     updatedAtMs = 12L,
                     toneLocked = true,
                     summaryLocked = true,
+                    customTranslationRule = "Use consistent harbor terms.",
                 ),
             ),
             activeBookProfileId = null,
@@ -450,5 +453,191 @@ class BookMemoryTest {
         assertThat(entry.firstSeenPage).isEqualTo(0)
         assertThat(entry.lastSeenPage).isEqualTo(0)
         assertThat(entry.userEdited).isFalse()
+    }
+
+    @Test
+    fun customTranslationRuleRoundTripsAndDefaultsWhenMissing() {
+        val snapshot = BookMemorySnapshot(
+            profiles = listOf(
+                BookProfile(
+                    id = "book",
+                    title = "Harbor",
+                    customTranslationRule = "Use academic terms and keep acronyms unchanged.",
+                ),
+            ),
+            activeBookProfileId = "book",
+        )
+        val decoded = BookMemoryJson.decode(BookMemoryJson.encode(snapshot))
+        assertThat(decoded!!.profiles.single().customTranslationRule)
+            .isEqualTo("Use academic terms and keep acronyms unchanged.")
+
+        val legacy = BookMemoryJson.decode(
+            """
+            {
+              "activeBookProfileId": "book",
+              "profiles": [
+                {
+                  "id": "book",
+                  "title": "Harbor",
+                  "glossary": [],
+                  "charactersAndAddress": [],
+                  "toneAndStyle": "",
+                  "rollingSummary": "",
+                  "pagesProcessed": 0,
+                  "updatedAtMs": 1,
+                  "toneLocked": false,
+                  "summaryLocked": false
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        assertThat(legacy!!.profiles.single().customTranslationRule).isEmpty()
+    }
+
+    @Test
+    fun customTranslationRuleIsInjectedIntoTranslationAndExtractionPrompts() {
+        val rule = "Use domain terms consistently and keep standard acronyms unchanged."
+        val profile = BookProfile(
+            id = "book",
+            title = "Harbor",
+            toneAndStyle = "Spare narration.",
+            customTranslationRule = rule,
+        )
+        val memory = BookMemoryPrompt.formatBookMemoryForPrompt(profile, "fr")
+        assertThat(memory).contains("Translation rule: $rule")
+        val translation = TranslationPrompt.systemPrompt("fr", memory)
+        assertThat(translation).contains(rule)
+        assertThat(translation).contains("translation rule")
+
+        val extraction = BookMemoryPrompt.buildExtractionPrompt(
+            profile = profile,
+            sourceText = "The harbor bell rang.",
+            translatedText = "Chuông cảng vang lên.",
+            sourceLanguage = "en",
+            targetLanguage = "vi",
+        )
+        assertThat(extraction.system).contains(rule)
+        assertThat(extraction.user).contains(rule)
+
+        val blank = BookProfile(id = "book", title = "Harbor", toneAndStyle = "Spare narration.")
+        val blankMemory = BookMemoryPrompt.formatBookMemoryForPrompt(blank, "fr")
+        assertThat(blankMemory).doesNotContain("Translation rule:")
+        val blankExtraction = BookMemoryPrompt.buildExtractionPrompt(
+            profile = blank,
+            sourceText = "The harbor bell rang.",
+            translatedText = "Chuông cảng vang lên.",
+            sourceLanguage = "en",
+            targetLanguage = "vi",
+        )
+        assertThat(blankExtraction.system).doesNotContain("Follow this book translation rule")
+        assertThat(blankExtraction.user).doesNotContain("Book translation rule:")
+    }
+
+    @Test
+    fun batchRewriteParsesAndAppliesOnlySelectedItemsAsLocked() {
+        val profile = BookProfile(
+            id = "book",
+            title = "Harbor",
+            glossary = listOf(
+                GlossaryEntry("harbor", "cảng", "place", seenCount = 3, firstSeenPage = 1, lastSeenPage = 4),
+                GlossaryEntry("lantern", "đèn", "light"),
+            ),
+            charactersAndAddress = listOf(
+                CharacterNote("Mara", "Mara", "cô"),
+                CharacterNote("Jon", "Jon", "anh"),
+            ),
+        )
+        val request = GlossaryRewritePrompt.requestJson(
+            profile = profile,
+            glossary = listOf(profile.glossary.first()),
+            characters = listOf(profile.charactersAndAddress.first()),
+            instruction = "Use a more formal register.",
+            targetLanguage = "vi",
+        )
+        assertThat(request.getJSONArray("glossaryTerms").length()).isEqualTo(1)
+        assertThat(request.getJSONArray("characters").length()).isEqualTo(1)
+        assertThat(request.getString("instruction")).isEqualTo("Use a more formal register.")
+        assertThat(GlossaryRewritePrompt.userPrompt(
+            profile,
+            listOf(profile.glossary.first()),
+            listOf(profile.charactersAndAddress.first()),
+            "Use a more formal register.",
+            "vi",
+        )).contains("harbor")
+
+        val parsed = BookMemoryJson.parseUpdate(
+            """
+            {
+              "glossaryUpdates": [
+                {"sourceTerm": "harbor", "targetTerm": "bến cảng", "note": "formal"},
+                {"sourceTerm": "lantern", "targetTerm": "đèn lồng", "note": "should stay unselected"}
+              ],
+              "characterUpdates": [
+                {"name": "Mara", "targetName": "Ma-ra", "addressStyle": "chị"},
+                {"name": "Jon", "targetName": "Giôn", "addressStyle": "ông"}
+              ],
+              "toneAndStyle": "",
+              "rollingSummary": ""
+            }
+            """.trimIndent(),
+        )
+        assertThat(parsed).isNotNull()
+        val preview = GlossaryRewriteApplier.preview(
+            profile = profile,
+            selectedGlossary = setOf("harbor"),
+            selectedCharacters = setOf("Mara"),
+            update = parsed!!,
+        )
+        assertThat(preview.map { it.key }).containsExactly("harbor", "Mara")
+
+        val applied = GlossaryRewriteApplier.apply(
+            profile = profile,
+            selectedGlossary = setOf("harbor"),
+            selectedCharacters = setOf("Mara"),
+            update = parsed,
+        )
+        val harbor = applied.glossary.first { it.sourceTerm == "harbor" }
+        val lantern = applied.glossary.first { it.sourceTerm == "lantern" }
+        val mara = applied.charactersAndAddress.first { it.name == "Mara" }
+        val jon = applied.charactersAndAddress.first { it.name == "Jon" }
+        assertThat(harbor.targetTerm).isEqualTo("bến cảng")
+        assertThat(harbor.note).isEqualTo("formal")
+        assertThat(harbor.userEdited).isTrue()
+        assertThat(harbor.seenCount).isEqualTo(3)
+        assertThat(lantern.targetTerm).isEqualTo("đèn")
+        assertThat(lantern.userEdited).isFalse()
+        assertThat(mara.targetName).isEqualTo("Ma-ra")
+        assertThat(mara.addressStyle).isEqualTo("chị")
+        assertThat(mara.userEdited).isTrue()
+        assertThat(jon.targetName).isEqualTo("Jon")
+        assertThat(jon.userEdited).isFalse()
+    }
+
+    @Test
+    fun manualGlossaryAndCharacterEditsStayLockedAgainstBackgroundUpdates() {
+        val edited = BookProfile(
+            id = "book",
+            title = "Harbor",
+            glossary = listOf(GlossaryEntry("harbor", "bến cảng", "chosen", userEdited = true)),
+            charactersAndAddress = listOf(CharacterNote("Mara", "Ma-ra", "chị", userEdited = true)),
+        )
+        val merged = BookMemoryMerger.merge(
+            edited,
+            BookMemoryUpdate(
+                glossaryUpdates = listOf(GlossaryEntry("harbor", "cảng", "model")),
+                characterUpdates = listOf(CharacterNote("Mara", "Mara", "cô")),
+            ),
+            nowMs = 4L,
+            sourceText = "Mara reached the harbor.",
+        )
+        val harbor = merged.glossary.single()
+        val mara = merged.charactersAndAddress.single()
+        assertThat(harbor.targetTerm).isEqualTo("bến cảng")
+        assertThat(harbor.note).isEqualTo("chosen")
+        assertThat(harbor.userEdited).isTrue()
+        assertThat(mara.targetName).isEqualTo("Ma-ra")
+        assertThat(mara.addressStyle).isEqualTo("chị")
+        assertThat(mara.userEdited).isTrue()
     }
 }

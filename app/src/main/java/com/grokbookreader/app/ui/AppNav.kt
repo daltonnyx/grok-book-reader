@@ -123,6 +123,9 @@ fun AppNav(
                     repository = bookMemoryRepository,
                     store = bookPageStore,
                     glossaryCap = settings.maxGlossaryTerms,
+                    onRewrite = { profile, glossary, characters, instruction ->
+                        engine.rewriteSelected(profile, glossary, characters, instruction)
+                    },
                 )
             }
             composable("stats") {

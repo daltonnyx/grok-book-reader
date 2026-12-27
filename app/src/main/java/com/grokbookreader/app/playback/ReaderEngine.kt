@@ -8,10 +8,14 @@ import com.grokbookreader.app.cache.BookPageCacheUse
 import com.grokbookreader.app.cache.BookPageStore
 import com.grokbookreader.app.data.SettingsRepository
 import com.grokbookreader.app.data.VoiceInfo
-import com.grokbookreader.app.memory.BookMemoryExtractorPrompt
 import com.grokbookreader.app.memory.BookMemoryJson
 import com.grokbookreader.app.memory.BookMemoryPrompt
 import com.grokbookreader.app.memory.BookMemoryRepository
+import com.grokbookreader.app.memory.BookMemoryUpdate
+import com.grokbookreader.app.memory.BookProfile
+import com.grokbookreader.app.memory.CharacterNote
+import com.grokbookreader.app.memory.GlossaryEntry
+import com.grokbookreader.app.memory.GlossaryRewritePrompt
 import com.grokbookreader.app.network.GrokApiClient
 import com.grokbookreader.app.translation.ReadingContext
 import com.grokbookreader.app.translation.TextChunker
@@ -209,6 +213,53 @@ class ReaderEngine(
                 voiceId = settings.voiceId,
                 ttsLanguage = LanguageCatalog.ttsLanguageFor(settings.targetLanguage),
             ).summary()
+        }
+    }
+
+    suspend fun rewriteSelected(
+        profile: BookProfile,
+        glossary: List<GlossaryEntry>,
+        characters: List<CharacterNote>,
+        instruction: String,
+    ): BookMemoryUpdate {
+        val cleanInstruction = instruction.trim()
+        if (cleanInstruction.isBlank()) {
+            throw IllegalArgumentException("Enter a rewrite instruction.")
+        }
+        if (glossary.isEmpty() && characters.isEmpty()) {
+            throw IllegalArgumentException("Select at least one term or character.")
+        }
+        if (!authSession.isConfigured()) {
+            throw IllegalStateException(
+                if (authSession.mode() == AuthMode.OAUTH) {
+                    "Sign in with Grok OAuth first."
+                } else {
+                    "Enter an xAI API key first."
+                },
+            )
+        }
+        val settings = settingsRepository.current()
+        return withContext(Dispatchers.IO) {
+            val result = api.extractBookMemory(
+                token = authSession.getValidAccessToken(),
+                model = settings.translationModel,
+                systemPrompt = GlossaryRewritePrompt.systemPrompt(settings.targetLanguage),
+                userPrompt = GlossaryRewritePrompt.userPrompt(
+                    profile = profile,
+                    glossary = glossary,
+                    characters = characters,
+                    instruction = cleanInstruction,
+                    targetLanguage = settings.targetLanguage,
+                ),
+            )
+            usageStatsRepository.recordMemory(
+                bookProfileId = profile.id,
+                bookTitle = profile.title,
+                model = result.model,
+                usage = result.usage,
+            )
+            BookMemoryJson.parseUpdate(result.text)
+                ?: throw IllegalStateException("Grok returned an unreadable rewrite.")
         }
     }
 
@@ -677,21 +728,19 @@ class ReaderEngine(
         scope.launch(Dispatchers.IO) {
             try {
                 val settings = settingsRepository.current()
+                val extraction = BookMemoryPrompt.buildExtractionPrompt(
+                    profile = profile,
+                    sourceText = sourceText,
+                    translatedText = translatedText,
+                    sourceLanguage = settings.sourceLanguage,
+                    targetLanguage = settings.targetLanguage,
+                    maxPromptChars = settings.maxMemoryPromptChars,
+                )
                 val result = api.extractBookMemory(
                     token = authSession.getValidAccessToken(),
                     model = settings.translationModel,
-                    systemPrompt = BookMemoryExtractorPrompt.systemPrompt(
-                        settings.sourceLanguage,
-                        settings.targetLanguage,
-                    ),
-                    userPrompt = BookMemoryExtractorPrompt.userPrompt(
-                        profile = profile,
-                        sourceText = sourceText,
-                        translatedText = translatedText,
-                        sourceLanguage = settings.sourceLanguage,
-                        targetLanguage = settings.targetLanguage,
-                        maxPromptChars = settings.maxMemoryPromptChars,
-                    ),
+                    systemPrompt = extraction.system,
+                    userPrompt = extraction.user,
                 )
                 usageStatsRepository.recordMemory(
                     bookProfileId = profile.id,
