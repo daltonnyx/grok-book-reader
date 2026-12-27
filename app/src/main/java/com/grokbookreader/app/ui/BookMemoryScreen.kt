@@ -1,31 +1,41 @@
 package com.grokbookreader.app.ui
 
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,6 +46,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,16 +63,10 @@ import kotlinx.coroutines.launch
 
 private enum class BookSection(val label: String) {
     OVERVIEW("Overview"),
-    GLOSSARY("Glossary & Cast"),
-    PAGES("Saved Pages"),
-}
-
-private enum class CastPane(val label: String) {
     GLOSSARY("Glossary"),
-    CAST("Characters"),
+    PAGES("Pages"),
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BookMemoryScreen(
     repository: BookMemoryRepository,
@@ -105,22 +110,19 @@ fun BookMemoryScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
-        Text("Books", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         BookSelectorBar(
             profiles = snapshot.profiles,
             selectedId = resolvedId,
             activeId = snapshot.activeBookProfileId,
             showUnassigned = unassigned.pageCount > 0,
+            unassignedPages = unassigned.pageCount,
             title = when {
                 viewingUnassigned -> "No Book (Unassigned)"
                 selected != null -> selected.title
                 else -> "No book yet"
             },
-            active = selected != null && selected.id == snapshot.activeBookProfileId,
-            storageLabel = storage.label(),
             onSelect = { id ->
                 selectedId = id
                 if (id != BookPageStore.UNASSIGNED_BOOK_ID) {
@@ -137,18 +139,12 @@ fun BookMemoryScreen(
             onDelete = { deleteOpen = true },
             canEdit = selected != null,
         )
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            sections.forEachIndexed { index, item ->
-                SegmentedButton(
-                    selected = visibleSection == item,
-                    onClick = { section = item },
-                    shape = SegmentedButtonDefaults.itemShape(index = index, count = sections.size),
-                    label = { Text(item.label, maxLines = 1) },
-                )
-            }
-        }
-        HorizontalDivider()
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        BookTabStrip(
+            sections = sections,
+            selected = visibleSection,
+            onSelect = { section = it },
+        )
+        Box(Modifier.weight(1f).fillMaxWidth().padding(top = 6.dp)) {
             when (visibleSection) {
                 BookSection.OVERVIEW -> if (selected != null) {
                     OverviewPane(
@@ -311,63 +307,175 @@ private fun BookSelectorBar(
     selectedId: String,
     activeId: String?,
     showUnassigned: Boolean,
+    unassignedPages: Int,
     title: String,
-    active: Boolean,
-    storageLabel: String,
     onSelect: (String) -> Unit,
     onCreate: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
     canEdit: Boolean,
 ) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    var bookMenuOpen by remember { mutableStateOf(false) }
+    var overflowOpen by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Box(Modifier.weight(1f)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable { bookMenuOpen = true }
+                    .padding(start = 12.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(storageLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                }
-                if (active) {
-                    Text("Active", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-                }
+                Text(
+                    title,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Icon(
+                    Icons.Default.ArrowDropDown,
+                    contentDescription = "Switch book",
+                    modifier = Modifier.size(22.dp),
+                )
             }
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            DropdownMenu(
+                expanded = bookMenuOpen,
+                onDismissRequest = { bookMenuOpen = false },
             ) {
+                if (profiles.isEmpty() && !showUnassigned) {
+                    DropdownMenuItem(
+                        text = { Text("No books yet") },
+                        onClick = { bookMenuOpen = false },
+                    )
+                }
                 profiles.forEach { profile ->
-                    FilterChip(
-                        selected = profile.id == selectedId,
-                        onClick = { onSelect(profile.id) },
-                        label = {
-                            Text(
-                                if (profile.id == activeId) "${profile.title} · Active" else profile.title,
-                                maxLines = 1,
-                            )
+                    val pages = if (profile.pagesProcessed == 1) "1 page" else "${profile.pagesProcessed} pages"
+                    val terms = if (profile.glossary.size == 1) "1 term" else "${profile.glossary.size} terms"
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(profile.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    buildString {
+                                        append(pages)
+                                        append(" · ")
+                                        append(terms)
+                                        if (profile.id == activeId) append(" · Active")
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        },
+                        trailingIcon = {
+                            if (profile.id == selectedId) {
+                                Icon(Icons.Default.Check, contentDescription = "Selected")
+                            }
+                        },
+                        onClick = {
+                            onSelect(profile.id)
+                            bookMenuOpen = false
                         },
                     )
                 }
                 if (showUnassigned) {
-                    FilterChip(
-                        selected = selectedId == BookPageStore.UNASSIGNED_BOOK_ID,
-                        onClick = { onSelect(BookPageStore.UNASSIGNED_BOOK_ID) },
-                        label = { Text("No Book (Unassigned)") },
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text("No Book (Unassigned)")
+                                Text(
+                                    if (unassignedPages == 1) "1 saved page" else "$unassignedPages saved pages",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        },
+                        trailingIcon = {
+                            if (selectedId == BookPageStore.UNASSIGNED_BOOK_ID) {
+                                Icon(Icons.Default.Check, contentDescription = "Selected")
+                            }
+                        },
+                        onClick = {
+                            onSelect(BookPageStore.UNASSIGNED_BOOK_ID)
+                            bookMenuOpen = false
+                        },
                     )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onCreate) { Text("+ New Book") }
-                if (canEdit) {
-                    OutlinedButton(onClick = onRename) { Text("Rename") }
-                    OutlinedButton(onClick = onDelete) { Text("Delete") }
+        }
+        IconButton(onClick = onCreate, modifier = Modifier.size(44.dp)) {
+            Icon(Icons.Default.Add, contentDescription = "New book")
+        }
+        if (canEdit) {
+            Box {
+                IconButton(onClick = { overflowOpen = true }, modifier = Modifier.size(44.dp)) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "Book actions")
+                }
+                DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Rename") },
+                        onClick = {
+                            overflowOpen = false
+                            onRename()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Delete") },
+                        onClick = {
+                            overflowOpen = false
+                            onDelete()
+                        },
+                    )
                 }
             }
         }
     }
+}
+
+@Composable
+private fun BookTabStrip(
+    sections: List<BookSection>,
+    selected: BookSection,
+    onSelect: (BookSection) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(40.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        sections.forEach { item ->
+            val active = item == selected
+            TextButton(
+                onClick = { onSelect(item) },
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+            ) {
+                Text(
+                    item.label,
+                    maxLines = 1,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    color = if (active) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+        }
+    }
+    HorizontalDivider()
 }
 
 @Composable
@@ -387,29 +495,42 @@ private fun OverviewPane(
     var rule by remember(profile.id, profile.customTranslationRule) { mutableStateOf(profile.customTranslationRule) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item {
             Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         if (active) "Memory is on for this book" else "Memory is off",
                         fontWeight = FontWeight.SemiBold,
                     )
+                    Text(
+                        "${profile.pagesProcessed} pages read · ${profile.glossary.size} / $glossaryCap glossary · ${profile.charactersAndAddress.size} characters",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(storageLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onUse, enabled = !active) { Text(if (active) "Active" else "Use this book") }
-                        OutlinedButton(onClick = onTurnOff, enabled = active) { Text("Turn memory off") }
+                        Button(
+                            onClick = onUse,
+                            enabled = !active,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) { Text(if (active) "Active" else "Use this book") }
+                        OutlinedButton(
+                            onClick = onTurnOff,
+                            enabled = active,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) { Text("Turn memory off") }
                     }
-                    Text("${profile.pagesProcessed} pages read · ${profile.glossary.size} / $glossaryCap glossary · ${profile.charactersAndAddress.size} characters")
-                    Text(storageLabel, color = MaterialTheme.colorScheme.primary)
-                    OutlinedButton(onClick = onClearMemory) { Text("Clear memory") }
+                    TextButton(onClick = onClearMemory, contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
+                        Text("Clear memory")
+                    }
                 }
             }
         }
         item {
             Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Tone & Style", fontWeight = FontWeight.SemiBold)
                     OutlinedTextField(
                         value = tone,
@@ -432,7 +553,7 @@ private fun OverviewPane(
         }
         item {
             Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Translation Rule / Domain Guide", fontWeight = FontWeight.SemiBold)
                     OutlinedTextField(
                         value = rule,
@@ -468,7 +589,6 @@ private fun GlossaryCastPane(
     onAddCharacter: (CharacterNote) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var pane by remember(profile.id) { mutableStateOf(CastPane.GLOSSARY) }
     var sourceTerm by remember(profile.id) { mutableStateOf("") }
     var targetTerm by remember(profile.id) { mutableStateOf("") }
     var termNote by remember(profile.id) { mutableStateOf("") }
@@ -486,222 +606,148 @@ private fun GlossaryCastPane(
     var rewriteError by remember(profile.id) { mutableStateOf<String?>(null) }
     var preview by remember(profile.id) { mutableStateOf<List<RewritePreviewItem>?>(null) }
     val selectedCount = selectedGlossary.size + selectedCharacters.size
-    val hasSelectableItems = profile.glossary.isNotEmpty() || profile.charactersAndAddress.isNotEmpty()
-    val allItemsSelected = hasSelectableItems &&
-        profile.glossary.all { it.sourceTerm in selectedGlossary } &&
-        profile.charactersAndAddress.all { it.name in selectedCharacters }
     val glossaryAllSelected = profile.glossary.isNotEmpty() &&
         profile.glossary.all { it.sourceTerm in selectedGlossary }
     val charactersAllSelected = profile.charactersAndAddress.isNotEmpty() &&
         profile.charactersAndAddress.all { it.name in selectedCharacters }
 
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (hasSelectableItems) {
-            Card(Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Button(
-                            onClick = {
-                                if (allItemsSelected) {
-                                    selectedGlossary = emptySet()
-                                    selectedCharacters = emptySet()
-                                } else {
-                                    selectedGlossary = profile.glossary.map { it.sourceTerm }.toSet()
-                                    selectedCharacters = profile.charactersAndAddress.map { it.name }.toSet()
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text(if (allItemsSelected) "Deselect all" else "Select all", maxLines = 1)
-                        }
-                        if (selectedCount > 0) {
-                            Button(
-                                onClick = {
-                                    rewriteError = null
-                                    preview = null
-                                    rewriteOpen = true
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Rewrite selected ($selectedCount)", maxLines = 1)
-                            }
-                        }
-                    }
-                    if (selectedCount > 0) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("$selectedCount selected", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                            if (selectedCount == 1) {
-                                OutlinedButton(
-                                    onClick = {
-                                        editingGlossary = selectedGlossary.singleOrNull()
-                                        editingCharacter = selectedCharacters.singleOrNull()
-                                        if (editingGlossary != null) pane = CastPane.GLOSSARY
-                                        if (editingCharacter != null) pane = CastPane.CAST
-                                    },
-                                ) { Text("Edit") }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    Column(Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CastPane.entries.forEach { item ->
-                        FilterChip(
-                            selected = pane == item,
-                            onClick = { pane = item },
-                            label = { Text(item.label) },
-                        )
+                SectionHeader(
+                    title = "Glossary (${profile.glossary.size} / $glossaryCap)",
+                    showSelect = profile.glossary.isNotEmpty(),
+                    allSelected = glossaryAllSelected,
+                    onToggleAll = {
+                        selectedGlossary = if (glossaryAllSelected) {
+                            emptySet()
+                        } else {
+                            profile.glossary.map { it.sourceTerm }.toSet()
+                        }
+                    },
+                )
+            }
+            item {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(sourceTerm, { sourceTerm = it }, label = { Text("Source term") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                        OutlinedTextField(targetTerm, { targetTerm = it }, label = { Text("Locked translation") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                        OutlinedTextField(termNote, { termNote = it }, label = { Text("Note") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                        Button(
+                            onClick = {
+                                if (sourceTerm.isNotBlank() && targetTerm.isNotBlank()) {
+                                    onAddGlossary(GlossaryEntry(sourceTerm.trim(), targetTerm.trim(), termNote.trim(), userEdited = true))
+                                    sourceTerm = ""
+                                    targetTerm = ""
+                                    termNote = ""
+                                }
+                            },
+                        ) { Text("Add glossary term") }
                     }
                 }
             }
-            if (pane == CastPane.GLOSSARY) {
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "Glossary · ${profile.glossary.size} / $glossaryCap",
-                            modifier = Modifier.weight(1f),
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (profile.glossary.isNotEmpty()) {
-                            TextButton(
-                                onClick = {
-                                    selectedGlossary = if (glossaryAllSelected) {
-                                        emptySet()
-                                    } else {
-                                        profile.glossary.map { it.sourceTerm }.toSet()
-                                    }
-                                },
-                            ) {
-                                Text(if (glossaryAllSelected) "Clear" else "Select all", maxLines = 1)
-                            }
+            items(profile.glossary, key = { "g-${it.sourceTerm}" }) { entry ->
+                GlossaryEditor(
+                    entry = entry,
+                    selected = entry.sourceTerm in selectedGlossary,
+                    expanded = editingGlossary == entry.sourceTerm,
+                    onSelectedChange = { checked ->
+                        selectedGlossary = if (checked) selectedGlossary + entry.sourceTerm else selectedGlossary - entry.sourceTerm
+                    },
+                    onExpandedChange = { open -> editingGlossary = if (open) entry.sourceTerm else null },
+                    onSave = onSaveGlossary,
+                    onDelete = { onDeleteGlossary(entry.sourceTerm) },
+                )
+            }
+            item {
+                SectionHeader(
+                    title = "Characters (${profile.charactersAndAddress.size})",
+                    showSelect = profile.charactersAndAddress.isNotEmpty(),
+                    allSelected = charactersAllSelected,
+                    onToggleAll = {
+                        selectedCharacters = if (charactersAllSelected) {
+                            emptySet()
+                        } else {
+                            profile.charactersAndAddress.map { it.name }.toSet()
                         }
+                    },
+                )
+            }
+            item {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(characterName, { characterName = it }, label = { Text("Character name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                        OutlinedTextField(characterTarget, { characterTarget = it }, label = { Text("Target-language name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                        OutlinedTextField(addressStyle, { addressStyle = it }, label = { Text("Address style") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                        Button(
+                            onClick = {
+                                if (characterName.isNotBlank()) {
+                                    onAddCharacter(
+                                        CharacterNote(
+                                            name = characterName.trim(),
+                                            targetName = characterTarget.trim().ifBlank { characterName.trim() },
+                                            addressStyle = addressStyle.trim(),
+                                            userEdited = true,
+                                        ),
+                                    )
+                                    characterName = ""
+                                    characterTarget = ""
+                                    addressStyle = ""
+                                }
+                            },
+                        ) { Text("Add character") }
                     }
                 }
-                item {
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(sourceTerm, { sourceTerm = it }, label = { Text("Source term") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                            OutlinedTextField(targetTerm, { targetTerm = it }, label = { Text("Locked translation") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                            OutlinedTextField(termNote, { termNote = it }, label = { Text("Note") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                            Button(
-                                onClick = {
-                                    if (sourceTerm.isNotBlank() && targetTerm.isNotBlank()) {
-                                        onAddGlossary(GlossaryEntry(sourceTerm.trim(), targetTerm.trim(), termNote.trim(), userEdited = true))
-                                        sourceTerm = ""
-                                        targetTerm = ""
-                                        termNote = ""
-                                    }
-                                },
-                            ) { Text("Add glossary term") }
-                        }
-                    }
-                }
-                items(profile.glossary, key = { "g-${it.sourceTerm}" }) { entry ->
-                    GlossaryEditor(
-                        entry = entry,
-                        selected = entry.sourceTerm in selectedGlossary,
-                        expanded = editingGlossary == entry.sourceTerm,
-                        onSelectedChange = { checked ->
-                            selectedGlossary = if (checked) selectedGlossary + entry.sourceTerm else selectedGlossary - entry.sourceTerm
-                        },
-                        onExpandedChange = { open -> editingGlossary = if (open) entry.sourceTerm else null },
-                        onSave = onSaveGlossary,
-                        onDelete = { onDeleteGlossary(entry.sourceTerm) },
+            }
+            items(profile.charactersAndAddress, key = { "c-${it.name}" }) { note ->
+                CharacterEditor(
+                    note = note,
+                    selected = note.name in selectedCharacters,
+                    expanded = editingCharacter == note.name,
+                    onSelectedChange = { checked ->
+                        selectedCharacters = if (checked) selectedCharacters + note.name else selectedCharacters - note.name
+                    },
+                    onExpandedChange = { open -> editingCharacter = if (open) note.name else null },
+                    onSave = onSaveCharacter,
+                    onDelete = { onDeleteCharacter(note.name) },
+                )
+            }
+        }
+        if (selectedCount > 0) {
+            Surface(
+                tonalElevation = 2.dp,
+                shadowElevation = 2.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "$selectedCount selected",
+                        modifier = Modifier.weight(1f).padding(start = 8.dp),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
                     )
-                }
-            } else {
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "Characters & Address · ${profile.charactersAndAddress.size}",
-                            modifier = Modifier.weight(1f),
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (profile.charactersAndAddress.isNotEmpty()) {
-                            TextButton(
-                                onClick = {
-                                    selectedCharacters = if (charactersAllSelected) {
-                                        emptySet()
-                                    } else {
-                                        profile.charactersAndAddress.map { it.name }.toSet()
-                                    }
-                                },
-                            ) {
-                                Text(if (charactersAllSelected) "Clear" else "Select all", maxLines = 1)
-                            }
-                        }
-                    }
-                }
-                item {
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(characterName, { characterName = it }, label = { Text("Character name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                            OutlinedTextField(characterTarget, { characterTarget = it }, label = { Text("Target-language name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                            OutlinedTextField(addressStyle, { addressStyle = it }, label = { Text("Address style") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                            Button(
-                                onClick = {
-                                    if (characterName.isNotBlank()) {
-                                        onAddCharacter(
-                                            CharacterNote(
-                                                name = characterName.trim(),
-                                                targetName = characterTarget.trim().ifBlank { characterName.trim() },
-                                                addressStyle = addressStyle.trim(),
-                                                userEdited = true,
-                                            ),
-                                        )
-                                        characterName = ""
-                                        characterTarget = ""
-                                        addressStyle = ""
-                                    }
-                                },
-                            ) { Text("Add character") }
-                        }
-                    }
-                }
-                items(profile.charactersAndAddress, key = { "c-${it.name}" }) { note ->
-                    CharacterEditor(
-                        note = note,
-                        selected = note.name in selectedCharacters,
-                        expanded = editingCharacter == note.name,
-                        onSelectedChange = { checked ->
-                            selectedCharacters = if (checked) selectedCharacters + note.name else selectedCharacters - note.name
+                    TextButton(
+                        onClick = {
+                            rewriteError = null
+                            preview = null
+                            rewriteOpen = true
                         },
-                        onExpandedChange = { open -> editingCharacter = if (open) note.name else null },
-                        onSave = onSaveCharacter,
-                        onDelete = { onDeleteCharacter(note.name) },
-                    )
+                    ) { Text("Rewrite") }
+                    TextButton(
+                        onClick = {
+                            selectedGlossary = emptySet()
+                            selectedCharacters = emptySet()
+                        },
+                    ) { Text("Clear") }
                 }
             }
         }
@@ -830,6 +876,37 @@ private fun GlossaryCastPane(
 }
 
 @Composable
+private fun SectionHeader(
+    title: String,
+    showSelect: Boolean,
+    allSelected: Boolean,
+    onToggleAll: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            modifier = Modifier.weight(1f),
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (showSelect) {
+            TextButton(
+                onClick = onToggleAll,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            ) {
+                Text(if (allSelected) "Clear" else "All", maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
 private fun GlossaryEditor(
     entry: GlossaryEntry,
     selected: Boolean,
@@ -842,25 +919,26 @@ private fun GlossaryEditor(
     var target by remember(entry.sourceTerm, entry.targetTerm) { mutableStateOf(entry.targetTerm) }
     var note by remember(entry.sourceTerm, entry.note) { mutableStateOf(entry.note) }
     Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = selected, onCheckedChange = onSelectedChange)
                 Column(Modifier.weight(1f)) {
-                    Text("${entry.sourceTerm} → ${entry.targetTerm}", fontWeight = FontWeight.SemiBold)
-                    if (entry.userEdited) {
-                        Text("Locked", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                    }
-                    if (entry.seenCount > 1) {
-                        Text(
-                            "seen ${entry.seenCount}×",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    Text("${entry.sourceTerm} → ${entry.targetTerm}", fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    val meta = buildList {
+                        if (entry.userEdited) add("Locked")
+                        if (entry.seenCount > 1) add("seen ${entry.seenCount}×")
+                    }.joinToString(" · ")
+                    if (meta.isNotBlank()) {
+                        Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     }
                 }
+                TextButton(
+                    onClick = { onExpandedChange(!expanded) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) { Text(if (expanded) "Close" else "Edit") }
             }
             if (entry.note.isNotBlank() && !expanded) {
-                Text(entry.note, style = MaterialTheme.typography.bodySmall)
+                Text(entry.note, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 12.dp))
             }
             if (expanded) {
                 OutlinedTextField(target, { target = it }, label = { Text("Locked translation") }, modifier = Modifier.fillMaxWidth())
@@ -871,10 +949,7 @@ private fun GlossaryEditor(
                         onExpandedChange(false)
                     }) { Text("Save") }
                     OutlinedButton(onClick = onDelete) { Text("Delete") }
-                    TextButton(onClick = { onExpandedChange(false) }) { Text("Close") }
                 }
-            } else {
-                TextButton(onClick = { onExpandedChange(true) }) { Text("Edit") }
             }
         }
     }
@@ -893,19 +968,25 @@ private fun CharacterEditor(
     var targetName by remember(note.name, note.targetName) { mutableStateOf(note.targetName) }
     var address by remember(note.name, note.addressStyle) { mutableStateOf(note.addressStyle) }
     Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = selected, onCheckedChange = onSelectedChange)
                 Column(Modifier.weight(1f)) {
-                    Text(note.name, fontWeight = FontWeight.SemiBold)
+                    Text(note.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         listOf(note.targetName, note.addressStyle).filter { it.isNotBlank() }.joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     if (note.userEdited) {
                         Text("Locked", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     }
                 }
+                TextButton(
+                    onClick = { onExpandedChange(!expanded) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) { Text(if (expanded) "Close" else "Edit") }
             }
             if (expanded) {
                 OutlinedTextField(targetName, { targetName = it }, label = { Text("Target-language name") }, modifier = Modifier.fillMaxWidth())
@@ -924,10 +1005,7 @@ private fun CharacterEditor(
                         },
                     ) { Text("Save") }
                     OutlinedButton(onClick = onDelete) { Text("Delete") }
-                    TextButton(onClick = { onExpandedChange(false) }) { Text("Close") }
                 }
-            } else {
-                TextButton(onClick = { onExpandedChange(true) }) { Text("Edit") }
             }
         }
     }
