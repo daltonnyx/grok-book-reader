@@ -32,12 +32,14 @@ data class BookProfile(
     val updatedAtMs: Long = 0L,
     val toneLocked: Boolean = false,
     val summaryLocked: Boolean = false,
+    val customTranslationRule: String = "",
 ) {
     val hasMemory: Boolean
         get() = glossary.isNotEmpty() ||
             charactersAndAddress.isNotEmpty() ||
             toneAndStyle.isNotBlank() ||
-            rollingSummary.isNotBlank()
+            rollingSummary.isNotBlank() ||
+            customTranslationRule.isNotBlank()
 
     fun cleared(nowMs: Long = System.currentTimeMillis()): BookProfile = copy(
         glossary = emptyList(),
@@ -48,6 +50,7 @@ data class BookProfile(
         updatedAtMs = nowMs,
         toneLocked = false,
         summaryLocked = false,
+        customTranslationRule = "",
     )
 }
 
@@ -160,6 +163,7 @@ object BookMemoryJson {
             .put("updatedAtMs", profile.updatedAtMs)
             .put("toneLocked", profile.toneLocked)
             .put("summaryLocked", profile.summaryLocked)
+            .put("customTranslationRule", profile.customTranslationRule)
     }
 
     private fun decodeProfile(json: JSONObject): BookProfile? {
@@ -177,6 +181,7 @@ object BookMemoryJson {
             updatedAtMs = json.optLong("updatedAtMs", 0L),
             toneLocked = json.optBoolean("toneLocked", false),
             summaryLocked = json.optBoolean("summaryLocked", false),
+            customTranslationRule = json.optString("customTranslationRule").trim(),
         )
     }
 
@@ -507,6 +512,11 @@ object BookMemoryPrompt {
             append(targetName)
             append(". Follow these locked glossary terms, character names, forms of address, register, and tone strictly. ")
             append("Translate only the new page text.\n")
+            if (profile.customTranslationRule.isNotBlank()) {
+                append("Translation rule: ")
+                append(profile.customTranslationRule.trim())
+                append('\n')
+            }
             if (profile.toneAndStyle.isNotBlank()) {
                 append("Tone and style: ")
                 append(profile.toneAndStyle.trim())
@@ -554,7 +564,47 @@ object BookMemoryPrompt {
             text.take(cap).trimEnd()
         }
     }
+
+    fun buildExtractionPrompt(
+        profile: BookProfile,
+        sourceText: String,
+        translatedText: String,
+        sourceLanguage: String,
+        targetLanguage: String,
+        maxPromptChars: Int = BookMemoryLimits.MAX_PROMPT_CHARS,
+    ): BookMemoryExtractionPrompt {
+        val rule = profile.customTranslationRule.trim()
+        val system = buildString {
+            append(BookMemoryExtractorPrompt.systemPrompt(sourceLanguage, targetLanguage))
+            if (rule.isNotBlank()) {
+                append(" Follow this book translation rule for every new glossary term, character name, and form of address: ")
+                append(rule)
+            }
+        }
+        val user = buildString {
+            append(
+                BookMemoryExtractorPrompt.userPrompt(
+                    profile = profile,
+                    sourceText = sourceText,
+                    translatedText = translatedText,
+                    sourceLanguage = sourceLanguage,
+                    targetLanguage = targetLanguage,
+                    maxPromptChars = maxPromptChars,
+                ),
+            )
+            if (rule.isNotBlank()) {
+                append("\n\nBook translation rule:\n")
+                append(rule)
+            }
+        }
+        return BookMemoryExtractionPrompt(system = system, user = user)
+    }
 }
+
+data class BookMemoryExtractionPrompt(
+    val system: String,
+    val user: String,
+)
 
 object BookMemoryExtractorPrompt {
     fun systemPrompt(sourceLanguage: String, targetLanguage: String): String {

@@ -22,7 +22,7 @@ object TranslationPrompt {
             append("Never repeat, restate, or re-translate that excerpt. ")
             append("Translate only the new page text. ")
             if (bookMemory.isNotBlank()) {
-                append("Follow the locked glossary terms, character names, forms of address, register, and tone in the book memory strictly for consistency across the entire book. ")
+                append("Follow the locked glossary terms, character names, forms of address, register, tone, and any translation rule in the book memory strictly for consistency across the entire book. ")
                 append('\n')
                 append(bookMemory.trim())
                 append(' ')
