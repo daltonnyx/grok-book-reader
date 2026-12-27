@@ -22,6 +22,7 @@ import com.grokbookreader.app.auth.DeviceLoginState
 import com.grokbookreader.app.data.AppSettings
 import com.grokbookreader.app.data.VoiceInfo
 import com.grokbookreader.app.cache.BookPageStore
+import com.grokbookreader.app.errors.ErrorLogRepository
 import com.grokbookreader.app.memory.BookMemoryRepository
 import com.grokbookreader.app.playback.ReaderEngine
 import com.grokbookreader.app.usage.UsageStatsRepository
@@ -42,6 +43,7 @@ fun AppNav(
     engine: ReaderEngine,
     bookMemoryRepository: BookMemoryRepository,
     usageStatsRepository: UsageStatsRepository,
+    errorLogRepository: ErrorLogRepository,
     bookPageStore: BookPageStore,
     savedPagesLabel: String,
     onClearSavedAudio: () -> Unit,
@@ -129,7 +131,7 @@ fun AppNav(
                 )
             }
             composable("stats") {
-                StatsScreen(usageStatsRepository, bookMemoryRepository)
+                StatsScreen(usageStatsRepository, bookMemoryRepository, errorLogRepository)
             }
             composable("settings") {
                 SettingsScreen(

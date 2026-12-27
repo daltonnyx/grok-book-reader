@@ -93,6 +93,7 @@ class MainActivity : ComponentActivity() {
                     engine = app.readerEngine,
                     bookMemoryRepository = app.bookMemoryRepository,
                     usageStatsRepository = app.usageStatsRepository,
+                    errorLogRepository = app.errorLogRepository,
                     bookPageStore = app.bookPageStore,
                     savedPagesLabel = app.bookPageStore.getTotalStorageSummary().label(),
                     onClearSavedAudio = {
@@ -148,7 +149,21 @@ class MainActivity : ComponentActivity() {
                             liveModels = withContext(Dispatchers.IO) {
                                 runCatching {
                                     app.grokApiClient.listModels(app.authSession.getValidAccessToken())
-                                }.getOrDefault(emptyList())
+                                }.getOrElse { error ->
+                                    val apiError = error as? com.grokbookreader.app.network.GrokApiException
+                                    val authError = error as? com.grokbookreader.app.auth.XaiAuthException
+                                    app.errorLogRepository.record(
+                                        source = com.grokbookreader.app.errors.ErrorLogSource.AUTH,
+                                        message = error.message ?: "Could not list Grok models.",
+                                        endpoint = apiError?.endpoint ?: authError?.endpoint.orEmpty(),
+                                        httpStatus = apiError?.statusCode ?: authError?.statusCode,
+                                        rawBody = apiError?.rawBody?.ifBlank { error.toString() }
+                                            ?: authError?.rawBody?.ifBlank { error.toString() }
+                                            ?: error.toString(),
+                                        bookTitle = app.bookMemoryRepository.activeProfile()?.title.orEmpty(),
+                                    )
+                                    emptyList()
+                                }
                             }
                             app.readerEngine.refreshVoices()
                             voices = app.readerEngine.voices
@@ -210,9 +225,17 @@ class MainActivity : ComponentActivity() {
                                 oauthLoginState = DeviceLoginState.Cancelled
                                 throw cancelled
                             } catch (error: Exception) {
-                                oauthLoginState = DeviceLoginState.Error(
-                                    error.message ?: "Grok OAuth sign-in failed.",
+                                val message = error.message ?: "Grok OAuth sign-in failed."
+                                val auth = error as? com.grokbookreader.app.auth.XaiAuthException
+                                app.errorLogRepository.record(
+                                    source = com.grokbookreader.app.errors.ErrorLogSource.AUTH,
+                                    message = message,
+                                    endpoint = auth?.endpoint.orEmpty(),
+                                    httpStatus = auth?.statusCode,
+                                    rawBody = auth?.rawBody?.ifBlank { error.toString() } ?: error.toString(),
+                                    bookTitle = app.bookMemoryRepository.activeProfile()?.title.orEmpty(),
                                 )
+                                oauthLoginState = DeviceLoginState.Error(message)
                             }
                         }
                     },

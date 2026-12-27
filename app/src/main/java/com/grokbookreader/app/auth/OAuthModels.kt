@@ -60,7 +60,12 @@ class InMemoryOAuthTokenStore(
     }
 }
 
-class XaiAuthException(message: String) : RuntimeException(message)
+class XaiAuthException(
+    message: String,
+    val statusCode: Int? = null,
+    val rawBody: String = "",
+    val endpoint: String = "",
+) : RuntimeException(message)
 
 sealed class DevicePollOutcome {
     data class Success(val tokens: OAuthTokens) : DevicePollOutcome()

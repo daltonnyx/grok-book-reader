@@ -37,17 +37,28 @@ class XaiOAuthClient(
     }
 
     fun requestDeviceCode(clientId: String): DeviceCodeChallenge {
-        val response = http.postForm(
-            deviceEndpoint,
-            mapOf(
-                "client_id" to clientId,
-                "scope" to SCOPES,
-            ),
-        )
+        val response = try {
+            http.postForm(
+                deviceEndpoint,
+                mapOf(
+                    "client_id" to clientId,
+                    "scope" to SCOPES,
+                ),
+            )
+        } catch (error: java.io.IOException) {
+            throw XaiAuthException(
+                error.message ?: "Grok OAuth device authorization failed.",
+                rawBody = error.toString(),
+                endpoint = "POST /oauth2/device/code",
+            )
+        }
         if (!response.isSuccessful) {
             throw XaiAuthException(
                 OAuthJson.parseError(response.body)
                     ?: "xAI device authorization failed (${response.statusCode}).",
+                statusCode = response.statusCode,
+                rawBody = response.body,
+                endpoint = "POST /oauth2/device/code",
             )
         }
         return OAuthJson.parseDeviceCode(response.body)
@@ -79,7 +90,13 @@ class XaiOAuthClient(
                     ),
                 )
             } catch (error: IOException) {
-                if (!isTransientNetworkError(error)) throw error
+                if (!isTransientNetworkError(error)) {
+                    throw XaiAuthException(
+                        error.message ?: "Grok OAuth token request failed.",
+                        rawBody = error.toString(),
+                        endpoint = "POST /oauth2/token",
+                    )
+                }
                 onStatus(WAITING_FOR_NETWORK)
                 continue
             }
@@ -97,9 +114,24 @@ class XaiOAuthClient(
                     onStatus(WAITING_FOR_AUTHORIZATION)
                     continue
                 }
-                is DevicePollOutcome.Denied -> throw XaiAuthException(outcome.message)
-                is DevicePollOutcome.Expired -> throw XaiAuthException(outcome.message)
-                is DevicePollOutcome.Failed -> throw XaiAuthException(outcome.message)
+                is DevicePollOutcome.Denied -> throw XaiAuthException(
+                    outcome.message,
+                    statusCode = response.statusCode,
+                    rawBody = response.body,
+                    endpoint = "POST /oauth2/token",
+                )
+                is DevicePollOutcome.Expired -> throw XaiAuthException(
+                    outcome.message,
+                    statusCode = response.statusCode,
+                    rawBody = response.body,
+                    endpoint = "POST /oauth2/token",
+                )
+                is DevicePollOutcome.Failed -> throw XaiAuthException(
+                    outcome.message,
+                    statusCode = response.statusCode,
+                    rawBody = response.body,
+                    endpoint = "POST /oauth2/token",
+                )
             }
         }
         throw XaiAuthException("Authorization code expired, please try again")
@@ -112,17 +144,28 @@ class XaiOAuthClient(
         if (tokens.expiresAtEpochSeconds > now + 60L) {
             return tokens.accessToken
         }
-        val response = http.postForm(
-            tokenEndpoint,
-            mapOf(
-                "grant_type" to "refresh_token",
-                "client_id" to clientId,
-                "refresh_token" to tokens.refreshToken,
-            ),
-        )
+        val response = try {
+            http.postForm(
+                tokenEndpoint,
+                mapOf(
+                    "grant_type" to "refresh_token",
+                    "client_id" to clientId,
+                    "refresh_token" to tokens.refreshToken,
+                ),
+            )
+        } catch (error: java.io.IOException) {
+            throw XaiAuthException(
+                error.message ?: "Grok OAuth refresh failed.",
+                rawBody = error.toString(),
+                endpoint = "POST /oauth2/token",
+            )
+        }
         if (!response.isSuccessful) {
             throw XaiAuthException(
                 "Grok OAuth session expired or was revoked. Sign in again in Settings.",
+                statusCode = response.statusCode,
+                rawBody = response.body,
+                endpoint = "POST /oauth2/token",
             )
         }
         val refreshed = try {
@@ -130,6 +173,9 @@ class XaiOAuthClient(
         } catch (error: Exception) {
             throw XaiAuthException(
                 "Grok OAuth refresh failed. Sign in again in Settings.",
+                statusCode = response.statusCode,
+                rawBody = response.body.ifBlank { error.message.orEmpty() },
+                endpoint = "POST /oauth2/token",
             )
         }
         tokenStore.save(refreshed)

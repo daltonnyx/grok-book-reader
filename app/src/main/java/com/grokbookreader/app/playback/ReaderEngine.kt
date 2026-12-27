@@ -8,6 +8,10 @@ import com.grokbookreader.app.cache.BookPageCacheUse
 import com.grokbookreader.app.cache.BookPageStore
 import com.grokbookreader.app.data.SettingsRepository
 import com.grokbookreader.app.data.VoiceInfo
+import com.grokbookreader.app.errors.ErrorLogRepository
+import com.grokbookreader.app.errors.ErrorLogSource
+import com.grokbookreader.app.network.GrokApiException
+import com.grokbookreader.app.auth.XaiAuthException
 import com.grokbookreader.app.memory.BookMemoryJson
 import com.grokbookreader.app.memory.BookMemoryPrompt
 import com.grokbookreader.app.memory.BookMemoryRepository
@@ -42,6 +46,7 @@ class ReaderEngine(
     private val bookMemoryRepository: BookMemoryRepository,
     private val usageStatsRepository: UsageStatsRepository,
     private val bookPageStore: BookPageStore,
+    private val errorLogRepository: ErrorLogRepository,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val player = ChunkedTtsPlayer(context, scope)
@@ -93,6 +98,11 @@ class ReaderEngine(
             onPlaybackFinished?.invoke()
         }
         player.onError = { message ->
+            recordFailure(
+                source = ErrorLogSource.CAPTURE_PLAYBACK,
+                message = message,
+                rawBody = message,
+            )
             _state.update {
                 it.copy(phase = ReaderPhase.ERROR, status = message, error = message)
             }
@@ -202,17 +212,34 @@ class ReaderEngine(
                 "Enter an xAI API key first."
             }
         }
-        return withContext(Dispatchers.IO) {
+        return try {
+            withContext(Dispatchers.IO) {
             val settings = settingsRepository.current()
             val token = authSession.getValidAccessToken()
-            api.testConnection(
+            val report = api.testConnection(
                 token = token,
                 authMode = settings.authMode,
                 model = settings.translationModel,
                 targetLanguage = settings.targetLanguage,
                 voiceId = settings.voiceId,
                 ttsLanguage = LanguageCatalog.ttsLanguageFor(settings.targetLanguage),
-            ).summary()
+            )
+            report.checks.filterNot { it.ok }.forEach { check ->
+                recordFailure(
+                    source = ErrorLogSource.AUTH,
+                    message = "${check.name} failed: ${check.detail}",
+                    endpoint = check.endpoint,
+                    httpStatus = check.statusCode,
+                    rawBody = check.rawBody.ifBlank { check.detail },
+                )
+            }
+            report.summary()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            recordException(ErrorLogSource.AUTH, error)
+            throw error
         }
     }
 
@@ -230,16 +257,17 @@ class ReaderEngine(
             throw IllegalArgumentException("Select at least one term or character.")
         }
         if (!authSession.isConfigured()) {
-            throw IllegalStateException(
-                if (authSession.mode() == AuthMode.OAUTH) {
-                    "Sign in with Grok OAuth first."
-                } else {
-                    "Enter an xAI API key first."
-                },
-            )
+            val message = if (authSession.mode() == AuthMode.OAUTH) {
+                "Sign in with Grok OAuth first."
+            } else {
+                "Enter an xAI API key first."
+            }
+            recordFailure(ErrorLogSource.GLOSSARY_REWRITE, message, rawBody = message)
+            throw IllegalStateException(message)
         }
         val settings = settingsRepository.current()
-        return withContext(Dispatchers.IO) {
+        return try {
+            withContext(Dispatchers.IO) {
             val result = api.extractBookMemory(
                 token = authSession.getValidAccessToken(),
                 model = settings.translationModel,
@@ -260,6 +288,12 @@ class ReaderEngine(
             )
             BookMemoryJson.parseUpdate(result.text)
                 ?: throw IllegalStateException("Grok returned an unreadable rewrite.")
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            recordException(ErrorLogSource.GLOSSARY_REWRITE, error)
+            throw error
         }
     }
 
@@ -277,8 +311,15 @@ class ReaderEngine(
         } else {
             "Hello. This is a Grok Book Reader voice preview."
         }
-        speakTranslated(sample, original = sample, rememberPage = false)
-        return "Playing voice preview."
+        return try {
+            speakTranslated(sample, original = sample, rememberPage = false)
+            "Playing voice preview."
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            recordException(classifyReaderFailure(error), error)
+            throw error
+        }
     }
 
     fun readManualText(text: String) {
@@ -396,8 +437,11 @@ class ReaderEngine(
             if (countAsPage) recordPageRead()
             speakResolved(resolved, incoming)
             PageSpeakResult.SPOKEN
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
-            fail(error.message ?: "Translation failed.")
+            recordException(classifyReaderFailure(error), error)
+            fail(error.message ?: "Translation failed.", record = false)
             PageSpeakResult.FAILED
         }
     }
@@ -405,6 +449,18 @@ class ReaderEngine(
     suspend fun prefetchPage(
         original: String,
         returnedToPreviousPage: Boolean = false,
+    ): PrefetchedPage? = try {
+        prefetchPageUnchecked(original, returnedToPreviousPage)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        recordException(classifyReaderFailure(error), error)
+        null
+    }
+
+    private suspend fun prefetchPageUnchecked(
+        original: String,
+        returnedToPreviousPage: Boolean,
     ): PrefetchedPage? {
         val carriedFragment = carryOver.pendingCarryOverFragment
         val hasCarriedOverSentence = carriedFragment.isNotBlank()
@@ -506,11 +562,18 @@ class ReaderEngine(
         val hasCarriedOverSentence = carriedFragment.isNotBlank() &&
             prepared.session.pendingUnspeakableBlock.isBlank() &&
             !UnspeakableBlockDetector.containsMarkedBlock(incoming)
-        val resolved = resolveSpeech(
-            incoming = incoming,
-            isolateFirstSentence = hasCarriedOverSentence && returnedToPreviousPage,
-            carryOverSplitRatio = 0f,
-        )
+        val resolved = try {
+            resolveSpeech(
+                incoming = incoming,
+                isolateFirstSentence = hasCarriedOverSentence && returnedToPreviousPage,
+                carryOverSplitRatio = 0f,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            recordException(classifyReaderFailure(error), error)
+            return null
+        }
         if (!resolved.translatedFromCache) {
             scheduleBookMemoryUpdate(UnspeakableBlockDetector.textForBookMemory(incoming), resolved.translated)
         }
@@ -557,8 +620,11 @@ class ReaderEngine(
             recordPageRead()
             speakResolved(resolved, incoming)
             PageSpeakResult.SPOKEN
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
-            fail(error.message ?: "Translation failed.")
+            recordException(classifyReaderFailure(error), error)
+            fail(error.message ?: "Translation failed.", record = false)
             PageSpeakResult.FAILED
         }
     }
@@ -686,7 +752,10 @@ class ReaderEngine(
         }
     }
 
-    fun fail(message: String) {
+    fun fail(message: String, record: Boolean = true) {
+        if (record) {
+            recordFailure(ErrorLogSource.CAPTURE_PLAYBACK, message, rawBody = message)
+        }
         sessionJobActive = false
         _state.update {
             it.copy(phase = ReaderPhase.ERROR, status = message, error = message)
@@ -700,6 +769,9 @@ class ReaderEngine(
             val result = api.translate(
                 token = authSession.getValidAccessToken(),
                 model = settings.translationModel,
+                onAttemptFailed = { attempt ->
+                    recordException(ErrorLogSource.TRANSLATION, attempt)
+                },
                 pageText = pageText,
                 sourceLanguage = settings.sourceLanguage,
                 targetLanguage = settings.targetLanguage,
@@ -752,8 +824,8 @@ class ReaderEngine(
                 bookMemoryRepository.applyUpdate(profile.id, update, sourceText)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                // Book memory is best-effort and must never interrupt reading.
+            } catch (error: Exception) {
+                recordException(ErrorLogSource.BOOK_MEMORY, error)
             }
         }
     }
@@ -904,6 +976,47 @@ class ReaderEngine(
             carryOverSplitRatio = carryOverSplitRatio,
             audioChunks = audio,
         )
+    }
+
+    private fun recordException(source: ErrorLogSource, error: Throwable) {
+        val api = error as? GrokApiException
+        val auth = error as? XaiAuthException
+        recordFailure(
+            source = source,
+            message = error.message ?: "Request failed.",
+            endpoint = api?.endpoint ?: auth?.endpoint.orEmpty(),
+            httpStatus = api?.statusCode ?: auth?.statusCode,
+            rawBody = api?.rawBody?.ifBlank { error.toString() }
+                ?: auth?.rawBody?.ifBlank { error.toString() }
+                ?: error.toString(),
+        )
+    }
+
+    private fun recordFailure(
+        source: ErrorLogSource,
+        message: String,
+        endpoint: String = "",
+        httpStatus: Int? = null,
+        rawBody: String = "",
+    ) {
+        errorLogRepository.record(
+            source = source,
+            message = message,
+            endpoint = endpoint,
+            httpStatus = httpStatus,
+            rawBody = rawBody,
+            bookTitle = bookMemoryRepository.activeProfile()?.title.orEmpty(),
+        )
+    }
+
+    private fun classifyReaderFailure(error: Throwable): ErrorLogSource {
+        val endpoint = (error as? GrokApiException)?.endpoint.orEmpty()
+        return when {
+            error is XaiAuthException -> ErrorLogSource.AUTH
+            endpoint.contains("/tts") -> ErrorLogSource.TTS
+            endpoint.contains("/chat/completions") || endpoint.contains("/responses") -> ErrorLogSource.TRANSLATION
+            else -> ErrorLogSource.CAPTURE_PLAYBACK
+        }
     }
 
     private fun requireAuth(authMode: AuthMode) {
