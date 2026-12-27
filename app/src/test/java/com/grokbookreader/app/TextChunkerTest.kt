@@ -54,6 +54,61 @@ class TextChunkerTest {
     }
 
     @Test
+    fun sceneBreaksAreSkippedInTheMiddleAndAtTheStart() {
+        val dividers = listOf("* * *", "***", "---", "• • •", "~ ~ ~", "❦", "※")
+        for (divider in dividers) {
+            val middle = TextChunker.chunk("The door opened.\n\n$divider\n\nShe stepped inside.")
+            assertThat(middle).containsExactly("The door opened.", "She stepped inside.").inOrder()
+            assertThat(middle.all { TextChunker.hasSpeakableContent(it) }).isTrue()
+
+            val start = TextChunker.chunk("$divider\n\nThe morning was quiet.")
+            assertThat(start).containsExactly("The morning was quiet.")
+        }
+    }
+
+    @Test
+    fun playbackChunkingSkipsSceneBreaksWithAndWithoutIsolatedFirstSentence() {
+        val text = "* * *\n\nShe closed the book. The room stayed still.\n\n---\n\nMorning came."
+        val isolated = TextChunker.chunkTranslatedTextForPlayback(text, isolateFirstSentence = true)
+        assertThat(isolated.first()).isEqualTo("She closed the book.")
+        assertThat(isolated).doesNotContain("* * *")
+        assertThat(isolated).doesNotContain("---")
+        assertThat(isolated.joinToString(" ")).contains("The room stayed still.")
+        assertThat(isolated.joinToString(" ")).contains("Morning came.")
+
+        val plain = TextChunker.chunkTranslatedTextForPlayback(text, isolateFirstSentence = false)
+        assertThat(plain).isEqualTo(TextChunker.chunk(text))
+        assertThat(plain).doesNotContain("* * *")
+        assertThat(plain).doesNotContain("---")
+        assertThat(plain.all { TextChunker.hasSpeakableContent(it) }).isTrue()
+    }
+
+    @Test
+    fun speakableContentKeepsVietnameseChineseJapaneseAndNumbers() {
+        assertThat(TextChunker.hasSpeakableContent("Xin chào")).isTrue()
+        assertThat(TextChunker.hasSpeakableContent("東京の朝")).isTrue()
+        assertThat(TextChunker.hasSpeakableContent("こんにちは")).isTrue()
+        assertThat(TextChunker.hasSpeakableContent("1967")).isTrue()
+        assertThat(TextChunker.hasSpeakableContent("* * *")).isFalse()
+        assertThat(TextChunker.hasSpeakableContent("---")).isFalse()
+        assertThat(TextChunker.hasSpeakableContent("• • •")).isFalse()
+        assertThat(TextChunker.hasSpeakableContent("❦")).isFalse()
+
+        val chunks = TextChunker.chunk("Năm 1967.\n\n***\n\n彼女は歩いた。\n\n• • •\n\nXin chào buổi sáng.")
+        assertThat(chunks).containsExactly("Năm 1967.", "彼女は歩いた。", "Xin chào buổi sáng.").inOrder()
+    }
+
+    @Test
+    fun retainPlayableAudioDropsEmptyChunksAndKeepsListsAligned() {
+        val kept = TextChunker.retainPlayableAudio(
+            chunks = listOf("First sentence.", "* * *", "Second sentence."),
+            audio = listOf(byteArrayOf(1, 2), byteArrayOf(), byteArrayOf(3)),
+        )
+        assertThat(kept.first).containsExactly("First sentence.", "Second sentence.").inOrder()
+        assertThat(kept.second.map { it.toList() }).containsExactly(listOf<Byte>(1, 2), listOf<Byte>(3)).inOrder()
+    }
+
+    @Test
     fun insufficientBodyDetectsTinyUiText() {
         assertThat(TextChunker.isInsufficientBody("Menu")).isTrue()
         assertThat(
