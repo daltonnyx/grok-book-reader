@@ -51,6 +51,8 @@ class SettingsRepository(context: Context) {
             } else {
                 true
             },
+            saveBookPageCache = prefs.getBoolean(KEY_SAVE_BOOK_PAGE_CACHE, true),
+            useBookPageCache = prefs.getBoolean(KEY_USE_BOOK_PAGE_CACHE, true),
             showTranslationOverlay = prefs.getBoolean(KEY_SHOW_OVERLAY, true),
             showOriginalText = prefs.getBoolean(KEY_SHOW_ORIGINAL, false),
             authMode = authMode,
@@ -89,6 +91,8 @@ class SettingsRepository(context: Context) {
             .putBoolean(KEY_AUTO_NEXT, safe.autoTurnPage)
             .putBoolean(KEY_DETECT_MANUAL_PAGE_TURN, safe.detectManualPageTurn)
             .putBoolean(KEY_SUMMARIZE_UNSPEAKABLE, safe.summarizeUnspeakableBlocks)
+            .putBoolean(KEY_SAVE_BOOK_PAGE_CACHE, safe.saveBookPageCache)
+            .putBoolean(KEY_USE_BOOK_PAGE_CACHE, safe.useBookPageCache)
             .putBoolean(KEY_SHOW_OVERLAY, safe.showTranslationOverlay)
             .putBoolean(KEY_SHOW_ORIGINAL, safe.showOriginalText)
             .putString(KEY_AUTH_MODE, safe.authMode.name)
@@ -119,6 +123,8 @@ class SettingsRepository(context: Context) {
         private const val KEY_AUTO_NEXT = "auto_turn_page"
         private const val KEY_DETECT_MANUAL_PAGE_TURN = "detect_manual_page_turn"
         private const val KEY_SUMMARIZE_UNSPEAKABLE = "summarize_unspeakable_blocks"
+        private const val KEY_SAVE_BOOK_PAGE_CACHE = "save_book_page_cache"
+        private const val KEY_USE_BOOK_PAGE_CACHE = "use_book_page_cache"
         private const val KEY_SHOW_OVERLAY = "show_translation_overlay"
         private const val KEY_SHOW_ORIGINAL = "show_original_text"
         private const val KEY_AUTH_MODE = "auth_mode"

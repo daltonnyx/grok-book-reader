@@ -241,7 +241,11 @@ fun FloatingReaderOverlay(
                 originalText = state.originalText,
                 showOriginal = showOriginal,
                 profileLabel = activeProfile?.title ?: "Book memory off",
-                status = if (watching) state.status else null,
+                status = when {
+                    watching -> state.status
+                    state.status.contains("(cached)") -> state.status
+                    else -> null
+                },
                 onClose = { updateChrome(chrome.closeTranscript()) },
             )
         }

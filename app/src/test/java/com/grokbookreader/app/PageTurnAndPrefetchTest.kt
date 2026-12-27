@@ -34,6 +34,8 @@ class PageTurnAndPrefetchTest {
         assertThat(settings.earlyTurnLeadSeconds).isEqualTo(6)
         assertThat(settings.detectManualPageTurn).isTrue()
         assertThat(settings.summarizeUnspeakableBlocks).isTrue()
+        assertThat(settings.saveBookPageCache).isTrue()
+        assertThat(settings.useBookPageCache).isTrue()
         assertThat(settings.maxGlossaryTerms).isEqualTo(100)
         assertThat(settings.maxMemoryPromptChars).isEqualTo(5000)
         assertThat(ReaderSettings.sanitizeMaxGlossaryTerms(7)).isEqualTo(10)

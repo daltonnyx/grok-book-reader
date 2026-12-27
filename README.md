@@ -135,3 +135,5 @@ The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 - **Sign Out** clears OAuth tokens from this device only.
 - Page text is sent to xAI only when you ask the app to translate or speak.
 - Screen captures are processed on-device with Google ML Kit and are not saved.
+
+- **Saved pages and offline replay.** Finished translations and TTS audio are stored locally per book and per page. Matching re-reads replay from local storage without another Grok API call, and the Books tab can browse and replay saved pages offline.
