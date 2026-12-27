@@ -650,9 +650,14 @@ class ReaderEngine(
         }
         val settings = settingsRepository.current()
         recordPageRead()
+        val playable = TextChunker.retainPlayableAudio(page.chunks, page.audio)
+        if (playable.second.isEmpty()) {
+            fail("Grok TTS returned empty audio.")
+            return
+        }
         player.play(
-            chunks = page.chunks,
-            preparedAudio = page.audio,
+            chunks = playable.first,
+            preparedAudio = playable.second,
             speed = settings.speechSpeed,
             synthesize = { chunk -> synthesizeChunk(chunk) },
         )
@@ -830,11 +835,35 @@ class ReaderEngine(
         }
     }
 
-    private suspend fun synthesizeChunks(chunks: List<String>): List<ByteArray> {
+    private data class SynthesizedChunks(
+        val chunks: List<String>,
+        val audio: List<ByteArray>,
+    )
+
+    private suspend fun synthesizeChunks(chunks: List<String>): SynthesizedChunks {
         return withContext(Dispatchers.IO) {
-            chunks.map { chunk -> synthesizeChunk(chunk) }
+            val audio = ArrayList<ByteArray?>(chunks.size)
+            var emptyAudioError: GrokApiException? = null
+            for (chunk in chunks) {
+                try {
+                    audio += synthesizeChunk(chunk)
+                } catch (error: GrokApiException) {
+                    if (!isEmptyTtsAudio(error)) throw error
+                    emptyAudioError = error
+                    audio += null
+                }
+            }
+            val playable = TextChunker.retainPlayableAudio(chunks, audio)
+            if (playable.second.isEmpty()) {
+                throw emptyAudioError
+                    ?: GrokApiException("Grok TTS returned empty audio.", 200, "", "POST /v1/tts")
+            }
+            SynthesizedChunks(playable.first, playable.second)
         }
     }
+
+    private fun isEmptyTtsAudio(error: GrokApiException): Boolean =
+        error.message == "Grok TTS returned empty audio." && error.endpoint.contains("/tts")
 
     private suspend fun synthesizeChunk(chunk: String): ByteArray {
         val settings = settingsRepository.current()
@@ -879,8 +908,9 @@ class ReaderEngine(
 
     private fun speakResolved(resolved: ResolvedSpeech, original: String) {
         val settings = settingsRepository.current()
-        if (resolved.chunks.isEmpty() || resolved.audio.isEmpty()) {
-            fail("The translation was empty.")
+        val playable = TextChunker.retainPlayableAudio(resolved.chunks, resolved.audio)
+        if (playable.second.isEmpty()) {
+            fail(if (resolved.chunks.isEmpty()) "The translation was empty." else "Grok TTS returned empty audio.")
             return
         }
         _state.update {
@@ -892,8 +922,8 @@ class ReaderEngine(
             )
         }
         player.play(
-            chunks = resolved.chunks,
-            preparedAudio = resolved.audio,
+            chunks = playable.first,
+            preparedAudio = playable.second,
             speed = settings.speechSpeed,
             synthesize = { chunk ->
                 runBlocking { synthesizeChunk(chunk) }
@@ -922,9 +952,11 @@ class ReaderEngine(
         when (BookPageCachePolicy.classify(settings.useBookPageCache, match)) {
             BookPageCacheUse.FULL_HIT -> {
                 val page = match!!.page
-                val chunks = TextChunker.chunkTranslatedTextForPlayback(page.translatedText, isolateFirstSentence)
+                val chunks = speakableChunks(
+                    TextChunker.chunkTranslatedTextForPlayback(page.translatedText, isolateFirstSentence),
+                )
                 val audio = bookPageStore.readAudioChunks(bookId, page)
-                if (audio != null && chunks.size == audio.size && chunks.isNotEmpty()) {
+                if (audio != null && chunks.size == audio.size && chunks.isNotEmpty() && audio.all { it.isNotEmpty() }) {
                     return ResolvedSpeech(
                         translated = page.translatedText,
                         chunks = chunks,
@@ -937,22 +969,37 @@ class ReaderEngine(
             BookPageCacheUse.TRANSLATION_ONLY -> {
                 requireAuth(settings.authMode)
                 val translated = match!!.page.translatedText
-                val chunks = TextChunker.chunkTranslatedTextForPlayback(translated, isolateFirstSentence)
+                val chunks = speakableChunks(TextChunker.chunkTranslatedTextForPlayback(translated, isolateFirstSentence))
                 if (chunks.isEmpty()) throw IllegalStateException("The translation was empty.")
-                val audio = synthesizeChunks(chunks)
-                maybeSavePage(incoming, translated, chunks, audio, carryOverSplitRatio)
-                return ResolvedSpeech(translated, chunks, audio, fromCache = false, translatedFromCache = true)
+                val synthesized = synthesizeChunks(chunks)
+                maybeSavePage(incoming, translated, synthesized.chunks, synthesized.audio, carryOverSplitRatio)
+                return ResolvedSpeech(
+                    translated,
+                    synthesized.chunks,
+                    synthesized.audio,
+                    fromCache = false,
+                    translatedFromCache = true,
+                )
             }
             BookPageCacheUse.MISS -> Unit
         }
         requireAuth(settings.authMode)
         val translated = translatePage(incoming)
-        val chunks = TextChunker.chunkTranslatedTextForPlayback(translated, isolateFirstSentence)
+        val chunks = speakableChunks(TextChunker.chunkTranslatedTextForPlayback(translated, isolateFirstSentence))
         if (chunks.isEmpty()) throw IllegalStateException("The translation was empty.")
-        val audio = synthesizeChunks(chunks)
-        maybeSavePage(incoming, translated, chunks, audio, carryOverSplitRatio)
-        return ResolvedSpeech(translated, chunks, audio, fromCache = false, translatedFromCache = false)
+        val synthesized = synthesizeChunks(chunks)
+        maybeSavePage(incoming, translated, synthesized.chunks, synthesized.audio, carryOverSplitRatio)
+        return ResolvedSpeech(
+            translated,
+            synthesized.chunks,
+            synthesized.audio,
+            fromCache = false,
+            translatedFromCache = false,
+        )
     }
+
+    private fun speakableChunks(chunks: List<String>): List<String> =
+        chunks.filter { TextChunker.hasSpeakableContent(it) }
 
     private fun maybeSavePage(
         sourceText: String,

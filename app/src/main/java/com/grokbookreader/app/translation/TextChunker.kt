@@ -19,12 +19,38 @@ object TextChunker {
             .filter { it.isNotBlank() }
     }
 
+    fun hasSpeakableContent(text: String): Boolean = text.any { it.isLetterOrDigit() }
+
+    fun retainPlayableAudio(
+        chunks: List<String>,
+        audio: List<ByteArray?>,
+    ): Pair<List<String>, List<ByteArray>> {
+        val keptChunks = ArrayList<String>()
+        val keptAudio = ArrayList<ByteArray>()
+        val count = minOf(chunks.size, audio.size)
+        for (index in 0 until count) {
+            val bytes = audio[index]
+            if (hasSpeakableContent(chunks[index]) && bytes != null && bytes.isNotEmpty()) {
+                keptChunks += chunks[index]
+                keptAudio += bytes
+            }
+        }
+        return keptChunks to keptAudio
+    }
+
     fun chunkTranslatedTextForPlayback(text: String, isolateFirstSentence: Boolean): List<String> {
         if (!isolateFirstSentence) return chunk(text)
         val split = TrailingSentenceSplitter.splitFirstCompleteSentence(text)
         if (split.firstSentence.isBlank()) return chunk(text)
+        if (!hasSpeakableContent(split.firstSentence)) {
+            return if (split.remainder.isBlank()) {
+                emptyList()
+            } else {
+                chunkTranslatedTextForPlayback(split.remainder, isolateFirstSentence = true)
+            }
+        }
         if (split.remainder.isBlank()) return listOf(split.firstSentence)
-        return listOf(split.firstSentence) + chunk(split.remainder)
+        return (listOf(split.firstSentence) + chunk(split.remainder)).filter { hasSpeakableContent(it) }
     }
 
     fun chunk(text: String, maxChars: Int = 700): List<String> {
@@ -35,11 +61,12 @@ object TextChunker {
 
         fun flush() {
             val value = buffer.toString().trim()
-            if (value.isNotEmpty()) chunks += value
+            if (value.isNotEmpty() && hasSpeakableContent(value)) chunks += value
             buffer.clear()
         }
 
         for (paragraph in paragraphs(cleaned)) {
+            if (!hasSpeakableContent(paragraph)) continue
             flush()
             val pieces = if (paragraph.length <= maxChars) {
                 listOf(paragraph)
