@@ -10,6 +10,8 @@ import com.grokbookreader.app.memory.BookMemoryRepository
 import com.grokbookreader.app.memory.SharedPreferencesBookMemoryPersistence
 import com.grokbookreader.app.network.GrokApiClient
 import com.grokbookreader.app.playback.ReaderEngine
+import com.grokbookreader.app.errors.ErrorLogRepository
+import com.grokbookreader.app.errors.FileErrorLogPersistence
 import com.grokbookreader.app.usage.SharedPreferencesUsageStatsPersistence
 import com.grokbookreader.app.usage.UsageStatsRepository
 
@@ -30,6 +32,8 @@ class GrokBookReaderApp : Application() {
         private set
     lateinit var bookPageStore: BookPageStore
         private set
+    lateinit var errorLogRepository: ErrorLogRepository
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -48,6 +52,9 @@ class GrokBookReaderApp : Application() {
             onProfileDeleted = { profileId -> bookPageStore.clearBookPages(profileId) },
         )
         usageStatsRepository = UsageStatsRepository(SharedPreferencesUsageStatsPersistence(this))
+        errorLogRepository = ErrorLogRepository(
+            FileErrorLogPersistence(java.io.File(filesDir, ErrorLogRepository.FILE_NAME)),
+        )
         readerEngine = ReaderEngine(
             this,
             settingsRepository,
@@ -56,6 +63,7 @@ class GrokBookReaderApp : Application() {
             bookMemoryRepository,
             usageStatsRepository,
             bookPageStore,
+            errorLogRepository,
         )
     }
 

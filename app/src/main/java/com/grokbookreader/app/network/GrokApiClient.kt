@@ -15,13 +15,20 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-class GrokApiException(message: String, val statusCode: Int? = null) : IOException(message)
+class GrokApiException(
+    message: String,
+    val statusCode: Int? = null,
+    val rawBody: String = "",
+    val endpoint: String = "",
+) : IOException(message)
 
 data class EndpointCheck(
     val name: String,
     val ok: Boolean,
     val statusCode: Int?,
     val detail: String,
+    val rawBody: String = "",
+    val endpoint: String = "",
 )
 
 data class LlmCallResult(
@@ -91,7 +98,7 @@ class GrokApiClient(
         )
     }
 
-    fun listModels(token: String): List<String> {
+    fun listModels(token: String): List<String> = wrapNetwork("GET /v1/models") {
         val request = Request.Builder()
             .url("$baseUrl/models")
             .header("Authorization", "Bearer $token")
@@ -100,9 +107,9 @@ class GrokApiClient(
         http.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw GrokApiException(errorMessage(body, response.code), response.code)
+                throw httpError("GET /v1/models", body, response.code)
             }
-            return parseModelIds(body)
+            parseModelIds(body)
         }
     }
 
@@ -115,7 +122,7 @@ class GrokApiClient(
         http.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw GrokApiException(errorMessage(body, response.code), response.code)
+                throw httpError("GET /v1/tts/voices", body, response.code)
             }
             return parseVoices(body).ifEmpty { VoiceInfo.FALLBACK }
         }
@@ -131,6 +138,33 @@ class GrokApiClient(
         allowResponsesFallback: Boolean,
         readingContext: ReadingContext? = null,
         bookMemory: String = "",
+        onAttemptFailed: ((GrokApiException) -> Unit)? = null,
+    ): LlmCallResult = wrapNetwork("POST /v1/chat/completions") {
+        translateOrFallback(
+            token = token,
+            model = model,
+            pageText = pageText,
+            sourceLanguage = sourceLanguage,
+            targetLanguage = targetLanguage,
+            previousContext = previousContext,
+            allowResponsesFallback = allowResponsesFallback,
+            readingContext = readingContext,
+            bookMemory = bookMemory,
+            onAttemptFailed = onAttemptFailed,
+        )
+    }
+
+    private fun translateOrFallback(
+        token: String,
+        model: String,
+        pageText: String,
+        sourceLanguage: String,
+        targetLanguage: String,
+        previousContext: String?,
+        allowResponsesFallback: Boolean,
+        readingContext: ReadingContext?,
+        bookMemory: String,
+        onAttemptFailed: ((GrokApiException) -> Unit)?,
     ): LlmCallResult {
         return try {
             translateWithChatCompletions(
@@ -144,28 +178,45 @@ class GrokApiClient(
                 bookMemory = bookMemory,
             )
         } catch (error: GrokApiException) {
-            if (!allowResponsesFallback) throw error
+            val canFallback = allowResponsesFallback &&
+                error.statusCode != null &&
+                error.statusCode !in 200..299
+            if (!canFallback) throw error
+            onAttemptFailed?.invoke(error)
             try {
-                translateWithResponses(
-                    token = token,
-                    model = model,
-                    pageText = pageText,
-                    sourceLanguage = sourceLanguage,
-                    targetLanguage = targetLanguage,
-                    previousContext = previousContext,
-                    readingContext = readingContext,
-                    bookMemory = bookMemory,
-                )
+                wrapNetwork("POST /v1/responses") {
+                    translateWithResponses(
+                        token = token,
+                        model = model,
+                        pageText = pageText,
+                        sourceLanguage = sourceLanguage,
+                        targetLanguage = targetLanguage,
+                        previousContext = previousContext,
+                        readingContext = readingContext,
+                        bookMemory = bookMemory,
+                    )
+                }
             } catch (fallback: GrokApiException) {
                 throw GrokApiException(
                     "Chat Completions failed (${error.statusCode}: ${error.message}). Responses fallback failed (${fallback.statusCode}: ${fallback.message}).",
                     fallback.statusCode ?: error.statusCode,
+                    fallback.rawBody.ifBlank { error.rawBody },
+                    fallback.endpoint.ifBlank { error.endpoint },
                 )
             }
         }
     }
 
     fun extractBookMemory(
+        token: String,
+        model: String,
+        systemPrompt: String,
+        userPrompt: String,
+    ): LlmCallResult = wrapNetwork("POST /v1/chat/completions") {
+        extractBookMemoryCall(token, model, systemPrompt, userPrompt)
+    }
+
+    private fun extractBookMemoryCall(
         token: String,
         model: String,
         systemPrompt: String,
@@ -189,17 +240,36 @@ class GrokApiClient(
         http.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw GrokApiException(errorMessage(body, response.code), response.code)
+                throw httpError("POST /v1/chat/completions", body, response.code)
             }
-            return LlmCallResult(
-                text = parseChatContent(body),
-                usage = XaiUsageParser.parseChatCompletions(body),
-                model = model,
-            )
+            return try {
+                LlmCallResult(
+                    text = parseChatContent(body),
+                    usage = XaiUsageParser.parseChatCompletions(body),
+                    model = model,
+                )
+            } catch (error: Exception) {
+                throw GrokApiException(
+                    error.message ?: "Could not parse the Grok response.",
+                    response.code,
+                    body,
+                    "POST /v1/chat/completions",
+                )
+            }
         }
     }
 
     fun synthesize(
+        token: String,
+        text: String,
+        voiceId: String,
+        language: String,
+        speed: Float,
+    ): ByteArray = wrapNetwork("POST /v1/tts") {
+        synthesizeCall(token, text, voiceId, language, speed)
+    }
+
+    private fun synthesizeCall(
         token: String,
         text: String,
         voiceId: String,
@@ -230,16 +300,31 @@ class GrokApiClient(
             val bytes = response.body?.bytes() ?: ByteArray(0)
             if (!response.isSuccessful) {
                 val message = bytes.toString(Charsets.UTF_8)
-                throw GrokApiException(errorMessage(message, response.code), response.code)
+                throw httpError("POST /v1/tts", message, response.code)
             }
             val contentType = response.header("Content-Type").orEmpty()
             if (contentType.contains("application/json")) {
                 return decodeJsonAudio(bytes.toString(Charsets.UTF_8))
             }
             if (bytes.isEmpty()) {
-                throw GrokApiException("Grok TTS returned empty audio.")
+                throw GrokApiException("Grok TTS returned empty audio.", response.code, "", "POST /v1/tts")
             }
             return bytes
+        }
+    }
+
+    private fun <T> wrapNetwork(endpoint: String, block: () -> T): T {
+        return try {
+            block()
+        } catch (error: GrokApiException) {
+            throw error
+        } catch (error: IOException) {
+            throw GrokApiException(
+                error.message ?: "Network request failed.",
+                null,
+                error.toString(),
+                endpoint,
+            )
         }
     }
 
@@ -290,12 +375,21 @@ class GrokApiClient(
         http.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw GrokApiException(errorMessage(body, response.code), response.code)
+                throw httpError("POST /v1/chat/completions", body, response.code)
             }
-            val content = parseChatContent(body)
+            val content = try {
+                parseChatContent(body)
+            } catch (error: Exception) {
+                throw GrokApiException(
+                    error.message ?: "Could not parse the Grok translation.",
+                    response.code,
+                    body,
+                    "POST /v1/chat/completions",
+                )
+            }
             val cleaned = TranslationPrompt.stripModelArtifacts(content)
             if (cleaned.isBlank()) {
-                throw GrokApiException("Grok returned an empty translation.")
+                throw GrokApiException("Grok returned an empty translation.", response.code, body, "POST /v1/chat/completions")
             }
             return LlmCallResult(
                 text = cleaned,
@@ -340,12 +434,26 @@ class GrokApiClient(
         http.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw GrokApiException(errorMessage(body, response.code), response.code)
+                throw httpError("POST /v1/responses", body, response.code)
             }
-            val content = parseResponsesContent(body)
+            val content = try {
+                parseResponsesContent(body)
+            } catch (error: Exception) {
+                throw GrokApiException(
+                    error.message ?: "Could not parse the Grok Responses translation.",
+                    response.code,
+                    body,
+                    "POST /v1/responses",
+                )
+            }
             val cleaned = TranslationPrompt.stripModelArtifacts(content)
             if (cleaned.isBlank()) {
-                throw GrokApiException("Grok Responses API returned an empty translation.")
+                throw GrokApiException(
+                    "Grok Responses API returned an empty translation.",
+                    response.code,
+                    body,
+                    "POST /v1/responses",
+                )
             }
             return LlmCallResult(
                 text = cleaned,
@@ -369,10 +477,12 @@ class GrokApiClient(
                     ok = response.isSuccessful,
                     statusCode = response.code,
                     detail = if (response.isSuccessful) "OK" else errorMessage(body, response.code),
+                    rawBody = body,
+                    endpoint = endpointLabel(url, "GET"),
                 )
             }
         } catch (error: Exception) {
-            EndpointCheck(name, false, null, error.message ?: "Request failed.")
+            EndpointCheck(name, false, null, error.message ?: "Request failed.", error.toString(), endpointLabel(url, "GET"))
         }
     }
 
@@ -399,9 +509,16 @@ class GrokApiClient(
                 detail = if (translated.text.isNotBlank()) "OK" else "Empty translation.",
             )
         } catch (error: GrokApiException) {
-            EndpointCheck("Translation", false, error.statusCode, error.message ?: "Translation failed.")
+            EndpointCheck(
+                "Translation",
+                false,
+                error.statusCode,
+                error.message ?: "Translation failed.",
+                error.rawBody,
+                error.endpoint,
+            )
         } catch (error: Exception) {
-            EndpointCheck("Translation", false, null, error.message ?: "Translation failed.")
+            EndpointCheck("Translation", false, null, error.message ?: "Translation failed.", error.toString())
         }
     }
 
@@ -421,9 +538,9 @@ class GrokApiClient(
                 detail = if (audio.isNotEmpty()) "OK (${audio.size} bytes)" else "Empty audio.",
             )
         } catch (error: GrokApiException) {
-            EndpointCheck("TTS", false, error.statusCode, error.message ?: "TTS failed.")
+            EndpointCheck("TTS", false, error.statusCode, error.message ?: "TTS failed.", error.rawBody, error.endpoint)
         } catch (error: Exception) {
-            EndpointCheck("TTS", false, null, error.message ?: "TTS failed.")
+            EndpointCheck("TTS", false, null, error.message ?: "TTS failed.", error.toString(), "POST /v1/tts")
         }
     }
 
@@ -516,6 +633,14 @@ class GrokApiClient(
             }
         }
 
+        fun httpError(endpoint: String, body: String, code: Int): GrokApiException =
+            GrokApiException(errorMessage(body, code), code, body, endpoint)
+
+        fun endpointLabel(url: String, method: String = "POST"): String {
+            val path = url.substringAfter("api.x.ai", url).substringAfter("auth.x.ai", url)
+            return if (path.startsWith("/")) "$method $path" else url
+        }
+
         fun errorMessage(body: String, code: Int): String {
             val parsed = runCatching {
                 val json = JSONObject(body)
@@ -530,7 +655,7 @@ class GrokApiClient(
             val json = JSONObject(body)
             val encoded = json.optString("audio")
             if (encoded.isBlank()) {
-                throw GrokApiException("Grok TTS JSON response did not include audio.")
+                throw GrokApiException("Grok TTS JSON response did not include audio.", null, body, "POST /v1/tts")
             }
             return android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
         }
