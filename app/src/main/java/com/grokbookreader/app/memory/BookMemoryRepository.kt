@@ -124,14 +124,24 @@ class BookMemoryRepository(
         }
     }
 
-    suspend fun applyUpdate(profileId: String, update: BookMemoryUpdate): BookProfile? {
+    suspend fun applyUpdate(
+        profileId: String,
+        update: BookMemoryUpdate,
+        sourceText: String = "",
+    ): BookProfile? {
         val profileMutex = mutex.withLock {
             profileMutexes.getOrPut(profileId) { Mutex() }
         }
         return profileMutex.withLock {
             synchronized(this) {
                 val current = _snapshot.value.profiles.firstOrNull { it.id == profileId } ?: return@synchronized null
-                val merged = BookMemoryMerger.merge(current, update, clock(), maxGlossaryTerms())
+                val merged = BookMemoryMerger.merge(
+                    current,
+                    update,
+                    clock(),
+                    maxGlossaryTerms(),
+                    sourceText,
+                )
                 updateProfile(profileId) { merged }
                 merged
             }

@@ -11,6 +11,7 @@ import com.grokbookreader.app.memory.BookMemoryUpdate
 import com.grokbookreader.app.memory.BookProfile
 import com.grokbookreader.app.memory.CharacterNote
 import com.grokbookreader.app.memory.GlossaryEntry
+import com.grokbookreader.app.memory.GlossaryTermMatcher
 import com.grokbookreader.app.memory.InMemoryBookMemoryPersistence
 import com.grokbookreader.app.translation.TranslationPrompt
 import kotlinx.coroutines.runBlocking
@@ -67,7 +68,17 @@ class BookMemoryTest {
                 BookProfile(
                     id = "book",
                     title = "Harbor",
-                    glossary = listOf(GlossaryEntry("tide", "marée", "sea", userEdited = true)),
+                    glossary = listOf(
+                        GlossaryEntry(
+                            "tide",
+                            "marée",
+                            "sea",
+                            userEdited = true,
+                            seenCount = 4,
+                            firstSeenPage = 1,
+                            lastSeenPage = 4,
+                        ),
+                    ),
                     charactersAndAddress = listOf(CharacterNote("Mara", "Mara", "vous", userEdited = true)),
                     toneAndStyle = "Spare narration.",
                     rollingSummary = "Mara reached the harbor.",
@@ -272,5 +283,172 @@ class BookMemoryTest {
         val stored = repository.activeProfile()!!.glossary
         assertThat(stored).hasSize(10)
         assertThat(stored.count { it.userEdited }).isEqualTo(4)
+    }
+
+    @Test
+    fun recurringEarlyTermStaysProtectedOverStaleOneOffTerms() {
+        var profile = BookProfile(
+            id = "book",
+            title = "Book 1",
+            glossary = listOf(
+                GlossaryEntry("harbor", "cảng", seenCount = 1, firstSeenPage = 1, lastSeenPage = 1),
+                GlossaryEntry("wick", "bấc", seenCount = 1, firstSeenPage = 2, lastSeenPage = 2),
+                GlossaryEntry("cobble", "đá cuội", seenCount = 1, firstSeenPage = 3, lastSeenPage = 3),
+            ),
+            pagesProcessed = 3,
+        )
+        profile = BookMemoryMerger.merge(
+            profile,
+            BookMemoryUpdate(),
+            nowMs = 1L,
+            maxGlossaryTerms = 10,
+            sourceText = "The harbor bell rang again.",
+        )
+        assertThat(profile.glossary.first { it.sourceTerm == "harbor" }.seenCount).isEqualTo(2)
+        assertThat(profile.glossary.first { it.sourceTerm == "harbor" }.lastSeenPage).isEqualTo(4)
+
+        val crowded = profile.glossary + (1..8).map { index ->
+            GlossaryEntry(
+                sourceTerm = "oneoff$index",
+                targetTerm = "lẻ$index",
+                seenCount = 1,
+                firstSeenPage = 4,
+                lastSeenPage = 4,
+            )
+        }
+        val capped = BookMemoryMerger.capGlossary(crowded, maxGlossaryTerms = 4, currentPage = 40)
+        assertThat(capped.map { it.sourceTerm }).contains("harbor")
+        assertThat(capped.none { it.sourceTerm == "wick" || it.sourceTerm == "cobble" }).isTrue()
+        assertThat(capped).hasSize(4)
+    }
+
+    @Test
+    fun graceWindowProtectsBrandNewTermOverOldStaleTerm() {
+        val brandNew = GlossaryEntry(
+            sourceTerm = "moonwell",
+            targetTerm = "giếng trăng",
+            seenCount = 1,
+            firstSeenPage = 120,
+            lastSeenPage = 120,
+        )
+        val stale = GlossaryEntry(
+            sourceTerm = "oldlamp",
+            targetTerm = "đèn cũ",
+            seenCount = 2,
+            firstSeenPage = 1,
+            lastSeenPage = 0,
+        )
+        val capped = BookMemoryMerger.capGlossary(
+            entries = listOf(stale, brandNew),
+            maxGlossaryTerms = 1,
+            currentPage = 120,
+        )
+        assertThat(capped.map { it.sourceTerm }).containsExactly("moonwell")
+        assertThat(120 - stale.lastSeenPage).isEqualTo(120)
+
+        val frequentStale = stale.copy(sourceTerm = "harbor", seenCount = 8)
+        assertThat(BookMemoryMerger.glossaryScore(frequentStale, 120)).isGreaterThan(
+            BookMemoryMerger.glossaryScore(brandNew, 120),
+        )
+        val graceWins = BookMemoryMerger.capGlossary(
+            entries = listOf(frequentStale, brandNew),
+            maxGlossaryTerms = 1,
+            currentPage = 120,
+        )
+        assertThat(graceWins.map { it.sourceTerm }).containsExactly("moonwell")
+    }
+
+    @Test
+    fun lockedGlossaryTermsAreNeverEvictedWhenOldAndRare() {
+        val locked = GlossaryEntry(
+            sourceTerm = "Mara",
+            targetTerm = "Mara",
+            userEdited = true,
+            seenCount = 1,
+            firstSeenPage = 1,
+            lastSeenPage = 1,
+        )
+        val learned = (1..6).map { index ->
+            GlossaryEntry(
+                sourceTerm = "fresh$index",
+                targetTerm = "mới$index",
+                seenCount = 4,
+                firstSeenPage = 80,
+                lastSeenPage = 80,
+            )
+        }
+        val capped = BookMemoryMerger.capGlossary(
+            entries = listOf(locked) + learned,
+            maxGlossaryTerms = 3,
+            currentPage = 80,
+        )
+        assertThat(capped.map { it.sourceTerm }).contains("Mara")
+        assertThat(capped.single { it.sourceTerm == "Mara" }.userEdited).isTrue()
+        assertThat(capped).hasSize(3)
+    }
+
+    @Test
+    fun sourceTextScanBumpsUsageWithoutDoubleCountingExtractorUpdate() {
+        val profile = BookProfile(
+            id = "book",
+            title = "Book 1",
+            glossary = listOf(
+                GlossaryEntry("harbor", "cảng", seenCount = 2, firstSeenPage = 1, lastSeenPage = 3),
+                GlossaryEntry("lantern", "đèn", seenCount = 1, firstSeenPage = 2, lastSeenPage = 2),
+            ),
+            pagesProcessed = 4,
+        )
+        val merged = BookMemoryMerger.merge(
+            profile,
+            BookMemoryUpdate(
+                glossaryUpdates = listOf(GlossaryEntry("Harbor", "bến cảng", "place")),
+            ),
+            nowMs = 8L,
+            sourceText = "They reached the harbor before dusk. The lantern stayed dark.",
+        )
+        val harbor = merged.glossary.first { it.sourceTerm.equals("harbor", ignoreCase = true) }
+        val lantern = merged.glossary.first { it.sourceTerm == "lantern" }
+        assertThat(merged.pagesProcessed).isEqualTo(5)
+        assertThat(harbor.seenCount).isEqualTo(3)
+        assertThat(harbor.lastSeenPage).isEqualTo(5)
+        assertThat(harbor.firstSeenPage).isEqualTo(1)
+        assertThat(harbor.targetTerm).isEqualTo("bến cảng")
+        assertThat(lantern.seenCount).isEqualTo(2)
+        assertThat(lantern.lastSeenPage).isEqualTo(5)
+        assertThat(GlossaryTermMatcher.appearsIn("The artist left.", "art")).isFalse()
+        assertThat(GlossaryTermMatcher.appearsIn("東京の夜", "東京")).isTrue()
+    }
+
+    @Test
+    fun olderGlossaryJsonWithoutUsageFieldsStillLoads() {
+        val decoded = BookMemoryJson.decode(
+            """
+            {
+              "activeBookProfileId": "book",
+              "profiles": [
+                {
+                  "id": "book",
+                  "title": "Harbor",
+                  "glossary": [
+                    {"sourceTerm": "tide", "targetTerm": "thủy triều", "note": "sea", "userEdited": false}
+                  ],
+                  "charactersAndAddress": [],
+                  "toneAndStyle": "",
+                  "rollingSummary": "",
+                  "pagesProcessed": 2,
+                  "updatedAtMs": 9,
+                  "toneLocked": false,
+                  "summaryLocked": false
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val entry = decoded!!.profiles.single().glossary.single()
+        assertThat(entry.sourceTerm).isEqualTo("tide")
+        assertThat(entry.seenCount).isEqualTo(1)
+        assertThat(entry.firstSeenPage).isEqualTo(0)
+        assertThat(entry.lastSeenPage).isEqualTo(0)
+        assertThat(entry.userEdited).isFalse()
     }
 }

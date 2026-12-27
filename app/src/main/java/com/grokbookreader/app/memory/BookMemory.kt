@@ -9,6 +9,9 @@ data class GlossaryEntry(
     val targetTerm: String,
     val note: String = "",
     val userEdited: Boolean = false,
+    val seenCount: Int = 1,
+    val firstSeenPage: Int = 0,
+    val lastSeenPage: Int = 0,
 )
 
 data class CharacterNote(
@@ -69,6 +72,8 @@ object BookMemoryLimits {
     const val MAX_CHARACTERS = 25
     const val MAX_PROMPT_CHARS = 5000
     const val DEFAULT_TITLE = "Book 1"
+    const val GRACE_WINDOW_PAGES = 15
+    const val SCORE_HALF_LIFE_PAGES = 30.0
 }
 
 object BookMemoryJson {
@@ -128,7 +133,10 @@ object BookMemoryJson {
                     .put("sourceTerm", entry.sourceTerm)
                     .put("targetTerm", entry.targetTerm)
                     .put("note", entry.note)
-                    .put("userEdited", entry.userEdited),
+                    .put("userEdited", entry.userEdited)
+                    .put("seenCount", entry.seenCount.coerceAtLeast(1))
+                    .put("firstSeenPage", entry.firstSeenPage.coerceAtLeast(0))
+                    .put("lastSeenPage", entry.lastSeenPage.coerceAtLeast(0)),
             )
         }
         val characters = JSONArray()
@@ -186,6 +194,9 @@ object BookMemoryJson {
                         targetTerm = target,
                         note = item.optString("note").trim(),
                         userEdited = item.optBoolean("userEdited", false),
+                        seenCount = item.optInt("seenCount", 1).coerceAtLeast(1),
+                        firstSeenPage = item.optInt("firstSeenPage", 0).coerceAtLeast(0),
+                        lastSeenPage = item.optInt("lastSeenPage", 0).coerceAtLeast(0),
                     ),
                 )
             }
@@ -229,8 +240,16 @@ object BookMemoryMerger {
         update: BookMemoryUpdate,
         nowMs: Long,
         maxGlossaryTerms: Int = BookMemoryLimits.DEFAULT_MAX_GLOSSARY,
+        sourceText: String = "",
     ): BookProfile {
-        val glossary = mergeGlossary(profile.glossary, update.glossaryUpdates, maxGlossaryTerms)
+        val nextPage = profile.pagesProcessed + 1
+        val glossary = mergeGlossary(
+            existing = profile.glossary,
+            updates = update.glossaryUpdates,
+            maxGlossaryTerms = maxGlossaryTerms,
+            nextPage = nextPage,
+            sourceText = sourceText,
+        )
         val characters = mergeCharacters(profile.charactersAndAddress, update.characterUpdates)
         val tone = when {
             profile.toneLocked -> profile.toneAndStyle
@@ -256,28 +275,61 @@ object BookMemoryMerger {
         existing: List<GlossaryEntry>,
         updates: List<GlossaryEntry>,
         maxGlossaryTerms: Int = BookMemoryLimits.DEFAULT_MAX_GLOSSARY,
+        nextPage: Int = 0,
+        sourceText: String = "",
     ): List<GlossaryEntry> {
-        val merged = existing.toMutableList()
+        val page = nextPage.coerceAtLeast(0)
+        val bumpedThisPage = mutableSetOf<String>()
+        val merged = existing.map { entry ->
+            if (sourceText.isNotBlank() && GlossaryTermMatcher.appearsIn(sourceText, entry.sourceTerm)) {
+                bumpedThisPage += entry.sourceTerm.lowercase()
+                entry.copy(
+                    seenCount = entry.seenCount.coerceAtLeast(1) + 1,
+                    lastSeenPage = page,
+                )
+            } else {
+                entry
+            }
+        }.toMutableList()
         updates.forEach { incoming ->
             val source = incoming.sourceTerm.trim()
             val target = incoming.targetTerm.trim()
             if (source.isBlank() || target.isBlank()) return@forEach
             val index = merged.indexOfFirst { it.sourceTerm.equals(source, ignoreCase = true) }
             if (index < 0) {
-                merged += GlossaryEntry(source, target, incoming.note.trim(), userEdited = false)
+                merged += GlossaryEntry(
+                    sourceTerm = source,
+                    targetTerm = target,
+                    note = incoming.note.trim(),
+                    userEdited = false,
+                    seenCount = 1,
+                    firstSeenPage = page,
+                    lastSeenPage = page,
+                )
             } else {
                 val current = merged[index]
-                merged[index] = if (current.userEdited) {
-                    current
+                val key = current.sourceTerm.lowercase()
+                val seenCount = if (key in bumpedThisPage) {
+                    current.seenCount.coerceAtLeast(1)
                 } else {
-                    current.copy(
+                    current.seenCount.coerceAtLeast(1) + 1
+                }
+                bumpedThisPage += key
+                val refreshed = current.copy(
+                    seenCount = seenCount,
+                    lastSeenPage = page,
+                )
+                merged[index] = if (current.userEdited) {
+                    refreshed
+                } else {
+                    refreshed.copy(
                         targetTerm = target,
                         note = incoming.note.trim().ifBlank { current.note },
                     )
                 }
             }
         }
-        return capGlossary(merged, maxGlossaryTerms)
+        return capGlossary(merged, maxGlossaryTerms, currentPage = page)
     }
 
     fun mergeCharacters(existing: List<CharacterNote>, updates: List<CharacterNote>): List<CharacterNote> {
@@ -312,21 +364,63 @@ object BookMemoryMerger {
         profile: BookProfile,
         maxGlossaryTerms: Int = BookMemoryLimits.DEFAULT_MAX_GLOSSARY,
     ): BookProfile = profile.copy(
-        glossary = capGlossary(profile.glossary, maxGlossaryTerms),
+        glossary = capGlossary(profile.glossary, maxGlossaryTerms, currentPage = profile.pagesProcessed),
         charactersAndAddress = capCharacters(profile.charactersAndAddress),
     )
 
     fun capGlossary(
         entries: List<GlossaryEntry>,
         maxGlossaryTerms: Int = BookMemoryLimits.DEFAULT_MAX_GLOSSARY,
+        currentPage: Int = 0,
     ): List<GlossaryEntry> {
         val cap = maxGlossaryTerms.coerceIn(1, BookMemoryLimits.MAX_GLOSSARY)
         if (entries.size <= cap) return entries
         val locked = entries.filter { it.userEdited }
-        val learned = entries.filterNot { it.userEdited }
-        val room = (cap - locked.size).coerceAtLeast(0)
-        return (locked + learned.takeLast(room)).take(cap)
+        if (locked.size >= cap) return locked.take(cap)
+        val room = cap - locked.size
+        val page = maxOf(currentPage, entries.maxOfOrNull { it.lastSeenPage } ?: 0)
+        val learned = entries.mapIndexedNotNull { index, entry ->
+            if (entry.userEdited) null else RankedGlossaryTerm(index, entry)
+        }
+        val grace = learned.filter { inGraceWindow(it.entry, page) }
+        val older = learned.filterNot { inGraceWindow(it.entry, page) }
+        val rank = glossaryRank(page)
+        val keptLearned = when {
+            older.isNotEmpty() && grace.size <= room -> {
+                grace + older.sortedWith(rank).take(room - grace.size)
+            }
+            else -> grace.sortedWith(rank).take(room)
+        }
+        val keptIndexes = keptLearned.map { it.index }.toSet()
+        return entries.filterIndexed { index, entry -> entry.userEdited || index in keptIndexes }
     }
+
+    fun glossaryScore(entry: GlossaryEntry, currentPage: Int): Double {
+        val age = (currentPage - entry.lastSeenPage).coerceAtLeast(0)
+        return entry.seenCount.coerceAtLeast(1).toDouble() /
+            (1.0 + age.toDouble() / BookMemoryLimits.SCORE_HALF_LIFE_PAGES)
+    }
+
+    private fun inGraceWindow(entry: GlossaryEntry, currentPage: Int): Boolean {
+        val age = (currentPage - entry.lastSeenPage).coerceAtLeast(0)
+        return age <= BookMemoryLimits.GRACE_WINDOW_PAGES
+    }
+
+    private fun glossaryRank(currentPage: Int): Comparator<RankedGlossaryTerm> =
+        Comparator { left, right ->
+            val scoreOrder = glossaryScore(right.entry, currentPage).compareTo(glossaryScore(left.entry, currentPage))
+            if (scoreOrder != 0) return@Comparator scoreOrder
+            val recentOrder = right.entry.lastSeenPage.compareTo(left.entry.lastSeenPage)
+            if (recentOrder != 0) return@Comparator recentOrder
+            val seenOrder = right.entry.seenCount.compareTo(left.entry.seenCount)
+            if (seenOrder != 0) return@Comparator seenOrder
+            right.index.compareTo(left.index)
+        }
+
+    private data class RankedGlossaryTerm(
+        val index: Int,
+        val entry: GlossaryEntry,
+    )
 
     private fun capCharacters(entries: List<CharacterNote>): List<CharacterNote> {
         if (entries.size <= BookMemoryLimits.MAX_CHARACTERS) return entries
@@ -334,6 +428,69 @@ object BookMemoryMerger {
         val learned = entries.filterNot { it.userEdited }
         val room = (BookMemoryLimits.MAX_CHARACTERS - locked.size).coerceAtLeast(0)
         return (locked + learned.takeLast(room)).take(BookMemoryLimits.MAX_CHARACTERS)
+    }
+}
+
+object GlossaryTermMatcher {
+    fun appearsIn(sourceText: String, term: String): Boolean {
+        val needle = term.trim()
+        if (needle.isEmpty() || sourceText.isEmpty()) return false
+        return if (usesSubstringMatch(needle)) {
+            sourceText.contains(needle, ignoreCase = true)
+        } else {
+            boundaryMatch(sourceText, needle)
+        }
+    }
+
+    private fun usesSubstringMatch(term: String): Boolean {
+        var index = 0
+        while (index < term.length) {
+            val codePoint = term.codePointAt(index)
+            if (isNonSpacedScript(codePoint)) return true
+            index += Character.charCount(codePoint)
+        }
+        return false
+    }
+
+    private fun isNonSpacedScript(codePoint: Int): Boolean =
+        when (Character.UnicodeScript.of(codePoint)) {
+            Character.UnicodeScript.HAN,
+            Character.UnicodeScript.HIRAGANA,
+            Character.UnicodeScript.KATAKANA,
+            Character.UnicodeScript.HANGUL,
+            Character.UnicodeScript.THAI,
+            Character.UnicodeScript.LAO,
+            Character.UnicodeScript.KHMER,
+            Character.UnicodeScript.MYANMAR,
+            -> true
+            else -> false
+        }
+
+    private fun boundaryMatch(text: String, term: String): Boolean {
+        var start = 0
+        while (start <= text.length - term.length) {
+            val index = indexOfIgnoreCase(text, term, start)
+            if (index < 0) return false
+            val beforeOk = index == 0 || !isWordChar(text, index - 1)
+            val after = index + term.length
+            val afterOk = after >= text.length || !isWordChar(text, after)
+            if (beforeOk && afterOk) return true
+            start = index + 1
+        }
+        return false
+    }
+
+    private fun indexOfIgnoreCase(text: String, term: String, start: Int): Int {
+        val last = text.length - term.length
+        for (index in start..last) {
+            if (text.regionMatches(index, term, 0, term.length, ignoreCase = true)) return index
+        }
+        return -1
+    }
+
+    private fun isWordChar(text: String, index: Int): Boolean {
+        val codePoint = text.codePointAt(index)
+        return Character.isLetterOrDigit(codePoint)
     }
 }
 

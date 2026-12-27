@@ -519,6 +519,13 @@ private fun GlossaryEditor(
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("${entry.sourceTerm} → ${entry.targetTerm}", fontWeight = FontWeight.SemiBold)
+            if (entry.seenCount > 1) {
+                Text(
+                    "seen ${entry.seenCount}×",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (entry.note.isNotBlank() && !expanded) {
                 Text(entry.note, style = MaterialTheme.typography.bodySmall)
             }
