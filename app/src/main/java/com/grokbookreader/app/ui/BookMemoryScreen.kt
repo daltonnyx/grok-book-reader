@@ -486,31 +486,73 @@ private fun GlossaryCastPane(
     var rewriteError by remember(profile.id) { mutableStateOf<String?>(null) }
     var preview by remember(profile.id) { mutableStateOf<List<RewritePreviewItem>?>(null) }
     val selectedCount = selectedGlossary.size + selectedCharacters.size
+    val hasSelectableItems = profile.glossary.isNotEmpty() || profile.charactersAndAddress.isNotEmpty()
+    val allItemsSelected = hasSelectableItems &&
+        profile.glossary.all { it.sourceTerm in selectedGlossary } &&
+        profile.charactersAndAddress.all { it.name in selectedCharacters }
+    val glossaryAllSelected = profile.glossary.isNotEmpty() &&
+        profile.glossary.all { it.sourceTerm in selectedGlossary }
+    val charactersAllSelected = profile.charactersAndAddress.isNotEmpty() &&
+        profile.charactersAndAddress.all { it.name in selectedCharacters }
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (selectedCount > 0) {
+        if (hasSelectableItems) {
             Card(Modifier.fillMaxWidth()) {
-                Row(
+                Column(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("$selectedCount selected", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                    if (selectedCount == 1) {
-                        OutlinedButton(
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Button(
                             onClick = {
-                                editingGlossary = selectedGlossary.singleOrNull()
-                                editingCharacter = selectedCharacters.singleOrNull()
-                                if (editingGlossary != null) pane = CastPane.GLOSSARY
-                                if (editingCharacter != null) pane = CastPane.CAST
+                                if (allItemsSelected) {
+                                    selectedGlossary = emptySet()
+                                    selectedCharacters = emptySet()
+                                } else {
+                                    selectedGlossary = profile.glossary.map { it.sourceTerm }.toSet()
+                                    selectedCharacters = profile.charactersAndAddress.map { it.name }.toSet()
+                                }
                             },
-                        ) { Text("Edit") }
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(if (allItemsSelected) "Deselect all" else "Select all", maxLines = 1)
+                        }
+                        if (selectedCount > 0) {
+                            Button(
+                                onClick = {
+                                    rewriteError = null
+                                    preview = null
+                                    rewriteOpen = true
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Rewrite selected ($selectedCount)", maxLines = 1)
+                            }
+                        }
                     }
-                    Button(onClick = {
-                        rewriteError = null
-                        preview = null
-                        rewriteOpen = true
-                    }) { Text("Rewrite selected ($selectedCount)") }
+                    if (selectedCount > 0) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("$selectedCount selected", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                            if (selectedCount == 1) {
+                                OutlinedButton(
+                                    onClick = {
+                                        editingGlossary = selectedGlossary.singleOrNull()
+                                        editingCharacter = selectedCharacters.singleOrNull()
+                                        if (editingGlossary != null) pane = CastPane.GLOSSARY
+                                        if (editingCharacter != null) pane = CastPane.CAST
+                                    },
+                                ) { Text("Edit") }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -538,15 +580,25 @@ private fun GlossaryCastPane(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "${profile.glossary.size} / $glossaryCap",
+                            "Glossary · ${profile.glossary.size} / $glossaryCap",
+                            modifier = Modifier.weight(1f),
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TextButton(onClick = { selectedGlossary = profile.glossary.map { it.sourceTerm }.toSet() }) {
-                                Text("Select all")
+                        if (profile.glossary.isNotEmpty()) {
+                            TextButton(
+                                onClick = {
+                                    selectedGlossary = if (glossaryAllSelected) {
+                                        emptySet()
+                                    } else {
+                                        profile.glossary.map { it.sourceTerm }.toSet()
+                                    }
+                                },
+                            ) {
+                                Text(if (glossaryAllSelected) "Clear" else "Select all", maxLines = 1)
                             }
-                            TextButton(onClick = { selectedGlossary = emptySet() }) { Text("Clear") }
                         }
                     }
                 }
@@ -590,15 +642,25 @@ private fun GlossaryCastPane(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "${profile.charactersAndAddress.size} characters",
+                            "Characters & Address · ${profile.charactersAndAddress.size}",
+                            modifier = Modifier.weight(1f),
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TextButton(onClick = {
-                                selectedCharacters = profile.charactersAndAddress.map { it.name }.toSet()
-                            }) { Text("Select all") }
-                            TextButton(onClick = { selectedCharacters = emptySet() }) { Text("Clear") }
+                        if (profile.charactersAndAddress.isNotEmpty()) {
+                            TextButton(
+                                onClick = {
+                                    selectedCharacters = if (charactersAllSelected) {
+                                        emptySet()
+                                    } else {
+                                        profile.charactersAndAddress.map { it.name }.toSet()
+                                    }
+                                },
+                            ) {
+                                Text(if (charactersAllSelected) "Clear" else "Select all", maxLines = 1)
+                            }
                         }
                     }
                 }
