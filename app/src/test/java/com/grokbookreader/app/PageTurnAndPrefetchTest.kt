@@ -61,12 +61,57 @@ class PageTurnAndPrefetchTest {
             ),
         )
         assertThat(sanitized.pageTurnDelayMs).isEqualTo(300L)
-        assertThat(sanitized.earlyTurnLeadSeconds).isEqualTo(15)
+        assertThat(sanitized.earlyTurnLeadSeconds).isEqualTo(25)
+        assertThat(ReaderSettings.sanitizeLeadSeconds(25)).isEqualTo(25)
+        assertThat(ReaderSettings.sanitize(AppSettings(earlyTurnLeadSeconds = 25)).earlyTurnLeadSeconds).isEqualTo(25)
+        assertThat(ReaderSettings.sanitizeLeadSeconds(26)).isEqualTo(25)
+        assertThat(ReaderSettings.MAX_EARLY_TURN_LEAD_SECONDS * 1000).isEqualTo(25_000)
+        assertThat(
+            PrefetchTrigger.shouldStart(
+                autoNext = true,
+                prefetchEnabled = true,
+                alreadyTriggered = false,
+                remainingMs = 25_000L,
+                leadSeconds = 25,
+                playing = true,
+            ),
+        ).isTrue()
         assertThat(ReaderSettings.sanitizeDelayMs(1140L)).isEqualTo(1100L)
         assertThat(ReaderSettings.sanitizeDelayMs(3600L)).isEqualTo(3000L)
         assertThat(PageTurnGesture.fromStored("SCROLL_DOWN")).isEqualTo(PageTurnGesture.SCROLL_DOWN)
         assertThat(PageTurnGesture.fromStored("not-a-gesture")).isEqualTo(PageTurnGesture.SWIPE_LEFT)
         assertThat(PageTurnGesture.fromStored(null)).isEqualTo(PageTurnGesture.SWIPE_LEFT)
+    }
+
+    @Test
+    fun earlyPrefetchLeadAcceptsTwentyFiveSecondsAndClampsAbove() {
+        assertThat(ReaderSettings.DEFAULT_EARLY_TURN_LEAD_SECONDS).isEqualTo(6)
+        assertThat(ReaderSettings.MAX_EARLY_TURN_LEAD_SECONDS).isEqualTo(25)
+        assertThat(ReaderSettings.sanitizeLeadSeconds(25)).isEqualTo(25)
+        assertThat(ReaderSettings.sanitize(AppSettings(earlyTurnLeadSeconds = 25)).earlyTurnLeadSeconds).isEqualTo(25)
+        assertThat(ReaderSettings.MAX_EARLY_TURN_LEAD_SECONDS * 1000).isEqualTo(25_000)
+        assertThat(ReaderSettings.sanitizeLeadSeconds(26)).isEqualTo(25)
+        assertThat(ReaderSettings.sanitize(AppSettings(earlyTurnLeadSeconds = 40)).earlyTurnLeadSeconds).isEqualTo(25)
+        assertThat(
+            PrefetchTrigger.shouldStart(
+                autoNext = true,
+                prefetchEnabled = true,
+                alreadyTriggered = false,
+                remainingMs = 25_000L,
+                leadSeconds = ReaderSettings.sanitizeLeadSeconds(25),
+                playing = true,
+            ),
+        ).isTrue()
+        assertThat(
+            PrefetchTrigger.shouldStart(
+                autoNext = true,
+                prefetchEnabled = true,
+                alreadyTriggered = false,
+                remainingMs = 25_001L,
+                leadSeconds = 25,
+                playing = true,
+            ),
+        ).isFalse()
     }
 
     @Test

@@ -6,7 +6,7 @@ object ReaderSettings {
     const val PAGE_TURN_DELAY_STEP_MS = 100L
     const val DEFAULT_PAGE_TURN_DELAY_MS = 1100L
     const val MIN_EARLY_TURN_LEAD_SECONDS = 0
-    const val MAX_EARLY_TURN_LEAD_SECONDS = 15
+    const val MAX_EARLY_TURN_LEAD_SECONDS = 25
     const val DEFAULT_EARLY_TURN_LEAD_SECONDS = 6
     const val DEFAULT_RETURN_TO_PAGE_AFTER_PREFETCH = true
     const val MIN_MAX_GLOSSARY_TERMS = 10

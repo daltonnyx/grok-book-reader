@@ -255,16 +255,22 @@ fun SettingsScreen(
             }
         }
         Text(
-            "Early turn lead time: ${settings.earlyTurnLeadSeconds}s",
+            "Early prefetch lead time: ${settings.earlyTurnLeadSeconds}s",
             fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            "${ReaderSettings.MIN_EARLY_TURN_LEAD_SECONDS}–${ReaderSettings.MAX_EARLY_TURN_LEAD_SECONDS}s. Default is ${ReaderSettings.DEFAULT_EARLY_TURN_LEAD_SECONDS}s.",
+            style = MaterialTheme.typography.bodySmall,
         )
         Slider(
             value = settings.earlyTurnLeadSeconds.toFloat(),
             onValueChange = { value ->
-                onSettingsChange { it.copy(earlyTurnLeadSeconds = value.toInt()) }
+                onSettingsChange {
+                    it.copy(earlyTurnLeadSeconds = ReaderSettings.sanitizeLeadSeconds(value.toInt()))
+                }
             },
             valueRange = ReaderSettings.MIN_EARLY_TURN_LEAD_SECONDS.toFloat()..ReaderSettings.MAX_EARLY_TURN_LEAD_SECONDS.toFloat(),
-            steps = 14,
+            steps = 24,
         )
 
         Text("Book Memory", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
