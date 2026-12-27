@@ -20,6 +20,8 @@ data class AppSettings(
     val autoTurnPage: Boolean = false,
     val detectManualPageTurn: Boolean = true,
     val summarizeUnspeakableBlocks: Boolean = true,
+    val saveBookPageCache: Boolean = true,
+    val useBookPageCache: Boolean = true,
     val showTranslationOverlay: Boolean = true,
     val showOriginalText: Boolean = false,
     val authMode: AuthMode = AuthMode.OAUTH,

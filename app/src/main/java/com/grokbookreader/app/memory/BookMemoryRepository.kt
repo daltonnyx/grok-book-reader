@@ -45,6 +45,7 @@ class BookMemoryRepository(
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val idFactory: () -> String = { UUID.randomUUID().toString() },
     private val maxGlossaryTerms: () -> Int = { BookMemoryLimits.DEFAULT_MAX_GLOSSARY },
+    private val onProfileDeleted: (String) -> Unit = {},
 ) {
     private val mutex = Mutex()
     private val profileMutexes = mutableMapOf<String, Mutex>()
@@ -92,6 +93,7 @@ class BookMemoryRepository(
         val active = _snapshot.value.activeBookProfileId.takeIf { id -> remaining.any { it.id == id } }
         profileMutexes.remove(profileId)
         publish(BookMemorySnapshot(profiles = remaining, activeBookProfileId = active))
+        onProfileDeleted(profileId)
     }
 
     @Synchronized

@@ -5,6 +5,7 @@ import com.grokbookreader.app.auth.AuthSession
 import com.grokbookreader.app.auth.OkHttpFormClient
 import com.grokbookreader.app.auth.XaiOAuthClient
 import com.grokbookreader.app.data.SettingsRepository
+import com.grokbookreader.app.cache.BookPageStore
 import com.grokbookreader.app.memory.BookMemoryRepository
 import com.grokbookreader.app.memory.SharedPreferencesBookMemoryPersistence
 import com.grokbookreader.app.network.GrokApiClient
@@ -27,6 +28,8 @@ class GrokBookReaderApp : Application() {
         private set
     lateinit var usageStatsRepository: UsageStatsRepository
         private set
+    lateinit var bookPageStore: BookPageStore
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -38,9 +41,11 @@ class GrokBookReaderApp : Application() {
             tokenStore = settingsRepository.credentials,
         )
         authSession = AuthSession(settingsRepository, settingsRepository.credentials, oauthClient)
+        bookPageStore = BookPageStore(java.io.File(filesDir, BookPageStore.ROOT_DIR_NAME))
         bookMemoryRepository = BookMemoryRepository(
             persistence = SharedPreferencesBookMemoryPersistence(this),
             maxGlossaryTerms = { settingsRepository.current().maxGlossaryTerms },
+            onProfileDeleted = { profileId -> bookPageStore.clearBookPages(profileId) },
         )
         usageStatsRepository = UsageStatsRepository(SharedPreferencesUsageStatsPersistence(this))
         readerEngine = ReaderEngine(
@@ -50,6 +55,7 @@ class GrokBookReaderApp : Application() {
             authSession,
             bookMemoryRepository,
             usageStatsRepository,
+            bookPageStore,
         )
     }
 

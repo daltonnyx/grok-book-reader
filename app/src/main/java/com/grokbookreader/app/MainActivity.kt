@@ -93,6 +93,16 @@ class MainActivity : ComponentActivity() {
                     engine = app.readerEngine,
                     bookMemoryRepository = app.bookMemoryRepository,
                     usageStatsRepository = app.usageStatsRepository,
+                    bookPageStore = app.bookPageStore,
+                    savedPagesLabel = app.bookPageStore.getTotalStorageSummary().label(),
+                    onClearSavedAudio = {
+                        app.bookPageStore.clearAllAudio()
+                        authTick++
+                    },
+                    onClearAllSavedPages = {
+                        app.bookPageStore.clearAllStorage()
+                        authTick++
+                    },
                     onOpenOverlaySettings = {
                         startActivity(PermissionHelper.overlaySettingsIntent(this))
                     },

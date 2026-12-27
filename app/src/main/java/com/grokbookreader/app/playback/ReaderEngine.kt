@@ -3,6 +3,9 @@ package com.grokbookreader.app.playback
 import android.content.Context
 import com.grokbookreader.app.auth.AuthMode
 import com.grokbookreader.app.auth.AuthSession
+import com.grokbookreader.app.cache.BookPageCachePolicy
+import com.grokbookreader.app.cache.BookPageCacheUse
+import com.grokbookreader.app.cache.BookPageStore
 import com.grokbookreader.app.data.SettingsRepository
 import com.grokbookreader.app.data.VoiceInfo
 import com.grokbookreader.app.memory.BookMemoryExtractorPrompt
@@ -34,6 +37,7 @@ class ReaderEngine(
     private val authSession: AuthSession,
     private val bookMemoryRepository: BookMemoryRepository,
     private val usageStatsRepository: UsageStatsRepository,
+    private val bookPageStore: BookPageStore,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val player = ChunkedTtsPlayer(context, scope)
@@ -61,7 +65,11 @@ class ReaderEngine(
             _state.update {
                 it.copy(
                     phase = ReaderPhase.PLAYING,
-                    status = "Speaking ${index + 1} of $total",
+                    status = if (it.status.contains("(cached)")) {
+                        "Speaking ${index + 1} of $total (cached)"
+                    } else {
+                        "Speaking ${index + 1} of $total"
+                    },
                     error = null,
                 )
             }
@@ -254,6 +262,7 @@ class ReaderEngine(
         countAsPage: Boolean = rememberPage,
     ): PageSpeakResult {
         val settings = settingsRepository.current()
+        val carriedBefore = carryOver.pendingCarryOverFragment
         val prepared = if (rememberPage) {
             prepareIncomingPage(original, continuation)
         } else {
@@ -303,21 +312,15 @@ class ReaderEngine(
             fail("No readable text was found on this page.")
             return PageSpeakResult.FAILED
         }
+        val liveCarryRatio = if (continuation && carriedBefore.isNotBlank()) {
+            CarryOverSplit.ratio(carriedBefore, incoming)
+        } else {
+            0f
+        }
         pendingEndOfBookFlush = prepared.flushCarryOver
         if (!sessionOpen) {
             readingContext = ReadingContext()
             sessionOpen = true
-        }
-
-        if (!authSession.isConfigured()) {
-            fail(
-                if (settings.authMode == AuthMode.OAUTH) {
-                    "Sign in with Grok OAuth in Settings."
-                } else {
-                    "Add your xAI API key in Settings."
-                },
-            )
-            return PageSpeakResult.FAILED
         }
 
         sessionJobActive = true
@@ -332,13 +335,15 @@ class ReaderEngine(
         }
 
         return try {
-            val translated = translatePage(incoming)
+            val resolved = resolveSpeech(incoming, isolateFirstSentence = false, carryOverSplitRatio = liveCarryRatio)
             if (rememberPage) {
-                rememberSpokenPage(incoming, translated)
+                rememberSpokenPage(incoming, resolved.translated)
             }
-            scheduleBookMemoryUpdate(UnspeakableBlockDetector.textForBookMemory(incoming), translated)
+            if (!resolved.translatedFromCache) {
+                scheduleBookMemoryUpdate(UnspeakableBlockDetector.textForBookMemory(incoming), resolved.translated)
+            }
             if (countAsPage) recordPageRead()
-            speakTranslated(translated, incoming, rememberPage = false)
+            speakResolved(resolved, incoming)
             PageSpeakResult.SPOKEN
         } catch (error: Exception) {
             fail(error.message ?: "Translation failed.")
@@ -373,15 +378,19 @@ class ReaderEngine(
             return null
         }
         val incoming = prepared.speakText
-        if (incoming.isBlank() || !authSession.isConfigured()) return null
-        val translated = translatePage(incoming)
-        scheduleBookMemoryUpdate(UnspeakableBlockDetector.textForBookMemory(incoming), translated)
-        val chunks = TextChunker.chunkTranslatedTextForPlayback(
-            translated,
+        if (incoming.isBlank()) return null
+        val resolved = resolveSpeech(
+            incoming = incoming,
             isolateFirstSentence = hasCarriedOverSentence && returnedToPreviousPage,
+            carryOverSplitRatio = carryOverSplitRatio,
         )
+        if (!resolved.translatedFromCache) {
+            scheduleBookMemoryUpdate(UnspeakableBlockDetector.textForBookMemory(incoming), resolved.translated)
+        }
+        val translated = resolved.translated
+        val chunks = resolved.chunks
+        val audio = resolved.audio
         if (chunks.isEmpty()) return null
-        val audio = synthesizeChunks(chunks)
         return PrefetchedPage(
             originalText = incoming,
             translatedText = translated,
@@ -394,6 +403,7 @@ class ReaderEngine(
             returnedToPreviousPage = returnedToPreviousPage,
             hasCarriedOverSentence = hasCarriedOverSentence,
             carryOverSplitRatio = carryOverSplitRatio,
+            fromCache = resolved.fromCache,
         )
     }
 
@@ -440,19 +450,23 @@ class ReaderEngine(
             return null
         }
         val incoming = prepared.speakText
-        if (incoming.isBlank() || !authSession.isConfigured()) return null
+        if (incoming.isBlank()) return null
         val carriedFragment = prepared.session.pendingCarryOverFragment
         val hasCarriedOverSentence = carriedFragment.isNotBlank() &&
             prepared.session.pendingUnspeakableBlock.isBlank() &&
             !UnspeakableBlockDetector.containsMarkedBlock(incoming)
-        val translated = translatePage(incoming)
-        scheduleBookMemoryUpdate(UnspeakableBlockDetector.textForBookMemory(incoming), translated)
-        val chunks = TextChunker.chunkTranslatedTextForPlayback(
-            translated,
+        val resolved = resolveSpeech(
+            incoming = incoming,
             isolateFirstSentence = hasCarriedOverSentence && returnedToPreviousPage,
+            carryOverSplitRatio = 0f,
         )
+        if (!resolved.translatedFromCache) {
+            scheduleBookMemoryUpdate(UnspeakableBlockDetector.textForBookMemory(incoming), resolved.translated)
+        }
+        val translated = resolved.translated
+        val chunks = resolved.chunks
+        val audio = resolved.audio
         if (chunks.isEmpty()) return null
-        val audio = synthesizeChunks(chunks)
         return PrefetchedPage(
             originalText = incoming,
             translatedText = translated,
@@ -465,21 +479,11 @@ class ReaderEngine(
             returnedToPreviousPage = returnedToPreviousPage,
             hasCarriedOverSentence = hasCarriedOverSentence && returnedToPreviousPage,
             carryOverSplitRatio = 0f,
+            fromCache = resolved.fromCache,
         )
     }
 
     private suspend fun speakAlreadyPrepared(incoming: String): PageSpeakResult {
-        val settings = settingsRepository.current()
-        if (!authSession.isConfigured()) {
-            fail(
-                if (settings.authMode == AuthMode.OAUTH) {
-                    "Sign in with Grok OAuth in Settings."
-                } else {
-                    "Add your xAI API key in Settings."
-                },
-            )
-            return PageSpeakResult.FAILED
-        }
         sessionJobActive = true
         if (!sessionOpen) {
             sessionOpen = true
@@ -494,11 +498,13 @@ class ReaderEngine(
             )
         }
         return try {
-            val translated = translatePage(incoming)
-            rememberSpokenPage(incoming, translated)
-            scheduleBookMemoryUpdate(UnspeakableBlockDetector.textForBookMemory(incoming), translated)
+            val resolved = resolveSpeech(incoming, isolateFirstSentence = false, carryOverSplitRatio = 0f)
+            rememberSpokenPage(incoming, resolved.translated)
+            if (!resolved.translatedFromCache) {
+                scheduleBookMemoryUpdate(UnspeakableBlockDetector.textForBookMemory(incoming), resolved.translated)
+            }
             recordPageRead()
-            speakTranslated(translated, incoming, rememberPage = false)
+            speakResolved(resolved, incoming)
             PageSpeakResult.SPOKEN
         } catch (error: Exception) {
             fail(error.message ?: "Translation failed.")
@@ -519,7 +525,7 @@ class ReaderEngine(
         _state.update {
             it.copy(
                 phase = ReaderPhase.SYNTHESIZING,
-                status = "Playing next page…",
+                status = if (page.fromCache) "Playing next page (cached)" else "Playing next page…",
                 originalText = page.originalText,
                 translatedText = page.translatedText,
                 error = null,
@@ -743,29 +749,130 @@ class ReaderEngine(
     }
 
     private suspend fun speakTranslated(translated: String, original: String, rememberPage: Boolean) {
+        val resolved = resolveSpeech(original.ifBlank { translated }, isolateFirstSentence = false, carryOverSplitRatio = 0f)
+        speakResolved(resolved.copy(translated = translated), original)
+        if (rememberPage) {
+            rememberSpokenPage(original, translated)
+        }
+    }
+
+    private fun speakResolved(resolved: ResolvedSpeech, original: String) {
         val settings = settingsRepository.current()
-        val chunks = TextChunker.chunk(translated)
-        if (chunks.isEmpty()) {
+        if (resolved.chunks.isEmpty() || resolved.audio.isEmpty()) {
             fail("The translation was empty.")
             return
         }
         _state.update {
             it.copy(
                 phase = ReaderPhase.SYNTHESIZING,
-                status = "Preparing Grok speech…",
+                status = if (resolved.fromCache) "Playing (cached)" else "Preparing Grok speech…",
                 originalText = original,
-                translatedText = translated,
+                translatedText = resolved.translated,
             )
         }
         player.play(
-            chunks = chunks,
+            chunks = resolved.chunks,
+            preparedAudio = resolved.audio,
             speed = settings.speechSpeed,
             synthesize = { chunk ->
                 runBlocking { synthesizeChunk(chunk) }
             },
         )
-        if (rememberPage) {
-            rememberSpokenPage(original, translated)
-        }
     }
+
+    private suspend fun resolveSpeech(
+        incoming: String,
+        isolateFirstSentence: Boolean,
+        carryOverSplitRatio: Float,
+    ): ResolvedSpeech {
+        val settings = settingsRepository.current()
+        val bookId = BookPageStore.bucketId(bookMemoryRepository.activeProfile()?.id)
+        val match = if (settings.useBookPageCache) {
+            bookPageStore.findCachedPage(
+                bookId = bookId,
+                normalizedText = incoming,
+                targetLanguage = settings.targetLanguage,
+                summarizeUnspeakableBlocks = settings.summarizeUnspeakableBlocks,
+                ttsVoice = settings.voiceId,
+            )
+        } else {
+            null
+        }
+        when (BookPageCachePolicy.classify(settings.useBookPageCache, match)) {
+            BookPageCacheUse.FULL_HIT -> {
+                val page = match!!.page
+                val chunks = TextChunker.chunkTranslatedTextForPlayback(page.translatedText, isolateFirstSentence)
+                val audio = bookPageStore.readAudioChunks(bookId, page)
+                if (audio != null && chunks.size == audio.size && chunks.isNotEmpty()) {
+                    return ResolvedSpeech(
+                        translated = page.translatedText,
+                        chunks = chunks,
+                        audio = audio,
+                        fromCache = true,
+                        translatedFromCache = true,
+                    )
+                }
+            }
+            BookPageCacheUse.TRANSLATION_ONLY -> {
+                requireAuth(settings.authMode)
+                val translated = match!!.page.translatedText
+                val chunks = TextChunker.chunkTranslatedTextForPlayback(translated, isolateFirstSentence)
+                if (chunks.isEmpty()) throw IllegalStateException("The translation was empty.")
+                val audio = synthesizeChunks(chunks)
+                maybeSavePage(incoming, translated, chunks, audio, carryOverSplitRatio)
+                return ResolvedSpeech(translated, chunks, audio, fromCache = false, translatedFromCache = true)
+            }
+            BookPageCacheUse.MISS -> Unit
+        }
+        requireAuth(settings.authMode)
+        val translated = translatePage(incoming)
+        val chunks = TextChunker.chunkTranslatedTextForPlayback(translated, isolateFirstSentence)
+        if (chunks.isEmpty()) throw IllegalStateException("The translation was empty.")
+        val audio = synthesizeChunks(chunks)
+        maybeSavePage(incoming, translated, chunks, audio, carryOverSplitRatio)
+        return ResolvedSpeech(translated, chunks, audio, fromCache = false, translatedFromCache = false)
+    }
+
+    private fun maybeSavePage(
+        sourceText: String,
+        translatedText: String,
+        chunks: List<String>,
+        audio: List<ByteArray>,
+        carryOverSplitRatio: Float,
+    ) {
+        val settings = settingsRepository.current()
+        if (!BookPageCachePolicy.shouldSave(settings.saveBookPageCache)) return
+        if (chunks.isEmpty() || audio.size != chunks.size) return
+        bookPageStore.savePage(
+            bookId = BookPageStore.bucketId(bookMemoryRepository.activeProfile()?.id),
+            sourceText = sourceText,
+            translatedText = translatedText,
+            sourceLanguage = settings.sourceLanguage,
+            targetLanguage = settings.targetLanguage,
+            translationModel = settings.translationModel,
+            ttsVoice = settings.voiceId,
+            summarizeUnspeakableBlocks = settings.summarizeUnspeakableBlocks,
+            carryOverSplitRatio = carryOverSplitRatio,
+            audioChunks = audio,
+        )
+    }
+
+    private fun requireAuth(authMode: AuthMode) {
+        if (authSession.isConfigured()) return
+        throw IllegalStateException(
+            if (authMode == AuthMode.OAUTH) {
+                "Sign in with Grok OAuth in Settings."
+            } else {
+                "Add your xAI API key in Settings."
+            },
+        )
+    }
+
+    private data class ResolvedSpeech(
+        val translated: String,
+        val chunks: List<String>,
+        val audio: List<ByteArray>,
+        val fromCache: Boolean,
+        val translatedFromCache: Boolean,
+    )
 }

@@ -23,15 +23,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.grokbookreader.app.cache.BookPageStore
 import com.grokbookreader.app.memory.BookMemoryRepository
 import com.grokbookreader.app.memory.BookProfile
 import com.grokbookreader.app.memory.CharacterNote
 import com.grokbookreader.app.memory.GlossaryEntry
 
 @Composable
-fun BookMemoryScreen(repository: BookMemoryRepository) {
+fun BookMemoryScreen(repository: BookMemoryRepository, store: BookPageStore) {
     val snapshot by repository.snapshot.collectAsStateWithLifecycle()
     val active = snapshot.activeProfile()
+    var cacheTick by remember { mutableStateOf(0) }
+    var viewingUnassigned by remember { mutableStateOf(false) }
+    val unassignedSummary = store.getStorageSummary(BookPageStore.UNASSIGNED_BOOK_ID)
     var rename by remember(active?.id, active?.title) { mutableStateOf(active?.title.orEmpty()) }
     var tone by remember(active?.id, active?.toneAndStyle) { mutableStateOf(active?.toneAndStyle.orEmpty()) }
     var summary by remember(active?.id, active?.rollingSummary) { mutableStateOf(active?.rollingSummary.orEmpty()) }
@@ -68,12 +72,49 @@ fun BookMemoryScreen(repository: BookMemoryRepository) {
         }
 
         snapshot.profiles.forEach { profile ->
+            val storage = store.getStorageSummary(profile.id)
             ProfileCard(
                 profile = profile,
-                active = profile.id == snapshot.activeBookProfileId,
-                onSelect = { repository.setActive(profile.id) },
-                onDelete = { repository.delete(profile.id) },
+                active = profile.id == snapshot.activeBookProfileId && !viewingUnassigned,
+                storageLabel = storage.label(),
+                onSelect = {
+                    viewingUnassigned = false
+                    repository.setActive(profile.id)
+                },
+                onDelete = {
+                    repository.delete(profile.id)
+                    cacheTick++
+                },
                 onClear = { repository.clearMemory(profile.id) },
+            )
+        }
+
+        if (unassignedSummary.pageCount > 0) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (viewingUnassigned) "No Book (Unassigned) · selected" else "No Book (Unassigned)",
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(unassignedSummary.label())
+                    Button(onClick = { viewingUnassigned = true }) {
+                        Text(if (viewingUnassigned) "Selected" else "View saved pages")
+                    }
+                }
+            }
+        }
+
+        val savedBookId = when {
+            viewingUnassigned -> BookPageStore.UNASSIGNED_BOOK_ID
+            active != null -> active.id
+            else -> null
+        }
+        if (savedBookId != null) {
+            SavedPagesSection(
+                bookId = savedBookId,
+                store = store,
+                refreshTick = cacheTick,
+                onChanged = { cacheTick++ },
             )
         }
 
@@ -210,6 +251,7 @@ fun BookMemoryScreen(repository: BookMemoryRepository) {
 private fun ProfileCard(
     profile: BookProfile,
     active: Boolean,
+    storageLabel: String,
     onSelect: () -> Unit,
     onDelete: () -> Unit,
     onClear: () -> Unit,
@@ -221,6 +263,7 @@ private fun ProfileCard(
                 fontWeight = FontWeight.SemiBold,
             )
             Text("${profile.pagesProcessed} pages · ${profile.glossary.size} terms · ${profile.charactersAndAddress.size} characters")
+            Text(storageLabel, color = MaterialTheme.colorScheme.primary)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = onSelect) { Text(if (active) "Selected" else "Use") }
                 OutlinedButton(onClick = onClear) { Text("Clear memory") }

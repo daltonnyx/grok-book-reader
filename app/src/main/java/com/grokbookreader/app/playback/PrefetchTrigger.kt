@@ -73,6 +73,7 @@ data class PrefetchedPage(
     val returnedToPreviousPage: Boolean = false,
     val hasCarriedOverSentence: Boolean = false,
     val carryOverSplitRatio: Float = 0f,
+    val fromCache: Boolean = false,
 )
 
 enum class ForwardTurnTiming {

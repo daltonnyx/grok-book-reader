@@ -8,8 +8,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
@@ -59,9 +61,14 @@ fun SettingsScreen(
     onCheckOAuthNow: () -> Unit,
     onSelectRegion: () -> Unit,
     onResetRegion: () -> Unit,
+    savedPagesLabel: String,
+    onClearSavedAudio: () -> Unit,
+    onClearAllSavedPages: () -> Unit,
 ) {
     var keyVisible by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
+    var confirmClearAudio by remember { mutableStateOf(false) }
+    var confirmClearPages by remember { mutableStateOf(false) }
     val models = (LanguageCatalog.translationModels + liveModels).distinct()
 
     Column(
@@ -295,6 +302,67 @@ fun SettingsScreen(
             valueRange = ReaderSettings.MIN_MAX_MEMORY_PROMPT_CHARS.toFloat()..ReaderSettings.MAX_MAX_MEMORY_PROMPT_CHARS.toFloat(),
             steps = 7,
         )
+
+        Text("Saved Pages & Audio", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            "Saved translations and speech stay on this device so a re-read can play without calling Grok again.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        ToggleRow(
+            label = "Save translations & audio per book",
+            checked = settings.saveBookPageCache,
+            subtitle = "Keep each finished page's translation and MP3 audio in that book's folder",
+        ) { checked ->
+            onSettingsChange { it.copy(saveBookPageCache = checked) }
+        }
+        ToggleRow(
+            label = "Reuse saved pages on re-read",
+            checked = settings.useBookPageCache,
+            subtitle = "Play a matching saved page instead of translating and synthesizing it again",
+        ) { checked ->
+            onSettingsChange { it.copy(useBookPageCache = checked) }
+        }
+        Text(savedPagesLabel, color = MaterialTheme.colorScheme.primary)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { confirmClearAudio = true }) { Text("Clear saved audio") }
+            OutlinedButton(onClick = { confirmClearPages = true }) { Text("Clear all saved pages") }
+        }
+        if (confirmClearAudio) {
+            AlertDialog(
+                onDismissRequest = { confirmClearAudio = false },
+                title = { Text("Clear saved audio?") },
+                text = { Text("This removes saved MP3 files and keeps the translated text.") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            confirmClearAudio = false
+                            onClearSavedAudio()
+                        },
+                    ) { Text("Clear audio") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmClearAudio = false }) { Text("Cancel") }
+                },
+            )
+        }
+        if (confirmClearPages) {
+            AlertDialog(
+                onDismissRequest = { confirmClearPages = false },
+                title = { Text("Clear all saved pages?") },
+                text = { Text("This deletes every saved translation and audio file for all books.") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            confirmClearPages = false
+                            onClearAllSavedPages()
+                        },
+                    ) { Text("Clear all") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmClearPages = false }) { Text("Cancel") }
+                },
+            )
+        }
 
         Text("Reading Region", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(

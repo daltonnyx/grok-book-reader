@@ -21,6 +21,7 @@ import androidx.navigation.compose.rememberNavController
 import com.grokbookreader.app.auth.DeviceLoginState
 import com.grokbookreader.app.data.AppSettings
 import com.grokbookreader.app.data.VoiceInfo
+import com.grokbookreader.app.cache.BookPageStore
 import com.grokbookreader.app.memory.BookMemoryRepository
 import com.grokbookreader.app.playback.ReaderEngine
 import com.grokbookreader.app.usage.UsageStatsRepository
@@ -41,6 +42,10 @@ fun AppNav(
     engine: ReaderEngine,
     bookMemoryRepository: BookMemoryRepository,
     usageStatsRepository: UsageStatsRepository,
+    bookPageStore: BookPageStore,
+    savedPagesLabel: String,
+    onClearSavedAudio: () -> Unit,
+    onClearAllSavedPages: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onRequestCapture: () -> Unit,
@@ -114,7 +119,7 @@ fun AppNav(
                 )
             }
             composable("books") {
-                BookMemoryScreen(bookMemoryRepository)
+                BookMemoryScreen(bookMemoryRepository, bookPageStore)
             }
             composable("stats") {
                 StatsScreen(usageStatsRepository, bookMemoryRepository)
@@ -139,6 +144,9 @@ fun AppNav(
                     onCheckOAuthNow = onCheckOAuthNow,
                     onSelectRegion = onSelectRegion,
                     onResetRegion = onResetRegion,
+                    savedPagesLabel = savedPagesLabel,
+                    onClearSavedAudio = onClearSavedAudio,
+                    onClearAllSavedPages = onClearAllSavedPages,
                 )
             }
             composable("test") {
