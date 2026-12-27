@@ -700,7 +700,7 @@ class ReaderEngine(
                     usage = result.usage,
                 )
                 val update = BookMemoryJson.parseUpdate(result.text) ?: return@launch
-                bookMemoryRepository.applyUpdate(profile.id, update)
+                bookMemoryRepository.applyUpdate(profile.id, update, sourceText)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
