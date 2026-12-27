@@ -119,7 +119,11 @@ fun AppNav(
                 )
             }
             composable("books") {
-                BookMemoryScreen(bookMemoryRepository, bookPageStore)
+                BookMemoryScreen(
+                    repository = bookMemoryRepository,
+                    store = bookPageStore,
+                    glossaryCap = settings.maxGlossaryTerms,
+                )
             }
             composable("stats") {
                 StatsScreen(usageStatsRepository, bookMemoryRepository)

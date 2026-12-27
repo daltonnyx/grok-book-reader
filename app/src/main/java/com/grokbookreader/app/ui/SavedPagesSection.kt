@@ -3,12 +3,17 @@ package com.grokbookreader.app.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -33,6 +38,7 @@ fun SavedPagesSection(
     store: BookPageStore,
     refreshTick: Int,
     onChanged: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val player = remember { SavedPagePlayer(context) }
@@ -50,22 +56,30 @@ fun SavedPagesSection(
             playingPageId = null
             paused = false
         }
-        onDispose {
-            player.stop()
-        }
+        onDispose { player.stop() }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Saved Pages", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text(summary.label(), color = MaterialTheme.colorScheme.primary)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { confirmClearAudio = true }) { Text("Clear audio") }
-            OutlinedButton(onClick = { confirmClearPages = true }) { Text("Clear saved pages") }
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        item(key = "saved-header") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(summary.label(), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { confirmClearAudio = true }) { Text("Clear audio") }
+                    OutlinedButton(onClick = { confirmClearPages = true }) { Text("Clear saved pages") }
+                }
+                HorizontalDivider()
+            }
         }
         if (pages.isEmpty()) {
-            Text("No saved pages for this book yet.", style = MaterialTheme.typography.bodyMedium)
+            item(key = "saved-empty") {
+                Text("No saved pages for this book yet.", style = MaterialTheme.typography.bodyMedium)
+            }
         }
-        pages.forEach { page ->
+        items(pages, key = { it.pageId }) { page ->
             SavedPageCard(
                 page = page,
                 expanded = expandedPageId == page.pageId,
@@ -175,6 +189,7 @@ private fun SavedPageCard(
             Text(
                 text = page.translatedText.replace('\n', ' ').take(140),
                 style = MaterialTheme.typography.bodyMedium,
+                maxLines = if (expanded) Int.MAX_VALUE else 2,
             )
             Text(
                 text = if (audioReady) {
@@ -186,6 +201,7 @@ private fun SavedPageCard(
                 style = MaterialTheme.typography.bodySmall,
             )
             if (expanded) {
+                HorizontalDivider()
                 Text(page.translatedText)
                 TextButton(onClick = onToggleOriginal) {
                     Text(if (showOriginal) "Hide original text" else "Show original text")
