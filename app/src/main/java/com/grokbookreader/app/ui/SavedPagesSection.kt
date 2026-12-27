@@ -61,17 +61,16 @@ fun SavedPagesSection(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         item(key = "saved-header") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(summary.label(), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { confirmClearAudio = true }) { Text("Clear audio") }
-                    OutlinedButton(onClick = { confirmClearPages = true }) { Text("Clear saved pages") }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { confirmClearAudio = true }) { Text("Clear audio") }
+                    TextButton(onClick = { confirmClearPages = true }) { Text("Clear pages") }
                 }
-                HorizontalDivider()
             }
         }
         if (pages.isEmpty()) {
@@ -184,7 +183,7 @@ private fun SavedPageCard(
     onDelete: () -> Unit,
 ) {
     Card(Modifier.fillMaxWidth().clickable(onClick = onToggle)) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Page ${page.pageNumber}", fontWeight = FontWeight.SemiBold)
             Text(
                 text = page.translatedText.replace('\n', ' ').take(140),
