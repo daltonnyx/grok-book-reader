@@ -5,7 +5,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 object ComicTranslationPrompt {
-    fun systemPrompt(targetLanguage: String, bookMemory: String = ""): String {
+    fun systemPrompt(
+        targetLanguage: String,
+        bookMemory: String = "",
+        hasVisionImage: Boolean = false,
+    ): String {
         val targetName = LanguageCatalog.languageName(targetLanguage)
         return buildString {
             append("You are a comic and manga translator. ")
@@ -21,8 +25,19 @@ object ComicTranslationPrompt {
                 append(bookMemory.trim())
                 append(' ')
             }
-            append("Return only strict JSON of the form {\"bubbles\":[{\"id\":1,\"translation\":\"...\"}]}. ")
-            append("Include every bubble id exactly once. Do not add markdown, commentary, or extra keys.")
+            if (hasVisionImage) {
+                append("Return only strict JSON of the form ")
+                append("{\"bubbles\":[{\"id\":1,\"translation\":\"...\"}],\"extra\":[{\"box\":[left,top,right,bottom],\"source\":\"...\",\"translation\":\"...\"}]}. ")
+                append("Translate every OCR bubble id in \"bubbles\" exactly once. ")
+                append("Use \"extra\" only for readable dialogue, narration, or unboxed/outlined text over artwork that is visible in the screenshot and is not already covered by any item in \"bubbles\". ")
+                append("If nothing was missed, return \"extra\" as an empty array []. ")
+                append("Ignore watermarks, site logos, and page numbers such as \"11-10/11\" or \"Mangazone\". ")
+                append("Each extra \"box\" must be [left, top, right, bottom] normalized integers in 0..1000 relative to the attached image, where 0 is the top/left edge and 1000 is the bottom/right edge. ")
+                append("Do not add markdown, commentary, or extra keys.")
+            } else {
+                append("Return only strict JSON of the form {\"bubbles\":[{\"id\":1,\"translation\":\"...\"}]}. ")
+                append("Include every bubble id exactly once. Do not add markdown, commentary, or extra keys.")
+            }
         }
     }
 
@@ -44,6 +59,9 @@ object ComicTranslationPrompt {
             append(".\n")
             if (hasVisionImage) {
                 append("A screenshot of this page is attached. Use it to correct OCR errors and to see who is speaking.\n")
+                append("Also look for readable dialogue, narration, or unboxed/outlined text over artwork that OCR missed. ")
+                append("Put those missed items in \"extra\" with a normalized 0..1000 box. Do not repeat text already listed in Bubbles JSON. ")
+                append("Ignore watermarks, site logos, and page numbers.\n")
             }
             append("Keep each translation short enough for its bubble. Do not translate the previous-page excerpt.\n\n")
             if (!previousContext.isNullOrBlank()) {
@@ -57,7 +75,11 @@ object ComicTranslationPrompt {
             }
             append("Bubbles JSON:\n")
             append(bubblesJson(bubbles))
-            append("\n\nOutput only JSON: {\"bubbles\":[{\"id\":1,\"translation\":\"...\"}]}")
+            if (hasVisionImage) {
+                append("\n\nOutput only JSON: {\"bubbles\":[{\"id\":1,\"translation\":\"...\"}],\"extra\":[{\"box\":[left,top,right,bottom],\"source\":\"...\",\"translation\":\"...\"}]}")
+            } else {
+                append("\n\nOutput only JSON: {\"bubbles\":[{\"id\":1,\"translation\":\"...\"}]}")
+            }
         }
     }
 
@@ -77,25 +99,56 @@ object ComicTranslationPrompt {
         return array.toString()
     }
 
-    fun parseTranslations(raw: String): Map<Int, String> {
-        val jsonText = extractJsonObject(raw) ?: return emptyMap()
-        val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return emptyMap()
-        val array = root.optJSONArray("bubbles") ?: return emptyMap()
-        val out = LinkedHashMap<Int, String>()
-        for (i in 0 until array.length()) {
-            val item = array.optJSONObject(i) ?: continue
-            val id = item.optInt("id", Int.MIN_VALUE)
-            if (id == Int.MIN_VALUE) continue
-            val translation = item.optString("translation").trim()
-            if (translation.isNotEmpty()) out[id] = translation
+    fun parseTranslations(raw: String): Map<Int, String> = parseResult(raw).translations
+
+    fun parseResult(raw: String): ComicTranslationResult {
+        val jsonText = extractJsonObject(raw) ?: return ComicTranslationResult(emptyMap())
+        val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return ComicTranslationResult(emptyMap())
+        val translations = LinkedHashMap<Int, String>()
+        val array = root.optJSONArray("bubbles")
+        if (array != null) {
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val id = item.optInt("id", Int.MIN_VALUE)
+                if (id == Int.MIN_VALUE) continue
+                val translation = item.optString("translation").trim()
+                if (translation.isNotEmpty()) translations[id] = translation
+            }
         }
-        return out
+        return ComicTranslationResult(
+            translations = translations,
+            extraBubbles = parseExtras(root.optJSONArray("extra")),
+        )
     }
 
     fun isVisionFailure(statusCode: Int?, message: String, rawBody: String): Boolean {
         if (statusCode != null && statusCode in 400..499 && statusCode != 401 && statusCode != 403) return true
         val text = "$message $rawBody".lowercase()
         return listOf("image", "vision", "multimodal", "invalid_image").any { it in text }
+    }
+
+    private fun parseExtras(array: JSONArray?): List<ComicVisionExtra> {
+        if (array == null) return emptyList()
+        val extras = mutableListOf<ComicVisionExtra>()
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val box = item.optJSONArray("box") ?: continue
+            if (box.length() < 4) continue
+            val source = item.optString("source").trim()
+            val translation = item.optString("translation").trim()
+            if (translation.isEmpty()) continue
+            extras += ComicVisionExtra(
+                boxNorm = ComicRect(
+                    left = box.optInt(0),
+                    top = box.optInt(1),
+                    right = box.optInt(2),
+                    bottom = box.optInt(3),
+                ),
+                source = source,
+                translation = translation,
+            )
+        }
+        return extras
     }
 
     private fun extractJsonObject(raw: String): String? {

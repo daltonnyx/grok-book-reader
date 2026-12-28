@@ -37,6 +37,7 @@ import com.grokbookreader.app.comic.ComicBubbleGrouper
 import com.grokbookreader.app.comic.ComicStamp
 import com.grokbookreader.app.comic.ComicStampCache
 import com.grokbookreader.app.comic.ComicStampCacheKey
+import com.grokbookreader.app.comic.ComicVisionExtraMapper
 import com.grokbookreader.app.comic.ComicVisionImage
 import com.grokbookreader.app.data.AppSettings
 import com.grokbookreader.app.data.CaptureMode
@@ -76,6 +77,8 @@ class OverlayService : Service() {
     private var regionView: ComposeView? = null
     private var regionOwner: OverlayLifecycleOwner? = null
     private var stampView: ComicStampOverlayView? = null
+    private var stampWindowManager: WindowManager? = null
+    private var stampUsesAccessibilityOverlay = false
     private var comicJob: Job? = null
     private var comicDebounceJob: Job? = null
     private var comicGeneration = 0
@@ -1151,13 +1154,14 @@ class OverlayService : Service() {
             setOverlayHiddenForCapture(false)
             noteComicStampMutation()
             if (generation != comicGeneration) return
-            if (bubbles.isEmpty()) {
+            if (bubbles.isEmpty() && !settings.comicUseVisionContext) {
                 engine.fail("No comic text was found on this page.")
                 return
             }
             val pageText = bubbles.joinToString("\n") { it.sourceText }
             val pageFingerprint = ComicAutoTurnFilter.pageFingerprint(bubbles)
             if (fromAutoTurn &&
+                bubbles.isNotEmpty() &&
                 lastComicStamps.isNotEmpty() &&
                 ComicAutoTurnFilter.isSamePage(
                     previousFingerprint = lastComicPageFingerprint,
@@ -1184,7 +1188,7 @@ class OverlayService : Service() {
                 targetLanguage = settings.targetLanguage,
                 userGlossaryRevision = profile?.userGlossaryRevision ?: 0L,
             )
-            val cached = app.comicStampCache.get(cacheKey)
+            val cached = if (bubbles.isEmpty()) null else app.comicStampCache.get(cacheKey)
             if (cached != null) {
                 rememberComicPage(pageFingerprint, pageText, cached)
                 showComicStamps(cached)
@@ -1220,10 +1224,10 @@ class OverlayService : Service() {
                 null
             }
             engine.markComicTranslating()
-            val translations = engine.translateComicBubbles(bubbles, visionUri)
+            val translation = engine.translateComicBubbles(bubbles, visionUri)
             if (generation != comicGeneration) return
             val stamps = bubbles.mapNotNull { bubble ->
-                val translated = translations[bubble.id]?.trim().orEmpty()
+                val translated = translation.translations[bubble.id]?.trim().orEmpty()
                 if (translated.isEmpty()) return@mapNotNull null
                 val colors = ComicBitmapSampler.colorsFor(bitmap, bubble.boundsPx)
                 ComicStamp(
@@ -1235,16 +1239,47 @@ class OverlayService : Service() {
                     textColor = colors.textColor,
                     originalLineHeightPx = bubble.originalLineHeightPx,
                 )
+            }.toMutableList()
+            var nextId = (bubbles.maxOfOrNull { it.id } ?: 0) + 1
+            ComicVisionExtraMapper.acceptedExtras(
+                extras = translation.extraBubbles,
+                cropLeft = crop.left,
+                cropTop = crop.top,
+                cropWidth = crop.width,
+                cropHeight = crop.height,
+                existingBubbles = bubbles.map { it.boundsPx },
+            ).forEach { (extra, bounds) ->
+                val colors = ComicBitmapSampler.colorsFor(bitmap, bounds)
+                stamps += ComicStamp(
+                    id = nextId++,
+                    sourceText = extra.source.ifBlank { extra.translation },
+                    translatedText = extra.translation,
+                    boundsPx = bounds,
+                    backgroundColor = colors.backgroundColor,
+                    textColor = colors.textColor,
+                    originalLineHeightPx = ComicVisionExtraMapper.estimateLineHeightPx(bounds, extra.source),
+                )
             }
             if (stamps.isEmpty()) {
-                engine.fail("Grok did not return comic bubble translations.")
+                engine.fail(
+                    if (bubbles.isEmpty()) {
+                        "No comic text was found on this page."
+                    } else {
+                        "Grok did not return comic bubble translations."
+                    },
+                )
                 return
             }
-            app.comicStampCache.put(cacheKey, stamps)
-            rememberComicPage(pageFingerprint, pageText, stamps)
+            if (bubbles.isNotEmpty()) {
+                app.comicStampCache.put(cacheKey, stamps)
+            }
+            val rememberedText = listOf(pageText, stamps.filter { stamp -> bubbles.none { it.id == stamp.id } }.joinToString("\n") { it.sourceText })
+                .filter { it.isNotBlank() }
+                .joinToString("\n")
+            rememberComicPage(pageFingerprint, rememberedText.ifBlank { pageText }, stamps)
             showComicStamps(stamps)
             engine.finishComic(
-                original = bubbles.joinToString("\n") { it.sourceText },
+                original = rememberedText.ifBlank { pageText },
                 translated = stamps.joinToString("\n") { it.translatedText },
                 status = "Stamped ${stamps.size} bubbles",
             )
@@ -1260,16 +1295,60 @@ class OverlayService : Service() {
         }
     }
 
+    fun onAccessibilityAvailabilityChanged() {
+        scope.launch { refreshStampOverlayHost() }
+    }
+
+    private fun refreshStampOverlayHost() {
+        if (stampView == null) return
+        val wantAccessibility = ReaderAccessibilityService.instance != null
+        if (wantAccessibility == stampUsesAccessibilityOverlay) return
+        val stamps = lastComicStamps
+        val peeking = comicPeeking.value
+        detachStampOverlay()
+        ensureStampOverlay()
+        if (stamps.isNotEmpty()) {
+            stampView?.setStamps(stamps)
+            stampView?.setStampsVisible(!peeking)
+            stampView?.visibility = android.view.View.VISIBLE
+        }
+    }
+
     private fun ensureStampOverlay() {
         if (stampView != null) return
-        val view = ComicStampOverlayView(this)
+        val accessibility = ReaderAccessibilityService.instance
+        if (accessibility != null) {
+            val attached = attachStampOverlay(
+                hostContext = accessibility,
+                hostWindowManager = accessibility.getSystemService(WINDOW_SERVICE) as WindowManager,
+                type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                accessibility = true,
+            )
+            if (attached) return
+        }
+        attachStampOverlay(
+            hostContext = this,
+            hostWindowManager = windowManager,
+            type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            accessibility = false,
+        )
+    }
+
+    private fun attachStampOverlay(
+        hostContext: Context,
+        hostWindowManager: WindowManager,
+        type: Int,
+        accessibility: Boolean,
+    ): Boolean {
+        val view = ComicStampOverlayView(hostContext)
+        view.alpha = 1.0f
         view.setBackgroundOpacity(
             (application as GrokBookReaderApp).settingsRepository.current().comicBubbleOpacity,
         )
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            type,
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -1277,9 +1356,26 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            alpha = 1.0f
         }
-        stampView = view
-        windowManager.addView(view, params)
+        return try {
+            hostWindowManager.addView(view, params)
+            stampView = view
+            stampWindowManager = hostWindowManager
+            stampUsesAccessibilityOverlay = accessibility
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun detachStampOverlay() {
+        val view = stampView ?: return
+        val host = stampWindowManager ?: windowManager
+        runCatching { host.removeView(view) }
+        stampView = null
+        stampWindowManager = null
+        stampUsesAccessibilityOverlay = false
     }
 
     private fun showComicStamps(stamps: List<ComicStamp>) {
@@ -1309,8 +1405,7 @@ class OverlayService : Service() {
         lastComicPageFingerprint = ""
         lastComicPageText = ""
         lastComicStamps = emptyList()
-        stampView?.let { runCatching { windowManager.removeView(it) } }
-        stampView = null
+        detachStampOverlay()
     }
 
     private fun createChannels() {

@@ -574,7 +574,14 @@ class GrokApiClient(
                     .put(
                         JSONObject()
                             .put("role", "system")
-                            .put("content", ComicTranslationPrompt.systemPrompt(targetLanguage, bookMemory)),
+                            .put(
+                                "content",
+                                ComicTranslationPrompt.systemPrompt(
+                                    targetLanguage,
+                                    bookMemory,
+                                    hasVisionImage = !imageDataUri.isNullOrBlank(),
+                                ),
+                            ),
                     )
                     .put(
                         JSONObject()
@@ -616,7 +623,14 @@ class GrokApiClient(
         val payload = JSONObject()
             .put("model", model)
             .put("store", false)
-            .put("instructions", ComicTranslationPrompt.systemPrompt(targetLanguage, bookMemory))
+            .put(
+                "instructions",
+                ComicTranslationPrompt.systemPrompt(
+                    targetLanguage,
+                    bookMemory,
+                    hasVisionImage = !imageDataUri.isNullOrBlank(),
+                ),
+            )
             .put(
                 "input",
                 JSONArray().put(

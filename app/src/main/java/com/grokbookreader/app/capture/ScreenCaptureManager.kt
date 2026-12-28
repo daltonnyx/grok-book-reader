@@ -22,6 +22,8 @@ import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.grokbookreader.app.comic.ComicOcrBlock
+import com.grokbookreader.app.comic.ComicOcrMerger
+import com.grokbookreader.app.comic.ComicOcrTiles
 import com.grokbookreader.app.comic.ComicRect
 import com.grokbookreader.app.data.ComicOcrScript
 import kotlinx.coroutines.Dispatchers
@@ -110,30 +112,72 @@ class ScreenCaptureManager(private val context: Context) {
     ): List<ComicOcrBlock> = withContext(Dispatchers.Default) {
         val cropped = cropBitmap(bitmap, crop)
         try {
-            val image = InputImage.fromBitmap(cropped, 0)
-            val result = suspendCancellableCoroutine { cont ->
-                recognizerFor(script).process(image)
-                    .addOnSuccessListener { text -> if (cont.isActive) cont.resume(text) }
-                    .addOnFailureListener { error -> if (cont.isActive) cont.resumeWithException(error) }
-            }
             val offsetX = if (cropped === bitmap) 0 else crop.left.coerceAtLeast(0)
             val offsetY = if (cropped === bitmap) 0 else crop.top.coerceAtLeast(0)
-            result.textBlocks.flatMap { block ->
-                block.lines.mapNotNull { line ->
-                    val box = line.boundingBox ?: return@mapNotNull null
-                    ComicOcrBlock(
-                        text = line.text,
-                        bounds = ComicRect(
-                            left = box.left + offsetX,
-                            top = box.top + offsetY,
-                            right = box.right + offsetX,
-                            bottom = box.bottom + offsetY,
-                        ),
+            val fullPass = recognizeComicLines(cropped, script).map { block ->
+                block.copy(bounds = block.bounds.offset(offsetX, offsetY))
+            }
+            if (!ComicOcrTiles.shouldTile(cropped.width, cropped.height)) {
+                return@withContext fullPass
+            }
+            val tiled = mutableListOf<ComicOcrBlock>()
+            ComicOcrTiles.leftRightTiles(cropped.width, cropped.height).forEach { tile ->
+                val tileBitmap = Bitmap.createBitmap(
+                    cropped,
+                    tile.left.coerceIn(0, cropped.width - 1),
+                    tile.top.coerceIn(0, cropped.height - 1),
+                    tile.width.coerceAtLeast(1).coerceAtMost(cropped.width - tile.left.coerceAtLeast(0)),
+                    tile.height.coerceAtLeast(1).coerceAtMost(cropped.height - tile.top.coerceAtLeast(0)),
+                )
+                val scaled = if (tile.scale != 1f) {
+                    Bitmap.createScaledBitmap(
+                        tileBitmap,
+                        (tileBitmap.width * tile.scale).toInt().coerceAtLeast(1),
+                        (tileBitmap.height * tile.scale).toInt().coerceAtLeast(1),
+                        true,
                     )
+                } else {
+                    tileBitmap
+                }
+                try {
+                    recognizeComicLines(scaled, script).forEach { block ->
+                        val mapped = ComicOcrTiles.mapBoxToCrop(block.bounds, tile)
+                        tiled += block.copy(bounds = mapped.offset(offsetX, offsetY))
+                    }
+                } finally {
+                    if (scaled !== tileBitmap) scaled.recycle()
+                    tileBitmap.recycle()
                 }
             }
+            ComicOcrMerger.merge(fullPass, tiled)
         } finally {
             if (cropped !== bitmap) cropped.recycle()
+        }
+    }
+
+    private suspend fun recognizeComicLines(
+        bitmap: Bitmap,
+        script: ComicOcrScript,
+    ): List<ComicOcrBlock> {
+        val image = InputImage.fromBitmap(bitmap, 0)
+        val result = suspendCancellableCoroutine { cont ->
+            recognizerFor(script).process(image)
+                .addOnSuccessListener { text -> if (cont.isActive) cont.resume(text) }
+                .addOnFailureListener { error -> if (cont.isActive) cont.resumeWithException(error) }
+        }
+        return result.textBlocks.flatMap { block ->
+            block.lines.mapNotNull { line ->
+                val box = line.boundingBox ?: return@mapNotNull null
+                ComicOcrBlock(
+                    text = line.text,
+                    bounds = ComicRect(
+                        left = box.left,
+                        top = box.top,
+                        right = box.right,
+                        bottom = box.bottom,
+                    ),
+                )
+            }
         }
     }
 

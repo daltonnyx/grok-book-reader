@@ -29,6 +29,31 @@ data class ComicRect(
         val b = bottom.coerceIn(t + 1, screenHeight.coerceAtLeast(t + 1))
         return ComicRect(l, t, r, b)
     }
+
+    val area: Int get() = width * height
+
+    fun intersectionArea(other: ComicRect): Int {
+        val overlapW = (minOf(right, other.right) - maxOf(left, other.left)).coerceAtLeast(0)
+        val overlapH = (minOf(bottom, other.bottom) - maxOf(top, other.top)).coerceAtLeast(0)
+        return overlapW * overlapH
+    }
+
+    fun iou(other: ComicRect): Float {
+        val intersection = intersectionArea(other)
+        if (intersection <= 0) return 0f
+        val union = area + other.area - intersection
+        if (union <= 0) return 0f
+        return intersection.toFloat() / union.toFloat()
+    }
+
+    fun containsPoint(x: Int, y: Int): Boolean =
+        x in left until right && y in top until bottom
+
+    fun mostlyContains(other: ComicRect, threshold: Float = 0.80f): Boolean {
+        val smaller = minOf(area, other.area)
+        if (smaller <= 0) return false
+        return intersectionArea(other).toFloat() / smaller.toFloat() >= threshold
+    }
 }
 
 data class ComicOcrBlock(
