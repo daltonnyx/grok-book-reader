@@ -6,6 +6,8 @@ import com.grokbookreader.app.capture.BookChromeFilter
 import com.grokbookreader.app.capture.PixelRect
 import com.grokbookreader.app.capture.ReadingRegion
 import com.grokbookreader.app.capture.TextNode
+import com.grokbookreader.app.overlay.RegionControlBarPlacement
+import com.grokbookreader.app.overlay.RegionControlDock
 import org.junit.Test
 
 class ReadingRegionAndChromeTest {
@@ -14,6 +16,30 @@ class ReadingRegionAndChromeTest {
         val region = ReadingRegion(left = 0.10f, top = 0.20f, right = 0.90f, bottom = 0.80f)
         val rect = region.toPixelRect(screenWidth = 1000, screenHeight = 2000)
         assertThat(rect).isEqualTo(PixelRect(left = 100, top = 400, right = 900, bottom = 1600))
+    }
+
+    @Test
+    fun regionControlBarStaysClearOfDragHandles() {
+        val screen = 2000f
+        val bar = 48f
+        val inset = 24f
+        val gap = 8f
+        val clearance = 28f
+        fun dock(top: Float, bottom: Float) = RegionControlBarPlacement.dock(
+            regionTopPx = top,
+            regionBottomPx = bottom,
+            screenHeightPx = screen,
+            barHeightPx = bar,
+            topInsetPx = inset,
+            bottomInsetPx = inset,
+            gapPx = gap,
+            clearancePx = clearance,
+        )
+
+        assertThat(dock(200f, 1800f)).isEqualTo(RegionControlDock.TOP)
+        assertThat(dock(20f, 1500f)).isEqualTo(RegionControlDock.BOTTOM)
+        assertThat(dock(20f, 1980f)).isEqualTo(RegionControlDock.CENTER)
+        assertThat(dock(400f, 900f)).isEqualTo(RegionControlDock.TOP)
     }
 
     @Test

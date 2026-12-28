@@ -5,16 +5,22 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,9 +35,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import com.grokbookreader.app.capture.ReadingRegion
 import kotlin.math.abs
 import kotlin.math.max
@@ -51,12 +57,20 @@ fun RegionSelectorOverlay(
     var region by remember { mutableStateOf(initial.sanitized()) }
     val regionState = rememberUpdatedState(region)
     val density = LocalDensity.current
-    val handleHitPx = with(density) { 36.dp.toPx() }
+    val handleHitPx = with(density) { 28.dp.toPx() }
     val handleDrawPx = with(density) { 14.dp.toPx() }
     val strokePx = with(density) { 3.dp.toPx() }
+    val barHeightPx = with(density) { 48.dp.toPx() }
+    val barGapPx = with(density) { 8.dp.toPx() }
+    val statusTopPx = with(density) {
+        WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx()
+    }
+    val navBottomPx = with(density) {
+        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx()
+    }
 
-    Box(Modifier.fillMaxSize()) {
-        BoxWithConstraints(
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(handleHitPx) {
@@ -121,60 +135,104 @@ fun RegionSelectorOverlay(
             }
         }
 
-        Column(
-            modifier = Modifier
+        val screenHeightPx = with(density) { maxHeight.toPx() }
+        val dock = RegionControlBarPlacement.dock(
+            regionTopPx = region.top * screenHeightPx,
+            regionBottomPx = region.bottom * screenHeightPx,
+            screenHeightPx = screenHeightPx,
+            barHeightPx = barHeightPx,
+            topInsetPx = statusTopPx,
+            bottomInsetPx = navBottomPx,
+            gapPx = barGapPx,
+            clearancePx = handleHitPx,
+        )
+        val barModifier = when (dock) {
+            RegionControlDock.TOP -> Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 28.dp, start = 16.dp, end = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Surface(shape = RoundedCornerShape(16.dp), color = Color(0xE612232E)) {
-                Text(
-                    text = "Drag the frame to the book text. Dimmed areas will be ignored.",
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                )
-            }
-        }
-
-        Surface(
-            modifier = Modifier
+                .padding(top = with(density) { (statusTopPx + barGapPx).toDp() })
+            RegionControlDock.BOTTOM -> Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(12.dp),
-            shape = RoundedCornerShape(22.dp),
-            color = Color(0xF012232E),
-            shadowElevation = 10.dp,
-        ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = region.summaryPercent(),
-                    color = Color(0xFFE0A100),
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.sp,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(
-                        onClick = { onSave(region.sanitized()) },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("Save Region") }
-                    OutlinedButton(
-                        onClick = onReset,
-                        modifier = Modifier.weight(1f),
-                    ) { Text("Full Page (Reset)") }
-                    OutlinedButton(
-                        onClick = onCancel,
-                        modifier = Modifier.weight(1f),
-                    ) { Text("Cancel") }
-                }
+                .padding(bottom = with(density) { (navBottomPx + barGapPx).toDp() })
+            RegionControlDock.CENTER -> {
+                val centerY = ((region.top + region.bottom) / 2f) * screenHeightPx
+                val minTop = statusTopPx + barGapPx
+                val maxTop = (screenHeightPx - navBottomPx - barGapPx - barHeightPx).coerceAtLeast(minTop)
+                val barTop = (centerY - barHeightPx / 2f).coerceIn(minTop, maxTop)
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .offset { IntOffset(0, barTop.roundToInt()) }
             }
         }
+        Surface(
+            modifier = barModifier
+                .height(48.dp)
+                .wrapContentWidth(),
+            shape = RoundedCornerShape(24.dp),
+            color = Color(0xF012232E),
+            shadowElevation = 6.dp,
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                TextButton(
+                    onClick = onReset,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                ) { Text("Reset", color = Color.White) }
+                TextButton(
+                    onClick = onCancel,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                ) { Text("Cancel", color = Color.White) }
+                Button(
+                    onClick = { onSave(region.sanitized()) },
+                    modifier = Modifier.height(36.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                ) { Text("Save") }
+            }
+        }
+    }
+}
+
+enum class RegionControlDock { TOP, BOTTOM, CENTER }
+
+object RegionControlBarPlacement {
+    fun dock(
+        regionTopPx: Float,
+        regionBottomPx: Float,
+        screenHeightPx: Float,
+        barHeightPx: Float,
+        topInsetPx: Float,
+        bottomInsetPx: Float,
+        gapPx: Float,
+        clearancePx: Float,
+    ): RegionControlDock {
+        val topBarTop = topInsetPx + gapPx
+        val topBarBottom = topBarTop + barHeightPx
+        val bottomBarBottom = screenHeightPx - bottomInsetPx - gapPx
+        val bottomBarTop = bottomBarBottom - barHeightPx
+        if (!overlapsHandles(regionTopPx, regionBottomPx, topBarTop, topBarBottom, clearancePx)) {
+            return RegionControlDock.TOP
+        }
+        val bottomLeavesRoom = regionBottomPx + clearancePx <= bottomBarTop
+        if (bottomLeavesRoom &&
+            !overlapsHandles(regionTopPx, regionBottomPx, bottomBarTop, bottomBarBottom, clearancePx)
+        ) {
+            return RegionControlDock.BOTTOM
+        }
+        return RegionControlDock.CENTER
+    }
+
+    private fun overlapsHandles(
+        regionTopPx: Float,
+        regionBottomPx: Float,
+        barTopPx: Float,
+        barBottomPx: Float,
+        clearancePx: Float,
+    ): Boolean {
+        val handleTop = regionTopPx - clearancePx
+        val handleBottom = regionBottomPx + clearancePx
+        return handleTop < barBottomPx && handleBottom > barTopPx
     }
 }
 
