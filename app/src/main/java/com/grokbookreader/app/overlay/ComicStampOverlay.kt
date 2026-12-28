@@ -52,7 +52,8 @@ class ComicStampOverlayView(context: Context) : View(context) {
         val padV = (ComicStampLayout.COVER_PAD_V_DP * density).toInt().coerceAtLeast(6)
         val radius = 10f * density
         getLocationOnScreen(screenLocation)
-        stamps.forEach { stamp ->
+
+        val prepared = stamps.map { stamp ->
             val viewBounds = ComicStampLayout.toViewCoords(
                 stamp.boundsPx,
                 screenLocation[0],
@@ -74,10 +75,30 @@ class ComicStampOverlayView(context: Context) : View(context) {
                 padVPx = padV,
                 density = density,
             )
+            Triple(stamp, frame, plan)
+        }.toMutableList()
+
+        val uprightIndices = prepared.indices.filter { prepared[it].second.upright }
+        if (uprightIndices.size > 1) {
+            val resolved = ComicStampLayout.resolveOverlaps(
+                plans = uprightIndices.map { prepared[it].third },
+                screenWidth = width.coerceAtLeast(1),
+                screenHeight = height.coerceAtLeast(1),
+                gapPx = (2f * density).toInt().coerceAtLeast(2),
+                texts = uprightIndices.map { prepared[it].first.translatedText },
+                density = density,
+            )
+            uprightIndices.forEachIndexed { resolvedIndex, originalIndex ->
+                val (stamp, frame, _) = prepared[originalIndex]
+                prepared[originalIndex] = Triple(stamp, frame, resolved[resolvedIndex])
+            }
+        }
+
+        prepared.forEach { (stamp, frame, plan) ->
             fillPaint.color = ComicStampLayout.withBackgroundOpacity(stamp.backgroundColor, backgroundOpacity)
             fillPaint.alpha = ComicStampLayout.backgroundAlpha(backgroundOpacity)
             if (frame.upright) {
-                drawStamp(canvas, plan, stamp, radius, offsetX = 0f, offsetY = 0f)
+                drawStamp(canvas, plan, stamp, radius, density, offsetX = 0f, offsetY = 0f)
             } else {
                 canvas.save()
                 canvas.translate(frame.centerX, frame.centerY)
@@ -87,6 +108,7 @@ class ComicStampOverlayView(context: Context) : View(context) {
                     plan = plan,
                     stamp = stamp,
                     radius = radius,
+                    density = density,
                     offsetX = -plan.box.width / 2f,
                     offsetY = -plan.box.height / 2f,
                 )
@@ -100,6 +122,7 @@ class ComicStampOverlayView(context: Context) : View(context) {
         plan: com.grokbookreader.app.comic.ComicStampPlan,
         stamp: ComicStamp,
         radius: Float,
+        density: Float,
         offsetX: Float,
         offsetY: Float,
     ) {
@@ -109,10 +132,47 @@ class ComicStampOverlayView(context: Context) : View(context) {
         val right = left + box.width
         val bottom = top + box.height
         canvas.drawRoundRect(RectF(left, top, right, bottom), radius, radius, fillPaint)
-        val inset = (plan.fontSizePx * 0.28f).toInt().coerceAtLeast(2)
-        val textWidth = (box.width - inset * 2).coerceAtLeast(1)
-        val textHeight = (box.height - inset * 2).coerceAtLeast(1)
-        val layout = buildLayout(stamp.translatedText, textWidth, plan.fontSizePx, stamp.textColor)
+
+        val minSizePx = ComicStampLayout.ABSOLUTE_MIN_FONT_SP * density
+        var sizePx = plan.fontSizePx
+        var inset = (sizePx * 0.28f).toInt().coerceAtLeast(2)
+        var textWidth = (box.width - inset * 2).coerceAtLeast(1)
+        var textHeight = (box.height - inset * 2).coerceAtLeast(1)
+        var layout = buildLayout(stamp.translatedText, textWidth, sizePx, stamp.textColor)
+
+        if (layout.height > textHeight && sizePx > minSizePx) {
+            var low = minSizePx
+            var high = sizePx
+            var bestInset = (minSizePx * 0.28f).toInt().coerceAtLeast(2)
+            var bestTextHeight = (box.height - bestInset * 2).coerceAtLeast(1)
+            var bestLayout = buildLayout(
+                stamp.translatedText,
+                (box.width - bestInset * 2).coerceAtLeast(1),
+                minSizePx,
+                stamp.textColor,
+            )
+            if (bestLayout.height <= bestTextHeight) {
+                repeat(8) {
+                    val mid = (low + high) / 2f
+                    val midInset = (mid * 0.28f).toInt().coerceAtLeast(2)
+                    val midTextWidth = (box.width - midInset * 2).coerceAtLeast(1)
+                    val midTextHeight = (box.height - midInset * 2).coerceAtLeast(1)
+                    val midLayout = buildLayout(stamp.translatedText, midTextWidth, mid, stamp.textColor)
+                    if (midLayout.height <= midTextHeight) {
+                        low = mid
+                        bestInset = midInset
+                        bestTextHeight = midTextHeight
+                        bestLayout = midLayout
+                    } else {
+                        high = mid
+                    }
+                }
+            }
+            inset = bestInset
+            textHeight = bestTextHeight
+            layout = bestLayout
+        }
+
         canvas.save()
         canvas.translate(left + inset, top + inset)
         val dy = ((textHeight - layout.height) / 2f).coerceAtLeast(0f)
