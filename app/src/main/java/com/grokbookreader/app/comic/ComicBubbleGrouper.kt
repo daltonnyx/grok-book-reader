@@ -17,6 +17,7 @@ object ComicBubbleGrouper {
                 id = index + 1,
                 sourceText = joinClusterText(cluster, rightToLeft),
                 boundsPx = clusterBounds(cluster),
+                originalLineHeightPx = medianLineHeight(cluster),
             )
         }
     }
@@ -134,6 +135,11 @@ object ComicBubbleGrouper {
 
     private fun clusterBounds(cluster: List<ComicOcrBlock>): ComicRect =
         cluster.map { it.bounds }.reduce { acc, rect -> acc.union(rect) }
+
+    private fun medianLineHeight(cluster: List<ComicOcrBlock>): Int {
+        val heights = cluster.map { it.bounds.height.coerceAtLeast(1) }.sorted()
+        return heights[heights.size / 2]
+    }
 
     private fun gap(a0: Int, a1: Int, b0: Int, b1: Int): Int {
         return when {

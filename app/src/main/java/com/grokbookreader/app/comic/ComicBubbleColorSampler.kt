@@ -7,7 +7,7 @@ object ComicBubbleColorSampler {
     fun chooseColors(samples: IntArray): ComicBubbleColors {
         val background = dominantColor(samples)
         return ComicBubbleColors(
-            backgroundColor = background or 0xFF000000.toInt(),
+            backgroundColor = ComicStampLayout.opaque(background),
             textColor = textColorFor(background),
         )
     }
