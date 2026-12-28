@@ -51,6 +51,45 @@ class ComicOverlayTest {
     }
 
     @Test
+    fun rotatedMarginBannerNeverMergesWithUprightSpeechBubbles() {
+        val banner = ComicOcrBlock(
+            text = "NEW SERIALIZATION OF A YOUTH ROMATIC LOVE COMEDY BEGINS!!",
+            bounds = ComicRect(1000, 40, 1040, 1270),
+            angleDegrees = 90f,
+        )
+        val upright = listOf(
+            block("Hello there", 40, 80, 220, 120),
+            block("What now?", 260, 200, 430, 244),
+            block("Wait!", 80, 360, 180, 400),
+            block("No way", 300, 520, 420, 562),
+            block("Later", 60, 700, 170, 742),
+            block("Fine.", 280, 860, 370, 900),
+        )
+        val bubbles = ComicBubbleGrouper.group(upright + banner, rightToLeft = false)
+        assertThat(bubbles).hasSize(7)
+        val bannerBubble = bubbles.single { it.sourceText.contains("SERIALIZATION") }
+        assertThat(bannerBubble.angleDegrees).isWithin(1f).of(90f)
+        assertThat(bannerBubble.originalLineHeightPx).isEqualTo(40)
+        assertThat(bubbles.filter { it !== bannerBubble }.all { it.angleDegrees == 0f }).isTrue()
+        upright.forEach { line ->
+            assertThat(bubbles.any { it.sourceText == line.text }).isTrue()
+        }
+    }
+
+    @Test
+    fun tiltedCaptionDoesNotMergeWithAdjacentUprightBubble() {
+        val bubbles = ComicBubbleGrouper.group(
+            blocks = listOf(
+                ComicOcrBlock("Phone screen caption", ComicRect(80, 80, 280, 130), angleDegrees = 20f),
+                ComicOcrBlock("Upright reply", ComicRect(90, 150, 250, 190), angleDegrees = 0f),
+            ),
+            rightToLeft = false,
+        )
+        assertThat(bubbles).hasSize(2)
+        assertThat(bubbles.map { it.sourceText }).containsExactly("Phone screen caption", "Upright reply")
+    }
+
+    @Test
     fun grouperOrdersMangaRightToLeftAndComicsLeftToRight() {
         val blocks = listOf(
             block("Left", 20, 30, 90, 70),

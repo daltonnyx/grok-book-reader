@@ -91,6 +91,38 @@ class ComicStampLayoutTest {
     }
 
     @Test
+    fun verticalBannerUsesWideLocalAxisAndGlyphThicknessFont() {
+        val banner = ComicRect(1000, 40, 1040, 1270)
+        val frame = ComicStampLayout.orientedFrame(
+            bounds = banner,
+            angleDegrees = 90f,
+            originalLineHeightPx = 40,
+            sourceText = "NEW SERIALIZATION OF A YOUTH ROMATIC LOVE COMEDY BEGINS!!",
+        )
+        assertThat(frame.upright).isFalse()
+        assertThat(frame.renderAngle).isEqualTo(90f)
+        assertThat(frame.localBounds.width).isEqualTo(1230)
+        assertThat(frame.localBounds.height).isEqualTo(40)
+        assertThat(frame.localBounds.width).isGreaterThan(frame.localBounds.height)
+
+        val plan = ComicStampLayout.plan(
+            bounds = frame.localBounds,
+            translatedText = "Bo truyen moi bat dau!!",
+            originalLineHeightPx = 40,
+            screenWidth = frame.localBounds.width + 40,
+            screenHeight = frame.localBounds.height + 40,
+            padHPx = 8,
+            padVPx = 6,
+            density = 1f,
+        )
+        assertThat(plan.fontSizePx).isAtMost(40f * 1.15f + 0.01f)
+        assertThat(plan.fontSizePx).isLessThan(80f)
+        assertThat(ComicStampLayout.renderAngle(120f)).isEqualTo(-60f)
+        assertThat(ComicStampLayout.renderAngle(-120f)).isEqualTo(60f)
+        assertThat(ComicStampLayout.renderAngle(-90f)).isEqualTo(-90f)
+    }
+
+    @Test
     fun coverPaddingUsesEightDpHorizontalAndSixDpVertical() {
         assertThat(ComicStampLayout.COVER_PAD_H_DP).isEqualTo(8f)
         assertThat(ComicStampLayout.COVER_PAD_V_DP).isEqualTo(6f)

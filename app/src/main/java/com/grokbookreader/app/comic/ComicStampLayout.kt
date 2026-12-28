@@ -1,13 +1,24 @@
 package com.grokbookreader.app.comic
 
+import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
 data class ComicStampPlan(
     val box: ComicRect,
     val fontSizePx: Float,
     val coverBox: ComicRect,
+)
+
+data class ComicOrientedFrame(
+    val localBounds: ComicRect,
+    val centerX: Float,
+    val centerY: Float,
+    val renderAngle: Float,
+    val upright: Boolean,
 )
 
 object ComicStampLayout {
@@ -39,6 +50,66 @@ object ComicStampLayout {
         right = bounds.right - viewOriginX,
         bottom = bounds.bottom - viewOriginY,
     )
+
+    fun isUprightAngle(angleDegrees: Float): Boolean =
+        abs(ComicTextOrientation.normalizeAngle(angleDegrees)) < ComicTextOrientation.UPRIGHT_MAX_DEGREES
+
+    fun renderAngle(angleDegrees: Float): Float {
+        val angle = ComicTextOrientation.normalizeAngle(angleDegrees)
+        if (abs(abs(angle) - 90f) <= 0.51f) return if (angle >= 0f) 90f else -90f
+        return when {
+            angle > 90f -> angle - 180f
+            angle < -90f -> angle + 180f
+            else -> angle
+        }
+    }
+
+    fun orientedFrame(
+        bounds: ComicRect,
+        angleDegrees: Float,
+        originalLineHeightPx: Int,
+        sourceText: String,
+    ): ComicOrientedFrame {
+        val resolved = ComicTextOrientation.resolvedAngle(sourceText, bounds, angleDegrees)
+        val centerX = (bounds.left + bounds.right) / 2f
+        val centerY = (bounds.top + bounds.bottom) / 2f
+        if (isUprightAngle(resolved) && !ComicTextOrientation.isRotatedLatinBanner(sourceText, bounds, angleDegrees)) {
+            return ComicOrientedFrame(bounds, centerX, centerY, 0f, upright = true)
+        }
+        val (localW, localH) = localOrientedSize(bounds, resolved, originalLineHeightPx, sourceText)
+        return ComicOrientedFrame(
+            localBounds = ComicRect(0, 0, localW.coerceAtLeast(1), localH.coerceAtLeast(1)),
+            centerX = centerX,
+            centerY = centerY,
+            renderAngle = renderAngle(resolved),
+            upright = false,
+        )
+    }
+
+    fun localOrientedSize(
+        bounds: ComicRect,
+        angleDegrees: Float,
+        originalLineHeightPx: Int,
+        sourceText: String,
+    ): Pair<Int, Int> {
+        val resolved = ComicTextOrientation.resolvedAngle(sourceText, bounds, angleDegrees)
+        if (ComicTextOrientation.isNearVertical(resolved) ||
+            ComicTextOrientation.isRotatedLatinBanner(sourceText, bounds, angleDegrees)
+        ) {
+            return bounds.height.coerceAtLeast(1) to bounds.width.coerceAtLeast(1)
+        }
+        val line = originalLineHeightPx.takeIf { it > 0 }
+            ?: ComicTextOrientation.glyphThicknessPx(sourceText, bounds, angleDegrees)
+        val estimatedLines = sourceText.lineSequence().count { it.isNotBlank() }.coerceAtLeast(1)
+        val localH = (line * estimatedLines).coerceAtLeast(line)
+        val radians = Math.toRadians(resolved.toDouble())
+        val cosine = abs(cos(radians)).coerceAtLeast(0.20)
+        val sine = abs(sin(radians))
+        val projected = ((bounds.width - localH * sine) / cosine).toInt()
+        val major = max(bounds.width, bounds.height)
+        val localW = projected.coerceIn(line, major)
+        return localW to localH
+    }
 
     fun coverBox(
         bounds: ComicRect,

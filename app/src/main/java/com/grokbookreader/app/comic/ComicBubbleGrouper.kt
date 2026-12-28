@@ -3,6 +3,7 @@ package com.grokbookreader.app.comic
 object ComicBubbleGrouper {
     private const val MIN_BOX_PX = 8
     private const val MIN_AREA_PX = 64
+    private const val MAX_THICKNESS_RATIO = 2.6f
 
     fun group(
         blocks: List<ComicOcrBlock>,
@@ -17,7 +18,8 @@ object ComicBubbleGrouper {
                 id = index + 1,
                 sourceText = joinClusterText(cluster, rightToLeft),
                 boundsPx = clusterBounds(cluster),
-                originalLineHeightPx = medianLineHeight(cluster),
+                originalLineHeightPx = medianGlyphThickness(cluster),
+                angleDegrees = representativeAngle(cluster),
             )
         }
     }
@@ -48,27 +50,50 @@ object ComicBubbleGrouper {
         }
         for (i in blocks.indices) {
             for (j in i + 1 until blocks.size) {
-                if (sameBubble(blocks[i].bounds, blocks[j].bounds)) union(i, j)
+                if (sameBubble(blocks[i], blocks[j])) union(i, j)
             }
         }
         return blocks.indices.groupBy { find(it) }.values.map { indices -> indices.map { blocks[it] } }
     }
 
-    internal fun sameBubble(a: ComicRect, b: ComicRect): Boolean {
-        val line = maxOf(a.height, b.height).coerceAtLeast(1)
-        val verticalGap = gap(a.top, a.bottom, b.top, b.bottom)
-        val horizontalGap = gap(a.left, a.right, b.left, b.right)
-        val horizontalOverlap = overlap(a.left, a.right, b.left, b.right)
-        val verticalOverlap = overlap(a.top, a.bottom, b.top, b.bottom)
-        val minWidth = minOf(a.width, b.width).coerceAtLeast(1)
-        val minHeight = minOf(a.height, b.height).coerceAtLeast(1)
+    internal fun sameBubble(a: ComicRect, b: ComicRect): Boolean =
+        sameBubble(
+            ComicOcrBlock(text = "line", bounds = a),
+            ComicOcrBlock(text = "line", bounds = b),
+        )
+
+    internal fun sameBubble(a: ComicOcrBlock, b: ComicOcrBlock): Boolean {
+        val angleA = ComicTextOrientation.resolvedAngle(a)
+        val angleB = ComicTextOrientation.resolvedAngle(b)
+        val uprightA = kotlin.math.abs(angleA) < ComicTextOrientation.UPRIGHT_MAX_DEGREES
+        val uprightB = kotlin.math.abs(angleB) < ComicTextOrientation.UPRIGHT_MAX_DEGREES
+        if (uprightA != uprightB) return false
+        if (ComicTextOrientation.angleDiff(angleA, angleB) > ComicTextOrientation.MERGE_ANGLE_LIMIT) return false
+        val rotatedA = ComicTextOrientation.isRotatedLatinBanner(a.text, a.bounds, a.angleDegrees) ||
+            ComicTextOrientation.isNearVertical(angleA)
+        val rotatedB = ComicTextOrientation.isRotatedLatinBanner(b.text, b.bounds, b.angleDegrees) ||
+            ComicTextOrientation.isNearVertical(angleB)
+        if (rotatedA != rotatedB) return false
+
+        val thicknessA = ComicTextOrientation.glyphThicknessPx(a)
+        val thicknessB = ComicTextOrientation.glyphThicknessPx(b)
+        if (maxOf(thicknessA, thicknessB) > minOf(thicknessA, thicknessB) * MAX_THICKNESS_RATIO) return false
+
+        val line = maxOf(thicknessA, thicknessB).coerceAtLeast(1)
+        val verticalGap = gap(a.bounds.top, a.bounds.bottom, b.bounds.top, b.bounds.bottom)
+        val horizontalGap = gap(a.bounds.left, a.bounds.right, b.bounds.left, b.bounds.right)
+        val horizontalOverlap = overlap(a.bounds.left, a.bounds.right, b.bounds.left, b.bounds.right)
+        val verticalOverlap = overlap(a.bounds.top, a.bounds.bottom, b.bounds.top, b.bounds.bottom)
+        val minWidth = minOf(a.bounds.width, b.bounds.width).coerceAtLeast(1)
+        val minHeight = minOf(a.bounds.height, b.bounds.height).coerceAtLeast(1)
         val stacked = verticalGap <= (line * 0.75f).toInt().coerceAtLeast(6) &&
             (horizontalOverlap.toFloat() / minWidth >= 0.25f || horizontalGap <= (line * 0.55f).toInt())
-        val sideBySide = horizontalGap <= (maxOf(a.width, b.width) * 0.45f).toInt().coerceAtLeast(8) &&
+        val sideBySide = horizontalGap <= (maxOf(a.bounds.width, b.bounds.width) * 0.45f).toInt().coerceAtLeast(8) &&
             verticalOverlap.toFloat() / minHeight >= 0.35f &&
             verticalGap <= (line * 0.35f).toInt()
-        val verticalColumns = a.height > a.width * 1.25f && b.height > b.width * 1.25f &&
-            horizontalGap <= (maxOf(a.width, b.width) * 0.85f).toInt().coerceAtLeast(8) &&
+        val verticalColumns = ComicTextOrientation.isCjkVerticalColumn(a) &&
+            ComicTextOrientation.isCjkVerticalColumn(b) &&
+            horizontalGap <= (maxOf(a.bounds.width, b.bounds.width) * 0.85f).toInt().coerceAtLeast(8) &&
             verticalOverlap.toFloat() / minHeight >= 0.30f
         return stacked || sideBySide || verticalColumns
     }
@@ -102,7 +127,7 @@ object ComicBubbleGrouper {
     }
 
     private fun joinClusterText(cluster: List<ComicOcrBlock>, rightToLeft: Boolean): String {
-        val vertical = cluster.count { it.bounds.height > it.bounds.width * 1.25f } * 2 >= cluster.size
+        val vertical = cluster.count { ComicTextOrientation.isCjkVerticalColumn(it) } * 2 >= cluster.size
         val ordered = if (vertical) {
             cluster.sortedWith(compareByDescending<ComicOcrBlock> { it.bounds.right }.thenBy { it.bounds.top })
         } else if (rightToLeft) {
@@ -119,26 +144,20 @@ object ComicBubbleGrouper {
     private fun needsSpace(left: String, right: String): Boolean {
         val a = left.lastOrNull() ?: return false
         val b = right.firstOrNull() ?: return false
-        return !isCjk(a) && !isCjk(b)
-    }
-
-    private fun isCjk(ch: Char): Boolean {
-        val block = Character.UnicodeBlock.of(ch)
-        return block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS ||
-            block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_A ||
-            block == Character.UnicodeBlock.HIRAGANA ||
-            block == Character.UnicodeBlock.KATAKANA ||
-            block == Character.UnicodeBlock.HANGUL_SYLLABLES ||
-            block == Character.UnicodeBlock.HANGUL_JAMO ||
-            block == Character.UnicodeBlock.CJK_SYMBOLS_AND_PUNCTUATION
+        return !ComicTextOrientation.isCjk(a) && !ComicTextOrientation.isCjk(b)
     }
 
     private fun clusterBounds(cluster: List<ComicOcrBlock>): ComicRect =
         cluster.map { it.bounds }.reduce { acc, rect -> acc.union(rect) }
 
-    private fun medianLineHeight(cluster: List<ComicOcrBlock>): Int {
-        val heights = cluster.map { it.bounds.height.coerceAtLeast(1) }.sorted()
+    private fun medianGlyphThickness(cluster: List<ComicOcrBlock>): Int {
+        val heights = cluster.map { ComicTextOrientation.glyphThicknessPx(it) }.sorted()
         return heights[heights.size / 2]
+    }
+
+    private fun representativeAngle(cluster: List<ComicOcrBlock>): Float {
+        val angles = cluster.map { ComicTextOrientation.resolvedAngle(it) }.sorted()
+        return angles[angles.size / 2]
     }
 
     private fun gap(a0: Int, a1: Int, b0: Int, b1: Int): Int {
