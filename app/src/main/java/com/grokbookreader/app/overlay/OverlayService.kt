@@ -114,6 +114,7 @@ class OverlayService : Service() {
     private var lastComicPageText = ""
     private var lastComicStamps: List<ComicStamp> = emptyList()
     private var lastComicContext = ""
+    private val translationPaused = MutableStateFlow(false)
 
     override fun onCreate() {
         super.onCreate()
@@ -245,6 +246,7 @@ class OverlayService : Service() {
                 val settings by app.settingsRepository.settings.collectAsStateWithLifecycle()
                 val bookMemory by app.bookMemoryRepository.snapshot.collectAsStateWithLifecycle()
                 val peeking by comicPeeking.collectAsStateWithLifecycle()
+                val paused by translationPaused.collectAsStateWithLifecycle()
                 GrokBookReaderTheme {
                     FloatingReaderOverlay(
                         engine = engine,
@@ -253,8 +255,10 @@ class OverlayService : Service() {
                         bookMemory = bookMemory,
                         comicMode = settings.readerMode == ReaderMode.COMIC_OVERLAY,
                         comicPeeking = peeking,
+                        translationPaused = paused,
                         onToggleComicMode = { toggleComicMode() },
                         onPeekOriginal = { toggleComicPeek() },
+                        onToggleTranslationPause = { toggleTranslationPause() },
                         onSelectBookProfile = { id ->
                             app.bookMemoryRepository.setActive(id)
                             engine.clearReadingBuffers()
@@ -400,12 +404,16 @@ class OverlayService : Service() {
         autoLoop = false
         hideRegionSelector()
         clearComicOverlay()
+        translationPaused.value = false
         engine.setShowCard(false)
         engine.stop()
         stopSelf()
     }
 
     fun readPage() {
+        if (translationPaused.value) {
+            translationPaused.value = false
+        }
         if (comicMode()) {
             beginComicSession()
             startComicTranslate(force = true, fromAutoTurn = false)
@@ -689,6 +697,7 @@ class OverlayService : Service() {
 
     private fun onCurrentPageFinished() {
         monitorJob?.cancel()
+        if (!TranslationPausePolicy.allowsPageTurnContinue(translationPaused.value)) return
         if (engine.hasPendingEndOfBookFlush()) {
             readJob = scope.launch {
                 prefetchJob?.join()
@@ -791,6 +800,7 @@ class OverlayService : Service() {
             onComicContentChanged(eventPackage, scrollOrWindowChange)
             return
         }
+        if (!TranslationPausePolicy.allowsPageTurnContinue(translationPaused.value)) return
         if (!engine.isWatchingForNextPage()) return
         if (eventPackage == packageName) return
         val generation = watchGeneration
@@ -802,6 +812,7 @@ class OverlayService : Service() {
     }
 
     private suspend fun inspectManualPageTurn(generation: Int) {
+        if (!TranslationPausePolicy.allowsPageTurnContinue(translationPaused.value)) return
         if (generation != watchGeneration || !engine.isWatchingForNextPage()) return
         if (watchCaptureInFlight || readJob?.isActive == true) return
         val settings = (application as GrokBookReaderApp).settingsRepository.current()
@@ -885,6 +896,7 @@ class OverlayService : Service() {
     }
 
     private fun maybeAutoNext() {
+        if (!TranslationPausePolicy.allowsPageTurnContinue(translationPaused.value)) return
         if (!autoLoop || !engine.state.value.autoNext) return
         val service = ReaderAccessibilityService.instance
         if (service == null) {
@@ -1075,6 +1087,7 @@ class OverlayService : Service() {
             nowMs = System.currentTimeMillis(),
             lastStampMutationMs = lastComicStampMutationMs,
             autoTranslateEnabled = settings.comicAutoTranslateOnPageTurn,
+            paused = translationPaused.value,
         )
         if (decision.ignore) return
         if (decision.clearStampsImmediately) {
@@ -1089,6 +1102,7 @@ class OverlayService : Service() {
             delay(800)
             val latest = (application as GrokBookReaderApp).settingsRepository.current()
             if (comicSessionActive &&
+                !translationPaused.value &&
                 latest.readerMode == ReaderMode.COMIC_OVERLAY &&
                 latest.comicAutoTranslateOnPageTurn
             ) {
@@ -1097,7 +1111,76 @@ class OverlayService : Service() {
         }
     }
 
+    private fun toggleTranslationPause() {
+        if (translationPaused.value) {
+            resumeTranslation()
+        } else {
+            pauseTranslation()
+        }
+    }
+
+    private fun pauseTranslation() {
+        translationPaused.value = true
+        if (comicMode()) {
+            comicDebounceJob?.cancel()
+            comicDebounceJob = null
+            comicJob?.cancel()
+            comicJob = null
+            comicGeneration++
+            engine.markTranslationPaused()
+            return
+        }
+        if (engine.state.value.phase == ReaderPhase.PLAYING) {
+            engine.pause()
+        }
+        readJob?.cancel()
+        readJob = null
+        cancelPrefetch()
+        syncTurnJob?.cancel()
+        syncTurnJob = null
+        cancelManualPageWatch(resetEngine = false)
+        engine.markTranslationPaused()
+    }
+
+    private fun resumeTranslation() {
+        translationPaused.value = false
+        if (comicMode()) {
+            comicSessionActive = true
+            if (TranslationPausePolicy.resumeShouldTranslateComic(
+                    comicMode = true,
+                    hasStamps = stampView?.hasStamps() == true,
+                )
+            ) {
+                startComicTranslate(force = true, fromAutoTurn = false)
+            } else {
+                engine.clearComicStatus("Stamped ${lastComicStamps.size} bubbles")
+            }
+            return
+        }
+        if (TranslationPausePolicy.resumeShouldResumePlayback(
+                comicMode = false,
+                playbackPaused = engine.isPlaybackPaused(),
+            )
+        ) {
+            engine.resume()
+            return
+        }
+        val settings = (application as GrokBookReaderApp).settingsRepository.current()
+        val autoNext = engine.state.value.autoNext || settings.autoTurnPage
+        if (TranslationPausePolicy.resumeShouldRestorePageWatch(
+                comicMode = false,
+                playbackPaused = false,
+                watchEnabled = ManualPageTurnDetector.shouldWatch(autoNext, settings.detectManualPageTurn),
+            )
+        ) {
+            maybeStartManualPageWatch()
+        } else {
+            engine.clearComicStatus("Ready")
+        }
+    }
+
     private fun startComicTranslate(force: Boolean, fromAutoTurn: Boolean = false) {
+        if (translationPaused.value) return
         if (!force && comicJob?.isActive == true) return
         comicJob?.cancel()
         val generation = ++comicGeneration

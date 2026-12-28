@@ -37,6 +37,19 @@ class ComicAutoTurnFilterTest {
     }
 
     @Test
+    fun pausedScrollClearsStampsWithoutRetranslating() {
+        val pausedScroll = decide(paused = true, scrollOrWindowChange = true, nowMs = 3_000L, lastStampMutationMs = 1_000L)
+        assertThat(pausedScroll.ignore).isFalse()
+        assertThat(pausedScroll.clearStampsImmediately).isTrue()
+        assertThat(pausedScroll.scheduleRetranslate).isFalse()
+
+        val pausedTick = decide(paused = true, scrollOrWindowChange = false)
+        assertThat(pausedTick.ignore).isTrue()
+        assertThat(pausedTick.clearStampsImmediately).isFalse()
+        assertThat(pausedTick.scheduleRetranslate).isFalse()
+    }
+
+    @Test
     fun skipsRetranslatingAnUnchangedPageFingerprint() {
         val bubbles = listOf(ComicBubble(1, "Hello there", ComicRect(0, 0, 40, 20)))
         val fingerprint = ComicAutoTurnFilter.pageFingerprint(bubbles)
@@ -67,6 +80,7 @@ class ComicAutoTurnFilterTest {
         captureInFlight: Boolean = false,
         nowMs: Long = 5_000L,
         lastStampMutationMs: Long = 0L,
+        paused: Boolean = false,
     ) = ComicAutoTurnFilter.decide(
         sessionActive = sessionActive,
         eventPackage = eventPackage,
@@ -77,5 +91,6 @@ class ComicAutoTurnFilterTest {
         nowMs = nowMs,
         lastStampMutationMs = lastStampMutationMs,
         autoTranslateEnabled = true,
+        paused = paused,
     )
 }

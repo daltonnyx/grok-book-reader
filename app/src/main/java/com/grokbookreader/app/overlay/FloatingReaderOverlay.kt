@@ -32,6 +32,8 @@ import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Stop
@@ -87,8 +89,10 @@ fun FloatingReaderOverlay(
     onCreateBookProfile: () -> Unit,
     comicMode: Boolean = false,
     comicPeeking: Boolean = false,
+    translationPaused: Boolean = false,
     onToggleComicMode: () -> Unit = {},
     onPeekOriginal: () -> Unit = {},
+    onToggleTranslationPause: () -> Unit = {},
 ) {
     val state by engine.state.collectAsStateWithLifecycle()
     val activeProfile = bookMemory.activeProfile()
@@ -157,8 +161,15 @@ fun FloatingReaderOverlay(
                     icon = if (comicMode) Icons.Default.AutoStories else Icons.Default.RecordVoiceOver,
                 )
                 CompactIconButton(
+                    onClick = onToggleTranslationPause,
+                    contentDescription = if (translationPaused) "Resume translation" else "Pause translation",
+                    tint = if (translationPaused) Gold else IconIdle,
+                    icon = if (translationPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                )
+                CompactIconButton(
                     onClick = {
                         when {
+                            translationPaused -> onReadPage()
                             comicMode && OverlayChrome.playButtonReadsPage(state.phase) -> onReadPage()
                             playing || paused -> engine.pauseOrResume()
                             OverlayChrome.playButtonReadsPage(state.phase) -> onReadPage()
@@ -270,14 +281,14 @@ fun FloatingReaderOverlay(
             state.status.isNotBlank() &&
             state.status != "Ready" &&
             state.status != "Stopped"
-        if (OverlayChrome.showStatusBadge(state.phase) || comicStatus) {
+        if (translationPaused || OverlayChrome.showStatusBadge(state.phase) || comicStatus) {
             StatusBadge(
-                text = if (state.phase == ReaderPhase.ERROR) {
-                    state.error ?: state.status
-                } else {
-                    state.status
+                text = when {
+                    translationPaused -> "Paused"
+                    state.phase == ReaderPhase.ERROR -> state.error ?: state.status
+                    else -> state.status
                 },
-                error = state.phase == ReaderPhase.ERROR,
+                error = !translationPaused && state.phase == ReaderPhase.ERROR,
             )
         }
 

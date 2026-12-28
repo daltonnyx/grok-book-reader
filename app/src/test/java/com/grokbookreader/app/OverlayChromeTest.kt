@@ -85,6 +85,7 @@ class OverlayChromeTest {
         assertThat(OverlayChrome.showStatusBadge(ReaderPhase.IDLE)).isFalse()
         assertThat(OverlayChrome.showStatusBadge(ReaderPhase.PLAYING)).isFalse()
         assertThat(OverlayChrome.showStatusBadge(ReaderPhase.ERROR)).isTrue()
+        assertThat(OverlayChrome.showStatusBadge(ReaderPhase.PAUSED)).isTrue()
     }
 
     @Test
@@ -98,11 +99,13 @@ class OverlayChromeTest {
     fun bookLabelWidthLeavesRoomForBarButtons() {
         val audio = OverlayChrome.bookLabelMaxWidthDp(screenWidthDp = 360, comicMode = false)
         val comic = OverlayChrome.bookLabelMaxWidthDp(screenWidthDp = 412, comicMode = true)
-        assertThat(audio).isAtLeast(84)
+        assertThat(audio).isAtLeast(56)
         assertThat(audio).isAtMost(110)
         assertThat(comic).isAtMost(110)
-        val audioReserved = 28 + 8 * 28 + 20
+        val audioReserved = 28 + 9 * 28 + 20
         assertThat(audioReserved + audio).isAtMost(360)
+        val comicReserved = 28 + 8 * 28 + 20
+        assertThat(comicReserved + comic).isAtMost(412)
     }
 
     @Test
