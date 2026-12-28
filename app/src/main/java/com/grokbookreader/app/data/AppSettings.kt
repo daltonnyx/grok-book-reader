@@ -62,6 +62,7 @@ data class AppSettings(
     val comicReadingDirection: ComicReadingDirection = ComicReadingDirection.AUTO,
     val comicOcrScript: ComicOcrScript = ComicOcrScript.AUTO,
     val comicAutoTranslateOnPageTurn: Boolean = true,
+    val comicBubbleOpacity: Float = ReaderSettings.DEFAULT_COMIC_BUBBLE_OPACITY,
 ) {
     fun resolvedComicOcrScript(): ComicOcrScript {
         if (comicOcrScript != ComicOcrScript.AUTO) return comicOcrScript

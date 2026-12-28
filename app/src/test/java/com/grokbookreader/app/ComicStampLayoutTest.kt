@@ -11,8 +11,23 @@ class ComicStampLayoutTest {
     fun stampBackgroundAlphaIsFullyOpaque() {
         val sampled = ComicBubbleColorSampler.chooseColors(intArrayOf(0x00F8F4EA, 0x80FFFFFF.toInt()))
         assertThat(ComicStampLayout.alpha(sampled.backgroundColor)).isEqualTo(255)
-        assertThat(ComicStampLayout.alpha(0x00112233)).isEqualTo(255)
+        assertThat(ComicStampLayout.alpha(ComicStampLayout.opaque(0x00112233))).isEqualTo(255)
         assertThat(ComicStampLayout.opaque(0x00112233)).isEqualTo(0xFF112233.toInt())
+    }
+
+    @Test
+    fun bubbleOpacityClampsAndConvertsToBackgroundAlphaOnly() {
+        assertThat(com.grokbookreader.app.data.ReaderSettings.sanitizeComicBubbleOpacity(0.10f)).isEqualTo(0.30f)
+        assertThat(com.grokbookreader.app.data.ReaderSettings.sanitizeComicBubbleOpacity(1.40f)).isEqualTo(1.0f)
+        assertThat(com.grokbookreader.app.data.ReaderSettings.sanitizeComicBubbleOpacity(0.52f)).isEqualTo(0.50f)
+        assertThat(ComicStampLayout.backgroundAlpha(1.0f)).isEqualTo(255)
+        assertThat(ComicStampLayout.backgroundAlpha(0.50f)).isEqualTo(128)
+        assertThat(ComicStampLayout.backgroundAlpha(0.10f)).isEqualTo(ComicStampLayout.backgroundAlpha(0.30f))
+
+        val background = ComicStampLayout.withBackgroundOpacity(0xFFF8F4EA.toInt(), 0.50f)
+        assertThat(ComicStampLayout.alpha(background)).isEqualTo(128)
+        val text = ComicStampLayout.opaque(0xFF1A1A1A.toInt())
+        assertThat(ComicStampLayout.alpha(text)).isEqualTo(255)
     }
 
     @Test

@@ -17,6 +17,10 @@ object ReaderSettings {
     const val MAX_MAX_MEMORY_PROMPT_CHARS = 5000
     const val MAX_MEMORY_PROMPT_CHARS_STEP = 500
     const val DEFAULT_MAX_MEMORY_PROMPT_CHARS = 5000
+    const val MIN_COMIC_BUBBLE_OPACITY = 0.30f
+    const val MAX_COMIC_BUBBLE_OPACITY = 1.0f
+    const val DEFAULT_COMIC_BUBBLE_OPACITY = 1.0f
+    const val COMIC_BUBBLE_OPACITY_STEP = 0.05f
 
     fun storedBoolean(value: Boolean?, default: Boolean): Boolean = value ?: default
 
@@ -41,11 +45,23 @@ object ReaderSettings {
         return stepped.coerceIn(MIN_MAX_MEMORY_PROMPT_CHARS, MAX_MAX_MEMORY_PROMPT_CHARS)
     }
 
+    fun sanitizeComicBubbleOpacity(value: Float): Float {
+        val clamped = value.coerceIn(MIN_COMIC_BUBBLE_OPACITY, MAX_COMIC_BUBBLE_OPACITY)
+        val stepped = kotlin.math.round(clamped / COMIC_BUBBLE_OPACITY_STEP) * COMIC_BUBBLE_OPACITY_STEP
+        return stepped.coerceIn(MIN_COMIC_BUBBLE_OPACITY, MAX_COMIC_BUBBLE_OPACITY)
+    }
+
+    fun comicBubbleBackgroundAlpha(opacity: Float): Int {
+        val safe = opacity.coerceIn(MIN_COMIC_BUBBLE_OPACITY, MAX_COMIC_BUBBLE_OPACITY)
+        return kotlin.math.round(safe * 255f).toInt().coerceIn(0, 255)
+    }
+
     fun sanitize(settings: AppSettings): AppSettings = settings.copy(
         pageTurnDelayMs = sanitizeDelayMs(settings.pageTurnDelayMs),
         earlyTurnLeadSeconds = sanitizeLeadSeconds(settings.earlyTurnLeadSeconds),
         speechSpeed = settings.speechSpeed.coerceIn(0.7f, 1.5f),
         maxGlossaryTerms = sanitizeMaxGlossaryTerms(settings.maxGlossaryTerms),
         maxMemoryPromptChars = sanitizeMaxMemoryPromptChars(settings.maxMemoryPromptChars),
+        comicBubbleOpacity = sanitizeComicBubbleOpacity(settings.comicBubbleOpacity),
     )
 }

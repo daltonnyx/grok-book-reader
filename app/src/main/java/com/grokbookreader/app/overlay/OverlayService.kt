@@ -120,6 +120,11 @@ class OverlayService : Service() {
         captureManager.onProjectionStopped = {
             engine.setCaptureReady(false)
         }
+        scope.launch {
+            app.settingsRepository.settings.collect { settings ->
+                stampView?.setBackgroundOpacity(settings.comicBubbleOpacity)
+            }
+        }
         engine.setAutoNext(app.settingsRepository.current().autoTurnPage)
         engine.onPlaybackFinished = { onCurrentPageFinished() }
         engine.onPlaybackChunkStarted = { index, _, durationMs -> onPlaybackChunkStarted(index, durationMs) }
@@ -1258,6 +1263,9 @@ class OverlayService : Service() {
     private fun ensureStampOverlay() {
         if (stampView != null) return
         val view = ComicStampOverlayView(this)
+        view.setBackgroundOpacity(
+            (application as GrokBookReaderApp).settingsRepository.current().comicBubbleOpacity,
+        )
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,

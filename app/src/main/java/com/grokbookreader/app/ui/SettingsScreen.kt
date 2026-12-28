@@ -277,6 +277,22 @@ fun SettingsScreen(
         ) { checked ->
             onSettingsChange { it.copy(comicAutoTranslateOnPageTurn = checked) }
         }
+        Text(
+            "Bubble background opacity: ${(settings.comicBubbleOpacity * 100).toInt()}%",
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            "Lower opacity lets more of the original art show through. Translated text stays fully solid.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Slider(
+            value = settings.comicBubbleOpacity,
+            onValueChange = { value ->
+                onSettingsChange { it.copy(comicBubbleOpacity = ReaderSettings.sanitizeComicBubbleOpacity(value)) }
+            },
+            valueRange = ReaderSettings.MIN_COMIC_BUBBLE_OPACITY..ReaderSettings.MAX_COMIC_BUBBLE_OPACITY,
+            steps = 13,
+        )
 
         Text("Page Turning", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(
