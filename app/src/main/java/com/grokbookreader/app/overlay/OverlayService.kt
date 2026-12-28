@@ -34,6 +34,7 @@ import com.grokbookreader.app.capture.ScreenCapturePermissionActivity
 import com.grokbookreader.app.comic.ComicAutoTurnFilter
 import com.grokbookreader.app.comic.ComicBitmapSampler
 import com.grokbookreader.app.comic.ComicBubbleGrouper
+import com.grokbookreader.app.comic.ComicPageContext
 import com.grokbookreader.app.comic.ComicStamp
 import com.grokbookreader.app.comic.ComicStampCache
 import com.grokbookreader.app.comic.ComicStampCacheKey
@@ -112,6 +113,7 @@ class OverlayService : Service() {
     private var lastComicPageFingerprint = ""
     private var lastComicPageText = ""
     private var lastComicStamps: List<ComicStamp> = emptyList()
+    private var lastComicContext = ""
 
     override fun onCreate() {
         super.onCreate()
@@ -256,10 +258,13 @@ class OverlayService : Service() {
                         onSelectBookProfile = { id ->
                             app.bookMemoryRepository.setActive(id)
                             engine.clearReadingBuffers()
+                            lastComicContext = ""
                             overlayView?.post { clampOverlay() }
                         },
                         onCreateBookProfile = {
                             app.bookMemoryRepository.createAndActivate()
+                            engine.clearReadingBuffers()
+                            lastComicContext = ""
                             overlayView?.post { clampOverlay() }
                         },
                         onDrag = { dx, dy -> moveOverlay(dx, dy) },
@@ -1191,6 +1196,7 @@ class OverlayService : Service() {
             val cached = if (bubbles.isEmpty()) null else app.comicStampCache.get(cacheKey)
             if (cached != null) {
                 rememberComicPage(pageFingerprint, pageText, cached)
+                rememberComicContext(pageText, cached)
                 showComicStamps(cached)
                 engine.finishComic(
                     original = bubbles.joinToString("\n") { it.sourceText },
@@ -1224,7 +1230,11 @@ class OverlayService : Service() {
                 null
             }
             engine.markComicTranslating()
-            val translation = engine.translateComicBubbles(bubbles, visionUri)
+            val translation = engine.translateComicBubbles(
+                bubbles = bubbles,
+                imageDataUri = visionUri,
+                previousContext = lastComicContext.ifBlank { null },
+            )
             if (generation != comicGeneration) return
             val stamps = bubbles.mapNotNull { bubble ->
                 val translated = translation.translations[bubble.id]?.trim().orEmpty()
@@ -1277,6 +1287,7 @@ class OverlayService : Service() {
                 .filter { it.isNotBlank() }
                 .joinToString("\n")
             rememberComicPage(pageFingerprint, rememberedText.ifBlank { pageText }, stamps)
+            rememberComicContext(rememberedText.ifBlank { pageText }, stamps)
             showComicStamps(stamps)
             engine.finishComic(
                 original = rememberedText.ifBlank { pageText },
@@ -1392,6 +1403,13 @@ class OverlayService : Service() {
         lastComicStamps = stamps
     }
 
+    private fun rememberComicContext(source: String, stamps: List<ComicStamp>) {
+        lastComicContext = ComicPageContext.format(
+            source = source,
+            translated = stamps.joinToString("\n") { it.translatedText },
+        )
+    }
+
     private fun clearComicOverlay() {
         comicDebounceJob?.cancel()
         comicDebounceJob = null
@@ -1405,6 +1423,7 @@ class OverlayService : Service() {
         lastComicPageFingerprint = ""
         lastComicPageText = ""
         lastComicStamps = emptyList()
+        lastComicContext = ""
         detachStampOverlay()
     }
 

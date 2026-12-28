@@ -18,6 +18,8 @@ object ComicTranslationPrompt {
             append(" that fits a speech bubble. ")
             append("Use the page image, when provided, to fix OCR mistakes and to understand speakers, expressions, and pronouns. ")
             append("Keep character names, honorifics, and glossary translations consistent. ")
+            append(pronounGuidance())
+            append(' ')
             if (bookMemory.isNotBlank()) {
                 append("Follow the locked glossary terms, character names, forms of address, register, tone, and any translation rule in the book memory strictly. ")
                 append("Locked and mandatory glossary translations always take precedence over general phrasing. ")
@@ -63,9 +65,11 @@ object ComicTranslationPrompt {
                 append("Put those missed items in \"extra\" with a normalized 0..1000 box. Do not repeat text already listed in Bubbles JSON. ")
                 append("Ignore watermarks, site logos, and page numbers.\n")
             }
-            append("Keep each translation short enough for its bubble. Do not translate the previous-page excerpt.\n\n")
+            append("Keep each translation short enough for its bubble. Do not translate the previous-page excerpt.\n")
+            append(pronounGuidance())
+            append("\n\n")
             if (!previousContext.isNullOrBlank()) {
-                append("Previous page excerpt, strictly as reference context:\n")
+                append("Previous page excerpt, strictly as reference context for who is speaking to whom, relative age, peer status, and pronoun pairs. Do not translate or repeat this excerpt:\n")
                 append(previousContext.trim())
                 append("\n\n")
             }
@@ -82,6 +86,13 @@ object ComicTranslationPrompt {
             }
         }
     }
+
+    fun pronounGuidance(): String =
+        "Before translating each bubble, identify who is speaking to whom, using bubble tails, character placement, expressions, apparent age, and relationship cues in the page image when provided, plus the previous page excerpt and book memory. " +
+            "Choose first-person and second-person pronouns and forms of address that accurately match the speakers' relative age, peer status, and social relationship in the target language. " +
+            "Never assume a character is older, younger, or higher-status without evidence from the text, visual appearance, or book memory. " +
+            "When characters appear to be peers — the same age, classmates, friends, or rivals of similar age — use same-age peer pronouns rather than older or junior kinship terms. " +
+            "Keep pronoun pairs consistent between the same two characters across all bubbles on the page and across consecutive pages."
 
     fun bubblesJson(bubbles: List<ComicBubble>): String {
         val array = JSONArray()

@@ -733,6 +733,8 @@ object BookMemoryExtractorPrompt {
             append(" names, and pronouns, honorifics, formality, or relationships in ")
             append(targetName)
             append(". ")
+            append("When the dialogue, narration, or translation makes it clear, record each character's apparent or relative age or peer group in addressStyle, for example \"same-age peer of X\" or \"elder/teacher\", together with the character-to-character forms of address and register used between those speakers. ")
+            append("Do not invent an older, younger, or higher-status relationship without evidence; same-age classmates, friends, and rivals should be recorded as peers. ")
             append("toneAndStyle is one or two concise sentences about genre, register, narrator voice, and translation style, and should change only if clearer. ")
             append("rollingSummary is three to five concise sentences of key context. ")
             append("Do not add markdown or commentary.")
@@ -769,6 +771,7 @@ object BookMemoryExtractorPrompt {
             append(targetName)
             append("):\n")
             append(translatedText.trim())
+            append("\n\nIf speakers' relative ages, peer status, or forms of address are clear, include them in characterUpdates.addressStyle.")
         }
     }
 }

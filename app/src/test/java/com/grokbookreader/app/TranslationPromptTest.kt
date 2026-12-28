@@ -26,6 +26,16 @@ class TranslationPromptTest {
         assertThat(prompt).contains("The next morning she opened the letter.")
         assertThat(prompt).contains("Translate ONLY the new page text")
         assertThat(prompt).doesNotContain("Continue that unfinished sentence")
+        assertThat(prompt).contains("same-age peer")
+        assertThat(prompt).contains("relative age, peer status, and social hierarchy")
+    }
+
+    @Test
+    fun systemPromptAsksForContextAwarePeerPronouns() {
+        val system = TranslationPrompt.systemPrompt("fr")
+        assertThat(system).contains("same-age peer pronouns")
+        assertThat(system).contains("Never assume a character is older")
+        assertThat(system).contains("previous-page context, and book memory")
     }
 
     @Test

@@ -717,6 +717,7 @@ class ReaderEngine(
     suspend fun translateComicBubbles(
         bubbles: List<ComicBubble>,
         imageDataUri: String?,
+        previousContext: String? = null,
     ): ComicTranslationResult {
         val settings = settingsRepository.current()
         requireAuth(settings.authMode)
@@ -730,6 +731,7 @@ class ReaderEngine(
         val mandatory = BookMemoryPrompt.formatMandatoryGlossary(
             BookMemoryPrompt.matchTermsForPage(bookMemoryRepository.activeProfile(), pageText),
         )
+        val comicContext = previousContext?.trim()?.ifBlank { null } ?: lastComicSource.ifBlank { null }
         return withContext(Dispatchers.IO) {
             var usedVision = !imageDataUri.isNullOrBlank()
             val result = try {
@@ -739,7 +741,7 @@ class ReaderEngine(
                     bubbles = bubbles,
                     sourceLanguage = settings.sourceLanguage,
                     targetLanguage = settings.targetLanguage,
-                    previousContext = lastComicSource.ifBlank { null },
+                    previousContext = comicContext,
                     bookMemory = bookMemory,
                     mandatoryGlossary = mandatory,
                     imageDataUri = imageDataUri,
@@ -758,7 +760,7 @@ class ReaderEngine(
                     bubbles = bubbles,
                     sourceLanguage = settings.sourceLanguage,
                     targetLanguage = settings.targetLanguage,
-                    previousContext = lastComicSource.ifBlank { null },
+                    previousContext = comicContext,
                     bookMemory = bookMemory,
                     mandatoryGlossary = mandatory,
                     imageDataUri = null,
@@ -830,6 +832,7 @@ class ReaderEngine(
 
     fun clearReadingBuffers() {
         resetPageMemory()
+        lastComicSource = ""
     }
 
     fun stopWatchingForNextPage(

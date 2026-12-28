@@ -89,6 +89,11 @@ class ComicOverlayTest {
         assertThat(user).contains("こんにちは")
         assertThat(user).contains("前のページ")
         assertThat(user).contains("screenshot")
+        assertThat(system).contains("who is speaking to whom")
+        assertThat(system).contains("same-age peer")
+        assertThat(system).contains("Never assume a character is older")
+        assertThat(user).contains("who is speaking to whom")
+        assertThat(user).contains("relative age, peer status, and pronoun pairs")
 
         val plain = ComicTranslationPrompt.parseTranslations(
             """{"bubbles":[{"id":1,"translation":"Xin chào"},{"id":2,"translation":"Hẹn gặp lại"}]}""",
