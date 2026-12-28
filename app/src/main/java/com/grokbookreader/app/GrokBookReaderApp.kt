@@ -6,6 +6,7 @@ import com.grokbookreader.app.auth.OkHttpFormClient
 import com.grokbookreader.app.auth.XaiOAuthClient
 import com.grokbookreader.app.data.SettingsRepository
 import com.grokbookreader.app.cache.BookPageStore
+import com.grokbookreader.app.comic.ComicStampCache
 import com.grokbookreader.app.memory.BookMemoryRepository
 import com.grokbookreader.app.memory.SharedPreferencesBookMemoryPersistence
 import com.grokbookreader.app.network.GrokApiClient
@@ -34,6 +35,7 @@ class GrokBookReaderApp : Application() {
         private set
     lateinit var errorLogRepository: ErrorLogRepository
         private set
+    val comicStampCache = ComicStampCache()
 
     override fun onCreate() {
         super.onCreate()

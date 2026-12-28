@@ -76,6 +76,22 @@ class SettingsRepository(context: Context) {
                 KEY_MAX_MEMORY_PROMPT_CHARS,
                 ReaderSettings.DEFAULT_MAX_MEMORY_PROMPT_CHARS,
             ),
+            readerMode = enumOrDefault(prefs.getString(KEY_READER_MODE, null), ReaderMode.AUDIO),
+            comicUseVisionContext = if (prefs.contains(KEY_COMIC_VISION)) {
+                prefs.getBoolean(KEY_COMIC_VISION, true)
+            } else {
+                true
+            },
+            comicReadingDirection = enumOrDefault(
+                prefs.getString(KEY_COMIC_DIRECTION, null),
+                ComicReadingDirection.AUTO,
+            ),
+            comicOcrScript = enumOrDefault(prefs.getString(KEY_COMIC_OCR_SCRIPT, null), ComicOcrScript.AUTO),
+            comicAutoTranslateOnPageTurn = if (prefs.contains(KEY_COMIC_AUTO_TRANSLATE)) {
+                prefs.getBoolean(KEY_COMIC_AUTO_TRANSLATE, true)
+            } else {
+                true
+            },
         ))
     }
 
@@ -109,7 +125,17 @@ class SettingsRepository(context: Context) {
             .putInt(KEY_EARLY_TURN_LEAD, safe.earlyTurnLeadSeconds)
             .putInt(KEY_MAX_GLOSSARY_TERMS, safe.maxGlossaryTerms)
             .putInt(KEY_MAX_MEMORY_PROMPT_CHARS, safe.maxMemoryPromptChars)
+            .putString(KEY_READER_MODE, safe.readerMode.name)
+            .putBoolean(KEY_COMIC_VISION, safe.comicUseVisionContext)
+            .putString(KEY_COMIC_DIRECTION, safe.comicReadingDirection.name)
+            .putString(KEY_COMIC_OCR_SCRIPT, safe.comicOcrScript.name)
+            .putBoolean(KEY_COMIC_AUTO_TRANSLATE, safe.comicAutoTranslateOnPageTurn)
             .apply()
+    }
+
+    private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, fallback: T): T {
+        if (raw.isNullOrBlank()) return fallback
+        return runCatching { java.lang.Enum.valueOf(T::class.java, raw) }.getOrDefault(fallback)
     }
 
     companion object {
@@ -141,5 +167,10 @@ class SettingsRepository(context: Context) {
         private const val KEY_EARLY_TURN_LEAD = "early_turn_lead_seconds"
         private const val KEY_MAX_GLOSSARY_TERMS = "max_glossary_terms"
         private const val KEY_MAX_MEMORY_PROMPT_CHARS = "max_memory_prompt_chars"
+        private const val KEY_READER_MODE = "reader_mode"
+        private const val KEY_COMIC_VISION = "comic_use_vision_context"
+        private const val KEY_COMIC_DIRECTION = "comic_reading_direction"
+        private const val KEY_COMIC_OCR_SCRIPT = "comic_ocr_script"
+        private const val KEY_COMIC_AUTO_TRANSLATE = "comic_auto_translate_on_page_turn"
     }
 }

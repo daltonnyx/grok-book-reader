@@ -10,6 +10,25 @@ enum class CaptureMode {
     ACCESSIBILITY_ONLY,
 }
 
+enum class ReaderMode {
+    AUDIO,
+    COMIC_OVERLAY,
+}
+
+enum class ComicReadingDirection {
+    AUTO,
+    RTL,
+    LTR,
+}
+
+enum class ComicOcrScript {
+    AUTO,
+    LATIN,
+    JAPANESE,
+    CHINESE,
+    KOREAN,
+}
+
 data class AppSettings(
     val sourceLanguage: String = "en",
     val targetLanguage: String = "vi",
@@ -38,7 +57,28 @@ data class AppSettings(
     val earlyTurnLeadSeconds: Int = ReaderSettings.DEFAULT_EARLY_TURN_LEAD_SECONDS,
     val maxGlossaryTerms: Int = ReaderSettings.DEFAULT_MAX_GLOSSARY_TERMS,
     val maxMemoryPromptChars: Int = ReaderSettings.DEFAULT_MAX_MEMORY_PROMPT_CHARS,
+    val readerMode: ReaderMode = ReaderMode.AUDIO,
+    val comicUseVisionContext: Boolean = true,
+    val comicReadingDirection: ComicReadingDirection = ComicReadingDirection.AUTO,
+    val comicOcrScript: ComicOcrScript = ComicOcrScript.AUTO,
+    val comicAutoTranslateOnPageTurn: Boolean = true,
 ) {
+    fun resolvedComicOcrScript(): ComicOcrScript {
+        if (comicOcrScript != ComicOcrScript.AUTO) return comicOcrScript
+        return when (sourceLanguage.lowercase()) {
+            "ja" -> ComicOcrScript.JAPANESE
+            "zh" -> ComicOcrScript.CHINESE
+            "ko" -> ComicOcrScript.KOREAN
+            else -> ComicOcrScript.LATIN
+        }
+    }
+
+    fun comicReadsRightToLeft(): Boolean = when (comicReadingDirection) {
+        ComicReadingDirection.RTL -> true
+        ComicReadingDirection.LTR -> false
+        ComicReadingDirection.AUTO -> sourceLanguage.equals("ja", ignoreCase = true)
+    }
+
     fun readingRegion(): ReadingRegion =
         ReadingRegion(regionLeft, regionTop, regionRight, regionBottom).sanitized()
 

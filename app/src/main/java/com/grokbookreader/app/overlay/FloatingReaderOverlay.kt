@@ -31,9 +31,14 @@ import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -79,6 +84,10 @@ fun FloatingReaderOverlay(
     bookMemory: BookMemorySnapshot,
     onSelectBookProfile: (String?) -> Unit,
     onCreateBookProfile: () -> Unit,
+    comicMode: Boolean = false,
+    comicPeeking: Boolean = false,
+    onToggleComicMode: () -> Unit = {},
+    onPeekOriginal: () -> Unit = {},
 ) {
     val state by engine.state.collectAsStateWithLifecycle()
     val activeProfile = bookMemory.activeProfile()
@@ -141,14 +150,23 @@ fun FloatingReaderOverlay(
                     )
                 }
                 CompactIconButton(
+                    onClick = onToggleComicMode,
+                    contentDescription = if (comicMode) "Switch to audio mode" else "Switch to comic overlay",
+                    tint = if (comicMode) Gold else IconIdle,
+                    icon = if (comicMode) Icons.Default.AutoStories else Icons.Default.RecordVoiceOver,
+                )
+                CompactIconButton(
                     onClick = {
                         when {
+                            comicMode && OverlayChrome.playButtonReadsPage(state.phase) -> onReadPage()
                             playing || paused -> engine.pauseOrResume()
                             OverlayChrome.playButtonReadsPage(state.phase) -> onReadPage()
                         }
                     },
                     contentDescription = when {
+                        loading && comicMode -> "Translating comic page"
                         loading -> "Reading"
+                        comicMode -> "Translate comic page"
                         playing -> "Pause"
                         paused -> "Resume"
                         else -> "Read"
@@ -162,25 +180,38 @@ fun FloatingReaderOverlay(
                         )
                     } else {
                         Icon(
-                            imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            imageVector = when {
+                                comicMode -> Icons.Default.Translate
+                                playing -> Icons.Default.Pause
+                                else -> Icons.Default.PlayArrow
+                            },
                             contentDescription = null,
                             tint = Gold,
                             modifier = Modifier.size(20.dp),
                         )
                     }
                 }
-                CompactIconButton(
-                    onClick = { engine.stop() },
-                    contentDescription = "Stop",
-                    tint = if (playing || paused || loading || watching) IconIdle else Color(0x99F4EFE4),
-                    icon = Icons.Default.Stop,
-                )
-                CompactIconButton(
-                    onClick = { engine.setAutoNext(!state.autoNext) },
-                    contentDescription = if (state.autoNext) "Auto-next on" else "Auto-next off",
-                    tint = if (state.autoNext) Gold else IconIdle,
-                    icon = Icons.Default.SkipNext,
-                )
+                if (comicMode) {
+                    CompactIconButton(
+                        onClick = onPeekOriginal,
+                        contentDescription = if (comicPeeking) "Show translations" else "Peek original",
+                        tint = if (comicPeeking) Gold else IconIdle,
+                        icon = if (comicPeeking) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                    )
+                } else {
+                    CompactIconButton(
+                        onClick = { engine.stop() },
+                        contentDescription = "Stop",
+                        tint = if (playing || paused || loading || watching) IconIdle else Color(0x99F4EFE4),
+                        icon = Icons.Default.Stop,
+                    )
+                    CompactIconButton(
+                        onClick = { engine.setAutoNext(!state.autoNext) },
+                        contentDescription = if (state.autoNext) "Auto-next on" else "Auto-next off",
+                        tint = if (state.autoNext) Gold else IconIdle,
+                        icon = Icons.Default.SkipNext,
+                    )
+                }
                 CompactIconButton(
                     onClick = onSelectRegion,
                     contentDescription = "Region",
@@ -215,7 +246,12 @@ fun FloatingReaderOverlay(
             }
         }
 
-        if (OverlayChrome.showStatusBadge(state.phase)) {
+        val comicStatus = comicMode &&
+            state.phase == ReaderPhase.IDLE &&
+            state.status.isNotBlank() &&
+            state.status != "Ready" &&
+            state.status != "Stopped"
+        if (OverlayChrome.showStatusBadge(state.phase) || comicStatus) {
             StatusBadge(
                 text = if (state.phase == ReaderPhase.ERROR) {
                     state.error ?: state.status

@@ -28,10 +28,18 @@ import com.grokbookreader.app.accessibility.ReaderAccessibilityService
 import com.grokbookreader.app.capture.CaptureSource
 import com.grokbookreader.app.capture.CapturedPage
 import com.grokbookreader.app.capture.ReadingRegion
+import com.grokbookreader.app.capture.PixelRect
 import com.grokbookreader.app.capture.ScreenCaptureManager
 import com.grokbookreader.app.capture.ScreenCapturePermissionActivity
+import com.grokbookreader.app.comic.ComicBitmapSampler
+import com.grokbookreader.app.comic.ComicBubbleGrouper
+import com.grokbookreader.app.comic.ComicStamp
+import com.grokbookreader.app.comic.ComicStampCache
+import com.grokbookreader.app.comic.ComicStampCacheKey
+import com.grokbookreader.app.comic.ComicVisionImage
 import com.grokbookreader.app.data.AppSettings
 import com.grokbookreader.app.data.CaptureMode
+import com.grokbookreader.app.data.ReaderMode
 import com.grokbookreader.app.data.PageTurnGesture
 import com.grokbookreader.app.playback.ForwardFlipPlan
 import com.grokbookreader.app.playback.ForwardTurnTiming
@@ -52,6 +60,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -65,6 +74,11 @@ class OverlayService : Service() {
     private var layoutParams: WindowManager.LayoutParams? = null
     private var regionView: ComposeView? = null
     private var regionOwner: OverlayLifecycleOwner? = null
+    private var stampView: ComicStampOverlayView? = null
+    private var comicJob: Job? = null
+    private var comicDebounceJob: Job? = null
+    private var comicGeneration = 0
+    private val comicPeeking = MutableStateFlow(false)
     private var readJob: Job? = null
     private var prefetchJob: Job? = null
     private var monitorJob: Job? = null
@@ -175,6 +189,7 @@ class OverlayService : Service() {
         engine.stop()
         engine.setOverlayRunning(false)
         hideRegionSelector()
+        clearComicOverlay()
         hideOverlay()
         captureManager.stopProjection()
         engine.setCaptureReady(false)
@@ -209,12 +224,17 @@ class OverlayService : Service() {
                 val app = application as GrokBookReaderApp
                 val settings by app.settingsRepository.settings.collectAsStateWithLifecycle()
                 val bookMemory by app.bookMemoryRepository.snapshot.collectAsStateWithLifecycle()
+                val peeking by comicPeeking.collectAsStateWithLifecycle()
                 GrokBookReaderTheme {
                     FloatingReaderOverlay(
                         engine = engine,
                         showOriginal = settings.showOriginalText,
                         customRegionActive = settings.useCustomRegion,
                         bookMemory = bookMemory,
+                        comicMode = settings.readerMode == ReaderMode.COMIC_OVERLAY,
+                        comicPeeking = peeking,
+                        onToggleComicMode = { toggleComicMode() },
+                        onPeekOriginal = { toggleComicPeek() },
                         onSelectBookProfile = { id ->
                             app.bookMemoryRepository.setActive(id)
                             engine.clearReadingBuffers()
@@ -342,6 +362,7 @@ class OverlayService : Service() {
     private fun setOverlayHiddenForCapture(hidden: Boolean) {
         overlayView?.alpha = if (hidden) 0f else 1f
         overlayView?.visibility = if (hidden) android.view.View.INVISIBLE else android.view.View.VISIBLE
+        stampView?.visibility = if (hidden) android.view.View.INVISIBLE else android.view.View.VISIBLE
     }
 
     fun dismissReader() {
@@ -351,12 +372,17 @@ class OverlayService : Service() {
         cancelManualPageWatch(resetEngine = false)
         autoLoop = false
         hideRegionSelector()
+        clearComicOverlay()
         engine.setShowCard(false)
         engine.stop()
         stopSelf()
     }
 
     fun readPage() {
+        if (comicMode()) {
+            startComicTranslate(force = true)
+            return
+        }
         if (readJob?.isActive == true) return
         val watching = engine.isWatchingForNextPage()
         cancelPrefetch()
@@ -733,6 +759,10 @@ class OverlayService : Service() {
     }
 
     private fun onManualPageChangeSignal(eventPackage: String?) {
+        if (comicMode()) {
+            onComicContentChanged(eventPackage)
+            return
+        }
         if (!engine.isWatchingForNextPage()) return
         if (eventPackage == packageName) return
         val generation = watchGeneration
@@ -956,6 +986,233 @@ class OverlayService : Service() {
         prefetchTriggered = false
         prefetchTurnedPage = false
         prefetchReturnedToPage = false
+    }
+
+    private fun comicMode(): Boolean =
+        (application as GrokBookReaderApp).settingsRepository.current().readerMode == ReaderMode.COMIC_OVERLAY
+
+    private fun toggleComicMode() {
+        val app = application as GrokBookReaderApp
+        val next = if (comicMode()) ReaderMode.AUDIO else ReaderMode.COMIC_OVERLAY
+        app.settingsRepository.update { it.copy(readerMode = next) }
+        comicDebounceJob?.cancel()
+        comicJob?.cancel()
+        comicJob = null
+        comicGeneration++
+        comicPeeking.value = false
+        if (next == ReaderMode.COMIC_OVERLAY) {
+            cancelPrefetch()
+            cancelManualPageWatch(resetEngine = false)
+            readJob?.cancel()
+            readJob = null
+            autoLoop = false
+            engine.stop()
+            engine.clearComicStatus("Comic overlay")
+        } else {
+            clearComicOverlay()
+            engine.clearComicStatus()
+        }
+    }
+
+    private fun toggleComicPeek() {
+        if (!comicMode()) return
+        val peeking = !comicPeeking.value
+        comicPeeking.value = peeking
+        stampView?.setStampsVisible(!peeking)
+    }
+
+    private fun onComicContentChanged(eventPackage: String?) {
+        if (eventPackage == packageName) return
+        if (stampView?.hasStamps() == true || comicJob?.isActive == true) {
+            comicJob?.cancel()
+            comicJob = null
+            comicGeneration++
+            comicPeeking.value = false
+            stampView?.clearStamps()
+            stampView?.setStampsVisible(true)
+        }
+        comicDebounceJob?.cancel()
+        comicDebounceJob = scope.launch {
+            delay(800)
+            val settings = (application as GrokBookReaderApp).settingsRepository.current()
+            if (settings.readerMode == ReaderMode.COMIC_OVERLAY && settings.comicAutoTranslateOnPageTurn) {
+                startComicTranslate(force = true)
+            }
+        }
+    }
+
+    private fun startComicTranslate(force: Boolean) {
+        if (!force && comicJob?.isActive == true) return
+        comicJob?.cancel()
+        val generation = ++comicGeneration
+        comicJob = scope.launch {
+            translateComicPage(generation)
+        }
+    }
+
+    private suspend fun translateComicPage(generation: Int) {
+        val app = application as GrokBookReaderApp
+        val settings = app.settingsRepository.current()
+        if (settings.readerMode != ReaderMode.COMIC_OVERLAY) return
+        if (!captureManager.isReady) {
+            startActivity(ScreenCapturePermissionActivity.intent(this))
+            engine.fail("Grant Screen Capture, then tap Translate again.")
+            return
+        }
+        cancelPrefetch()
+        cancelManualPageWatch(resetEngine = false)
+        engine.markComicCapturing()
+        comicPeeking.value = false
+        stampView?.clearStamps()
+        ensureStampOverlay()
+        setOverlayHiddenForCapture(true)
+        delay(120)
+        if (generation != comicGeneration) {
+            setOverlayHiddenForCapture(false)
+            return
+        }
+        val bitmap = try {
+            withContext(Dispatchers.Default) { captureManager.captureScreenBitmap() }
+        } catch (error: Exception) {
+            setOverlayHiddenForCapture(false)
+            if (generation == comicGeneration) {
+                engine.fail(error.message ?: "Comic capture failed.")
+            }
+            return
+        }
+        try {
+            val crop = if (settings.useCustomRegion) {
+                settings.readingRegion().toPixelRect(bitmap.width, bitmap.height)
+            } else {
+                PixelRect(0, 0, bitmap.width, bitmap.height)
+            }
+            val blocks = captureManager.recognizeComicBlocks(
+                bitmap = bitmap,
+                crop = crop,
+                script = settings.resolvedComicOcrScript(),
+            )
+            val bubbles = ComicBubbleGrouper.group(blocks, settings.comicReadsRightToLeft())
+            setOverlayHiddenForCapture(false)
+            if (generation != comicGeneration) return
+            if (bubbles.isEmpty()) {
+                engine.fail("No comic text was found on this page.")
+                return
+            }
+            val profile = app.bookMemoryRepository.activeProfile()
+            val cacheKey = ComicStampCacheKey(
+                bookId = profile?.id ?: "none",
+                ocrFingerprint = ComicStampCache.fingerprint(bubbles),
+                targetLanguage = settings.targetLanguage,
+                userGlossaryRevision = profile?.userGlossaryRevision ?: 0L,
+            )
+            val cached = app.comicStampCache.get(cacheKey)
+            if (cached != null) {
+                showComicStamps(cached)
+                engine.finishComic(
+                    original = bubbles.joinToString("\n") { it.sourceText },
+                    translated = cached.joinToString("\n") { it.translatedText },
+                    status = "Stamped ${cached.size} bubbles (cached)",
+                )
+                return
+            }
+            val visionUri = if (settings.comicUseVisionContext) {
+                withContext(Dispatchers.Default) {
+                    val visionBitmap = if (crop.left == 0 && crop.top == 0 &&
+                        crop.right == bitmap.width && crop.bottom == bitmap.height
+                    ) {
+                        bitmap
+                    } else {
+                        android.graphics.Bitmap.createBitmap(
+                            bitmap,
+                            crop.left,
+                            crop.top,
+                            crop.width.coerceAtLeast(1),
+                            crop.height.coerceAtLeast(1),
+                        )
+                    }
+                    try {
+                        ComicVisionImage.toDataUri(visionBitmap)
+                    } finally {
+                        if (visionBitmap !== bitmap) visionBitmap.recycle()
+                    }
+                }
+            } else {
+                null
+            }
+            engine.markComicTranslating()
+            val translations = engine.translateComicBubbles(bubbles, visionUri)
+            if (generation != comicGeneration) return
+            val stamps = bubbles.mapNotNull { bubble ->
+                val translated = translations[bubble.id]?.trim().orEmpty()
+                if (translated.isEmpty()) return@mapNotNull null
+                val colors = ComicBitmapSampler.colorsFor(bitmap, bubble.boundsPx)
+                ComicStamp(
+                    id = bubble.id,
+                    sourceText = bubble.sourceText,
+                    translatedText = translated,
+                    boundsPx = bubble.boundsPx,
+                    backgroundColor = colors.backgroundColor,
+                    textColor = colors.textColor,
+                )
+            }
+            if (stamps.isEmpty()) {
+                engine.fail("Grok did not return comic bubble translations.")
+                return
+            }
+            app.comicStampCache.put(cacheKey, stamps)
+            showComicStamps(stamps)
+            engine.finishComic(
+                original = bubbles.joinToString("\n") { it.sourceText },
+                translated = stamps.joinToString("\n") { it.translatedText },
+                status = "Stamped ${stamps.size} bubbles",
+            )
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (generation == comicGeneration) {
+                engine.fail(error.message ?: "Comic translation failed.")
+            }
+        } finally {
+            bitmap.recycle()
+            setOverlayHiddenForCapture(false)
+        }
+    }
+
+    private fun ensureStampOverlay() {
+        if (stampView != null) return
+        val view = ComicStampOverlayView(this)
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+        }
+        stampView = view
+        windowManager.addView(view, params)
+    }
+
+    private fun showComicStamps(stamps: List<ComicStamp>) {
+        ensureStampOverlay()
+        stampView?.setStamps(stamps)
+        stampView?.setStampsVisible(!comicPeeking.value)
+        stampView?.visibility = android.view.View.VISIBLE
+    }
+
+    private fun clearComicOverlay() {
+        comicDebounceJob?.cancel()
+        comicDebounceJob = null
+        comicJob?.cancel()
+        comicJob = null
+        comicGeneration++
+        comicPeeking.value = false
+        stampView?.let { runCatching { windowManager.removeView(it) } }
+        stampView = null
     }
 
     private fun createChannels() {
