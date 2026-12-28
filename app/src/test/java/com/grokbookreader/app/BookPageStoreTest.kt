@@ -192,6 +192,47 @@ class BookPageStoreTest {
     }
 
     @Test
+    fun cacheMissesAfterGlossaryRevisionChangesAndHitsWhenUnchanged() {
+        val store = newStore()
+        store.savePage(
+            bookId = "harbor",
+            sourceText = "She moved gracefully.",
+            translatedText = "Cô ấy di chuyển duyên dáng.",
+            sourceLanguage = "en",
+            targetLanguage = "vi",
+            translationModel = "grok-test",
+            ttsVoice = "eve",
+            summarizeUnspeakableBlocks = true,
+            carryOverSplitRatio = 0f,
+            audioChunks = listOf(byteArrayOf(1)),
+            glossaryRevision = 2L,
+        )
+
+        val sameRevision = store.findCachedPage(
+            bookId = "harbor",
+            normalizedText = "She moved gracefully.",
+            targetLanguage = "vi",
+            summarizeUnspeakableBlocks = true,
+            ttsVoice = "eve",
+            glossaryRevision = 2L,
+        )
+        assertThat(sameRevision).isNotNull()
+        assertThat(sameRevision!!.page.glossaryRevision).isEqualTo(2L)
+        assertThat(sameRevision.page.translatedText).isEqualTo("Cô ấy di chuyển duyên dáng.")
+
+        val editedRevision = store.findCachedPage(
+            bookId = "harbor",
+            normalizedText = "She moved gracefully.",
+            targetLanguage = "vi",
+            summarizeUnspeakableBlocks = true,
+            ttsVoice = "eve",
+            glossaryRevision = 3L,
+        )
+        assertThat(editedRevision).isNull()
+        assertThat(store.listPages("harbor").single().glossaryRevision).isEqualTo(2L)
+    }
+
+    @Test
     fun cacheTogglesControlReuseAndSaving() {
         assertThat(AppSettings().saveBookPageCache).isTrue()
         assertThat(AppSettings().useBookPageCache).isTrue()

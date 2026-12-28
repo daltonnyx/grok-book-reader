@@ -149,6 +149,7 @@ object GlossaryRewriteApplier {
                 targetTerm = nextTarget,
                 note = incoming.note.trim().ifBlank { entry.note },
                 userEdited = true,
+                updatedAtMs = System.currentTimeMillis(),
             )
         }
         val characters = profile.charactersAndAddress.map { note ->
@@ -160,6 +161,7 @@ object GlossaryRewriteApplier {
                 targetName = incoming.targetName.trim().ifBlank { note.targetName },
                 addressStyle = incoming.addressStyle.trim().ifBlank { note.addressStyle },
                 userEdited = true,
+                updatedAtMs = System.currentTimeMillis(),
             )
         }
         return profile.copy(glossary = glossary, charactersAndAddress = characters)

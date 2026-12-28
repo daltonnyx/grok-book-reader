@@ -12,6 +12,7 @@ data class GlossaryEntry(
     val seenCount: Int = 1,
     val firstSeenPage: Int = 0,
     val lastSeenPage: Int = 0,
+    val updatedAtMs: Long = 0L,
 )
 
 data class CharacterNote(
@@ -19,6 +20,7 @@ data class CharacterNote(
     val targetName: String,
     val addressStyle: String,
     val userEdited: Boolean = false,
+    val updatedAtMs: Long = 0L,
 )
 
 data class BookProfile(
@@ -33,6 +35,7 @@ data class BookProfile(
     val toneLocked: Boolean = false,
     val summaryLocked: Boolean = false,
     val customTranslationRule: String = "",
+    val userGlossaryRevision: Long = 0L,
 ) {
     val hasMemory: Boolean
         get() = glossary.isNotEmpty() ||
@@ -51,6 +54,7 @@ data class BookProfile(
         toneLocked = false,
         summaryLocked = false,
         customTranslationRule = "",
+        userGlossaryRevision = userGlossaryRevision,
     )
 }
 
@@ -139,7 +143,8 @@ object BookMemoryJson {
                     .put("userEdited", entry.userEdited)
                     .put("seenCount", entry.seenCount.coerceAtLeast(1))
                     .put("firstSeenPage", entry.firstSeenPage.coerceAtLeast(0))
-                    .put("lastSeenPage", entry.lastSeenPage.coerceAtLeast(0)),
+                    .put("lastSeenPage", entry.lastSeenPage.coerceAtLeast(0))
+                    .put("updatedAtMs", entry.updatedAtMs.coerceAtLeast(0L)),
             )
         }
         val characters = JSONArray()
@@ -149,7 +154,8 @@ object BookMemoryJson {
                     .put("name", note.name)
                     .put("targetName", note.targetName)
                     .put("addressStyle", note.addressStyle)
-                    .put("userEdited", note.userEdited),
+                    .put("userEdited", note.userEdited)
+                    .put("updatedAtMs", note.updatedAtMs.coerceAtLeast(0L)),
             )
         }
         return JSONObject()
@@ -164,6 +170,7 @@ object BookMemoryJson {
             .put("toneLocked", profile.toneLocked)
             .put("summaryLocked", profile.summaryLocked)
             .put("customTranslationRule", profile.customTranslationRule)
+            .put("userGlossaryRevision", profile.userGlossaryRevision.coerceAtLeast(0L))
     }
 
     private fun decodeProfile(json: JSONObject): BookProfile? {
@@ -182,6 +189,7 @@ object BookMemoryJson {
             toneLocked = json.optBoolean("toneLocked", false),
             summaryLocked = json.optBoolean("summaryLocked", false),
             customTranslationRule = json.optString("customTranslationRule").trim(),
+            userGlossaryRevision = json.optLong("userGlossaryRevision", 0L).coerceAtLeast(0L),
         )
     }
 
@@ -202,6 +210,7 @@ object BookMemoryJson {
                         seenCount = item.optInt("seenCount", 1).coerceAtLeast(1),
                         firstSeenPage = item.optInt("firstSeenPage", 0).coerceAtLeast(0),
                         lastSeenPage = item.optInt("lastSeenPage", 0).coerceAtLeast(0),
+                        updatedAtMs = item.optLong("updatedAtMs", 0L).coerceAtLeast(0L),
                     ),
                 )
             }
@@ -221,6 +230,7 @@ object BookMemoryJson {
                         targetName = item.optString("targetName").trim().ifBlank { name },
                         addressStyle = item.optString("addressStyle").trim(),
                         userEdited = item.optBoolean("userEdited", false),
+                        updatedAtMs = item.optLong("updatedAtMs", 0L).coerceAtLeast(0L),
                     ),
                 )
             }
@@ -507,16 +517,33 @@ object BookMemoryPrompt {
     ): String {
         if (profile == null || !profile.hasMemory) return ""
         val targetName = LanguageCatalog.languageName(targetLanguage)
-        val text = buildString {
+        val cap = maxPromptChars.coerceAtLeast(1)
+        val glossary = prioritizeGlossary(profile.glossary)
+        val characters = prioritizeCharacters(profile.charactersAndAddress)
+        val header = buildString {
             append("Book memory for consistent translation into ")
             append(targetName)
             append(". Follow these locked glossary terms, character names, forms of address, register, and tone strictly. ")
+            append("Locked glossary translations always take precedence over general literary phrasing. ")
             append("Translate only the new page text.\n")
             if (profile.customTranslationRule.isNotBlank()) {
                 append("Translation rule: ")
                 append(profile.customTranslationRule.trim())
                 append('\n')
             }
+        }
+        val userGlossary = glossary.filter { it.userEdited }
+        val learnedGlossary = glossary.filterNot { it.userEdited }
+        val userCharacters = characters.filter { it.userEdited }
+        val learnedCharacters = characters.filterNot { it.userEdited }
+        val required = buildString {
+            append(header)
+            appendGlossaryBlock(userGlossary)
+            appendCharacterBlock(userCharacters)
+        }
+        val optional = buildString {
+            appendGlossaryBlock(learnedGlossary, heading = userGlossary.isEmpty())
+            appendCharacterBlock(learnedCharacters, heading = userCharacters.isEmpty())
             if (profile.toneAndStyle.isNotBlank()) {
                 append("Tone and style: ")
                 append(profile.toneAndStyle.trim())
@@ -527,41 +554,110 @@ object BookMemoryPrompt {
                 append(profile.rollingSummary.trim())
                 append('\n')
             }
-            if (profile.glossary.isNotEmpty()) {
-                append("Glossary:\n")
-                profile.glossary.forEach { entry ->
-                    append("- ")
-                    append(entry.sourceTerm)
-                    append(" => ")
-                    append(entry.targetTerm)
-                    if (entry.note.isNotBlank()) {
-                        append(" (")
-                        append(entry.note)
-                        append(')')
-                    }
-                    append('\n')
+        }
+        val combined = (required + optional).trim()
+        if (combined.length <= cap) return combined
+        if (required.trim().length >= cap) return required.trim().take(cap).trimEnd()
+        val room = cap - required.length
+        return (required + optional.take(room)).trim().take(cap).trimEnd()
+    }
+
+    fun prioritizeGlossary(entries: List<GlossaryEntry>): List<GlossaryEntry> {
+        return entries.mapIndexed { index, entry -> index to entry }
+            .sortedWith(
+                compareByDescending<Pair<Int, GlossaryEntry>> { it.second.userEdited }
+                    .thenByDescending { if (it.second.userEdited) it.second.updatedAtMs else 0L }
+                    .thenByDescending { it.second.seenCount }
+                    .thenByDescending { it.second.lastSeenPage }
+                    .thenByDescending { it.second.firstSeenPage }
+                    .thenByDescending { it.second.updatedAtMs }
+                    .thenByDescending { it.first },
+            )
+            .map { it.second }
+    }
+
+    fun prioritizeCharacters(entries: List<CharacterNote>): List<CharacterNote> {
+        return entries.mapIndexed { index, note -> index to note }
+            .sortedWith(
+                compareByDescending<Pair<Int, CharacterNote>> { it.second.userEdited }
+                    .thenByDescending { it.second.updatedAtMs }
+                    .thenByDescending { it.first },
+            )
+            .map { it.second }
+    }
+
+    fun matchTermsForPage(profile: BookProfile?, pageText: String): PageTermMatches {
+        if (profile == null || pageText.isBlank()) return PageTermMatches()
+        return PageTermMatches(
+            glossary = prioritizeGlossary(profile.glossary).filter {
+                GlossaryTermMatcher.appearsIn(pageText, it.sourceTerm)
+            },
+            characters = prioritizeCharacters(profile.charactersAndAddress).filter {
+                GlossaryTermMatcher.appearsIn(pageText, it.name)
+            },
+        )
+    }
+
+    fun formatMandatoryGlossary(matches: PageTermMatches): String {
+        if (matches.glossary.isEmpty() && matches.characters.isEmpty()) return ""
+        return buildString {
+            append("Mandatory glossary for this page (must use these exact translations):\n")
+            matches.glossary.forEach { entry ->
+                append("- ")
+                append(entry.sourceTerm)
+                append(" => ")
+                append(entry.targetTerm)
+                if (entry.note.isNotBlank()) {
+                    append(" (")
+                    append(entry.note)
+                    append(')')
                 }
+                append('\n')
             }
-            if (profile.charactersAndAddress.isNotEmpty()) {
-                append("Characters and address:\n")
-                profile.charactersAndAddress.forEach { note ->
-                    append("- ")
-                    append(note.name)
-                    append(" => ")
-                    append(note.targetName)
-                    if (note.addressStyle.isNotBlank()) {
-                        append("; ")
-                        append(note.addressStyle)
-                    }
-                    append('\n')
+            matches.characters.forEach { note ->
+                append("- ")
+                append(note.name)
+                append(" => ")
+                append(note.targetName)
+                if (note.addressStyle.isNotBlank()) {
+                    append("; ")
+                    append(note.addressStyle)
                 }
+                append('\n')
             }
         }.trim()
-        val cap = maxPromptChars.coerceAtLeast(1)
-        return if (text.length <= cap) {
-            text
-        } else {
-            text.take(cap).trimEnd()
+    }
+
+    private fun StringBuilder.appendGlossaryBlock(entries: List<GlossaryEntry>, heading: Boolean = true) {
+        if (entries.isEmpty()) return
+        if (heading) append("Glossary:\n")
+        entries.forEach { entry ->
+            append("- ")
+            append(entry.sourceTerm)
+            append(" => ")
+            append(entry.targetTerm)
+            if (entry.note.isNotBlank()) {
+                append(" (")
+                append(entry.note)
+                append(')')
+            }
+            append('\n')
+        }
+    }
+
+    private fun StringBuilder.appendCharacterBlock(entries: List<CharacterNote>, heading: Boolean = true) {
+        if (entries.isEmpty()) return
+        if (heading) append("Characters and address:\n")
+        entries.forEach { note ->
+            append("- ")
+            append(note.name)
+            append(" => ")
+            append(note.targetName)
+            if (note.addressStyle.isNotBlank()) {
+                append("; ")
+                append(note.addressStyle)
+            }
+            append('\n')
         }
     }
 
@@ -604,6 +700,11 @@ object BookMemoryPrompt {
 data class BookMemoryExtractionPrompt(
     val system: String,
     val user: String,
+)
+
+data class PageTermMatches(
+    val glossary: List<GlossaryEntry> = emptyList(),
+    val characters: List<CharacterNote> = emptyList(),
 )
 
 object BookMemoryExtractorPrompt {

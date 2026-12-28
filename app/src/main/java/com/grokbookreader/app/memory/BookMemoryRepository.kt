@@ -98,7 +98,9 @@ class BookMemoryRepository(
 
     @Synchronized
     fun clearMemory(profileId: String) {
-        updateProfile(profileId) { it.cleared(clock()) }
+        updateProfile(profileId) { current ->
+            current.cleared(clock()).copy(userGlossaryRevision = current.userGlossaryRevision + 1)
+        }
     }
 
     @Synchronized

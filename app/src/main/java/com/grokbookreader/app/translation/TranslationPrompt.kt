@@ -23,10 +23,12 @@ object TranslationPrompt {
             append("Translate only the new page text. ")
             if (bookMemory.isNotBlank()) {
                 append("Follow the locked glossary terms, character names, forms of address, register, tone, and any translation rule in the book memory strictly for consistency across the entire book. ")
+                append("Locked and mandatory glossary translations always take precedence over general literary phrasing. ")
                 append('\n')
                 append(bookMemory.trim())
                 append(' ')
             }
+            append("Locked and mandatory glossary translations always take precedence over general literary phrasing. ")
             append("Do not add markdown symbols, footnotes, titles, labels, or commentary. ")
             append("Output only the translation.")
         }
@@ -38,6 +40,7 @@ object TranslationPrompt {
         targetLanguage: String,
         previousContext: String?,
         readingContext: ReadingContext? = null,
+        mandatoryGlossary: String = "",
     ): String {
         val sourceName = LanguageCatalog.languageName(sourceLanguage)
         val targetName = LanguageCatalog.languageName(targetLanguage)
@@ -62,6 +65,10 @@ object TranslationPrompt {
                 append(targetName)
                 append(" in one to three natural spoken sentences, not read verbatim. ")
                 append("Translate the surrounding prose normally and do not include the marker tags.\n\n")
+            }
+            if (mandatoryGlossary.isNotBlank()) {
+                append(mandatoryGlossary.trim())
+                append("\n\n")
             }
             append("Page text:\n")
             append(pageText.trim())

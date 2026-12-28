@@ -25,6 +25,7 @@ data class SavedBookPage(
     val totalAudioBytes: Long,
     val createdAtMs: Long,
     val updatedAtMs: Long,
+    val glossaryRevision: Long = 0L,
 )
 
 data class CachedPageMatch(
@@ -55,12 +56,14 @@ class BookPageStore(
         targetLanguage: String,
         summarizeUnspeakableBlocks: Boolean,
         ttsVoice: String,
+        glossaryRevision: Long = 0L,
     ): CachedPageMatch? {
         val hash = contentHash(normalizedText)
         val page = readPages(bookId).firstOrNull { saved ->
             saved.contentHash == hash &&
                 saved.targetLanguage == targetLanguage &&
-                saved.summarizeUnspeakableBlocks == summarizeUnspeakableBlocks
+                saved.summarizeUnspeakableBlocks == summarizeUnspeakableBlocks &&
+                saved.glossaryRevision == glossaryRevision
         } ?: return null
         return CachedPageMatch(page = page, audioReady = audioReady(bookId, page, ttsVoice))
     }
@@ -77,6 +80,7 @@ class BookPageStore(
         summarizeUnspeakableBlocks: Boolean,
         carryOverSplitRatio: Float,
         audioChunks: List<ByteArray>,
+        glossaryRevision: Long = 0L,
     ): SavedBookPage {
         val bucket = bucketId(bookId)
         val dir = bookDir(bucket).apply { mkdirs() }
@@ -117,6 +121,7 @@ class BookPageStore(
             totalAudioBytes = audioChunks.sumOf { it.size.toLong() },
             createdAtMs = previous?.createdAtMs ?: now,
             updatedAtMs = now,
+            glossaryRevision = glossaryRevision.coerceAtLeast(0L),
         )
         val next = existing.filterNot { it.pageId == pageId } + saved
         writePages(bucket, next.sortedBy { it.pageNumber })
@@ -282,6 +287,7 @@ class BookPageStore(
         .put("totalAudioBytes", page.totalAudioBytes)
         .put("createdAtMs", page.createdAtMs)
         .put("updatedAtMs", page.updatedAtMs)
+        .put("glossaryRevision", page.glossaryRevision.coerceAtLeast(0L))
 
     private fun decode(item: JSONObject): SavedBookPage {
         val files = item.optJSONArray("audioChunkFiles") ?: JSONArray()
@@ -303,6 +309,7 @@ class BookPageStore(
             totalAudioBytes = item.optLong("totalAudioBytes"),
             createdAtMs = item.optLong("createdAtMs"),
             updatedAtMs = item.optLong("updatedAtMs"),
+            glossaryRevision = item.optLong("glossaryRevision", 0L).coerceAtLeast(0L),
         )
     }
 

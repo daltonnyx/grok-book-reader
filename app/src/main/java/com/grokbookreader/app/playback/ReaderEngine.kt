@@ -788,6 +788,9 @@ class ReaderEngine(
                     settings.targetLanguage,
                     settings.maxMemoryPromptChars,
                 ),
+                mandatoryGlossary = BookMemoryPrompt.formatMandatoryGlossary(
+                    BookMemoryPrompt.matchTermsForPage(bookMemoryRepository.activeProfile(), pageText),
+                ),
             )
             usageStatsRepository.recordTranslation(
                 bookProfileId = target.first,
@@ -945,6 +948,7 @@ class ReaderEngine(
                 targetLanguage = settings.targetLanguage,
                 summarizeUnspeakableBlocks = settings.summarizeUnspeakableBlocks,
                 ttsVoice = settings.voiceId,
+                glossaryRevision = bookMemoryRepository.activeProfile()?.userGlossaryRevision ?: 0L,
             )
         } else {
             null
@@ -1022,6 +1026,7 @@ class ReaderEngine(
             summarizeUnspeakableBlocks = settings.summarizeUnspeakableBlocks,
             carryOverSplitRatio = carryOverSplitRatio,
             audioChunks = audio,
+            glossaryRevision = bookMemoryRepository.activeProfile()?.userGlossaryRevision ?: 0L,
         )
     }
 
