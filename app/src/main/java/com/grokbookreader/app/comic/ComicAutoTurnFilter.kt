@@ -30,6 +30,7 @@ object ComicAutoTurnFilter {
         nowMs: Long,
         lastStampMutationMs: Long,
         autoTranslateEnabled: Boolean,
+        paused: Boolean = false,
     ): ComicAutoTurnDecision {
         if (!sessionActive) return ignored()
         if (isIgnoredPackage(eventPackage, ownPackage)) return ignored()
@@ -40,7 +41,7 @@ object ComicAutoTurnFilter {
         return ComicAutoTurnDecision(
             ignore = false,
             clearStampsImmediately = true,
-            scheduleRetranslate = autoTranslateEnabled,
+            scheduleRetranslate = autoTranslateEnabled && !paused,
         )
     }
 

@@ -669,14 +669,38 @@ class ReaderEngine(
 
     fun pauseOrResume() {
         when {
-            player.isPlaying -> {
-                player.pause()
-                _state.update { it.copy(phase = ReaderPhase.PAUSED, status = "Paused") }
-            }
-            player.isPaused || _state.value.phase == ReaderPhase.PAUSED -> {
-                player.resume()
-                _state.update { it.copy(phase = ReaderPhase.PLAYING, status = "Playing") }
-            }
+            player.isPlaying -> pause()
+            player.isPaused || _state.value.phase == ReaderPhase.PAUSED -> resume()
+        }
+    }
+
+    fun pause() {
+        if (!player.isPlaying && _state.value.phase != ReaderPhase.PLAYING) return
+        player.pause()
+        _state.update { it.copy(phase = ReaderPhase.PAUSED, status = "Paused") }
+    }
+
+    fun resume() {
+        if (!player.isPaused && _state.value.phase != ReaderPhase.PAUSED) return
+        player.resume()
+        _state.update { it.copy(phase = ReaderPhase.PLAYING, status = "Playing") }
+    }
+
+    fun isPlaybackPaused(): Boolean =
+        player.isPaused || _state.value.phase == ReaderPhase.PAUSED
+
+    fun markTranslationPaused() {
+        if (player.isPlaying || _state.value.phase == ReaderPhase.PLAYING) {
+            pause()
+            return
+        }
+        sessionJobActive = false
+        _state.update {
+            it.copy(
+                phase = if (it.phase == ReaderPhase.PAUSED) ReaderPhase.PAUSED else ReaderPhase.IDLE,
+                status = "Paused",
+                error = null,
+            )
         }
     }
 
