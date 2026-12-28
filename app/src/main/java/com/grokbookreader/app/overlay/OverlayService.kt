@@ -238,8 +238,12 @@ class OverlayService : Service() {
                         onSelectBookProfile = { id ->
                             app.bookMemoryRepository.setActive(id)
                             engine.clearReadingBuffers()
+                            overlayView?.post { clampOverlay() }
                         },
-                        onCreateBookProfile = { app.bookMemoryRepository.createAndActivate() },
+                        onCreateBookProfile = {
+                            app.bookMemoryRepository.createAndActivate()
+                            overlayView?.post { clampOverlay() }
+                        },
                         onDrag = { dx, dy -> moveOverlay(dx, dy) },
                         onReadPage = { readPage() },
                         onSelectRegion = { showRegionSelector() },
