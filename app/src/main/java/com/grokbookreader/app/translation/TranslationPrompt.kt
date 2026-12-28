@@ -18,6 +18,8 @@ object TranslationPrompt {
             append("Keep pronouns, honorifics, and forms of address consistent in ")
             append(targetName)
             append(" across pages unless the source clearly changes them. ")
+            append(pronounGuidance())
+            append(' ')
             append("Any previous-page excerpt is strictly reference context for tone, character names, and register. ")
             append("Never repeat, restate, or re-translate that excerpt. ")
             append("Translate only the new page text. ")
@@ -59,7 +61,9 @@ object TranslationPrompt {
                 append(previousContext.trim())
                 append("\n\n")
             }
-            append("Translate ONLY the new page text below. Never repeat or re-translate the previous page excerpt.\n\n")
+            append("Translate ONLY the new page text below. Never repeat or re-translate the previous page excerpt.\n")
+            append(pronounGuidance())
+            append("\n\n")
             if (UnspeakableBlockDetector.containsMarkedBlock(pageText)) {
                 append("Passages between [UNSPEAKABLE_BLOCK] and [/UNSPEAKABLE_BLOCK] must be summarized in ")
                 append(targetName)
@@ -74,6 +78,13 @@ object TranslationPrompt {
             append(pageText.trim())
         }
     }
+
+    fun pronounGuidance(): String =
+        "Choose first-person and second-person pronouns and forms of address from the speaker-listener relationship in the text, previous-page context, and book memory. " +
+            "Match relative age, peer status, and social hierarchy in the target language. " +
+            "Never assume a character is older, younger, or higher-status without evidence. " +
+            "When characters are same-age peers, classmates, friends, or rivals of similar age, use same-age peer pronouns rather than older or junior kinship terms. " +
+            "Keep each pair of speakers consistent across pages."
 
     fun stripModelArtifacts(raw: String): String {
         var text = raw.trim()

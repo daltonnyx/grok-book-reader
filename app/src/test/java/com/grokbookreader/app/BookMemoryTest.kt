@@ -535,6 +535,23 @@ class BookMemoryTest {
     }
 
     @Test
+    fun extractionPromptTracksRelativeAgePeerStatusAndAddressPairs() {
+        val extraction = BookMemoryPrompt.buildExtractionPrompt(
+            profile = BookProfile(id = "book", title = "Harbor"),
+            sourceText = "Mara and Jon are classmates.",
+            translatedText = "Mara và Jon là bạn cùng lớp.",
+            sourceLanguage = "en",
+            targetLanguage = "vi",
+        )
+        assertThat(extraction.system).contains("relative age or peer group")
+        assertThat(extraction.system).contains("same-age peer of X")
+        assertThat(extraction.system).contains("elder/teacher")
+        assertThat(extraction.system).contains("character-to-character forms of address")
+        assertThat(extraction.system).contains("same-age classmates, friends, and rivals should be recorded as peers")
+        assertThat(extraction.user).contains("relative ages, peer status, or forms of address")
+    }
+
+    @Test
     fun batchRewriteParsesAndAppliesOnlySelectedItemsAsLocked() {
         val profile = BookProfile(
             id = "book",
