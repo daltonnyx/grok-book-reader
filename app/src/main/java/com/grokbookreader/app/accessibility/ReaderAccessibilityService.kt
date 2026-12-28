@@ -13,7 +13,10 @@ import com.grokbookreader.app.capture.AccessibilityTextExtractor
 import com.grokbookreader.app.capture.TextNode
 import com.grokbookreader.app.data.PageTurnDirection
 import com.grokbookreader.app.data.PageTurnGesture
+import com.grokbookreader.app.overlay.ForegroundWindow
 import com.grokbookreader.app.overlay.OverlayService
+import com.grokbookreader.app.overlay.ReaderScreenGuard
+import com.grokbookreader.app.overlay.UiTreeNode
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
@@ -29,6 +32,21 @@ class ReaderAccessibilityService : AccessibilityService() {
         val eventPackage = event?.packageName?.toString()
         if (eventPackage == packageName) return
         val eventType = event?.eventType ?: return
+        if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val updated = ReaderScreenGuard.trackWindowState(
+                previous = trackedForeground,
+                eventPackage = eventPackage,
+                eventClassName = event.className?.toString(),
+                ownPackage = packageName,
+            )
+            if (updated != trackedForeground) {
+                trackedForeground = updated
+                onForegroundWindowChanged?.invoke(updated)
+            } else if (!ReaderScreenGuard.isIgnoredPackage(eventPackage, packageName)) {
+                // Same window reported again; still let the overlay re-evaluate (e.g. after screen on).
+                onForegroundWindowChanged?.invoke(updated)
+            }
+        }
         when (eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
@@ -42,7 +60,75 @@ class ReaderAccessibilityService : AccessibilityService() {
         }
     }
 
+    @Volatile
+    private var trackedForeground = ForegroundWindow(null, null)
+
+    /**
+     * Latest foreground app + Activity tracked from window-state events. Falls back to the live
+     * active window package when no event has been seen yet.
+     */
+    fun foregroundWindow(): ForegroundWindow {
+        val tracked = trackedForeground
+        if (!tracked.packageName.isNullOrBlank()) return tracked
+        return ForegroundWindow(foregroundPackage(), null)
+    }
+
+    fun foregroundActivity(): String? = foregroundWindow().activityClassName
+
+    /**
+     * Collects the accessibility tree of [targetPackage] (including container nodes without text)
+     * for the library / menu screen heuristic.
+     */
+    fun collectUiTree(targetPackage: String?): List<UiTreeNode> {
+        val roots = mutableListOf<AccessibilityNodeInfo>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            windows?.forEach { window ->
+                if (window.type == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                    val root = window.root ?: return@forEach
+                    val pkg = root.packageName?.toString()
+                    if (pkg == packageName) return@forEach
+                    if (targetPackage.isNullOrBlank() || pkg == targetPackage) roots += root
+                }
+            }
+        }
+        if (roots.isEmpty()) {
+            rootInActiveWindow?.let { root ->
+                val pkg = root.packageName?.toString()
+                if (pkg != packageName && (targetPackage.isNullOrBlank() || pkg == targetPackage)) roots += root
+            }
+        }
+        val out = mutableListOf<UiTreeNode>()
+        roots.forEach { collectUi(it, out, 0) }
+        return out
+    }
+
+    private fun collectUi(node: AccessibilityNodeInfo, out: MutableList<UiTreeNode>, depth: Int) {
+        if (depth > 40 || out.size > 1500) return
+        val bounds = Rect()
+        node.getBoundsInScreen(bounds)
+        val text = sequenceOf(node.text, node.contentDescription)
+            .mapNotNull { it?.toString()?.trim() }
+            .firstOrNull { it.isNotBlank() }
+            .orEmpty()
+        out += UiTreeNode(
+            className = node.className?.toString(),
+            text = text,
+            clickable = node.isClickable,
+            visible = node.isVisibleToUser,
+            left = bounds.left,
+            top = bounds.top,
+            right = bounds.right,
+            bottom = bounds.bottom,
+        )
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectUi(child, out, depth + 1)
+        }
+    }
+
     fun foregroundPackage(): String? {
+        val tracked = trackedForeground.packageName
+        if (!tracked.isNullOrBlank()) return tracked
         val active = rootInActiveWindow?.packageName?.toString()
         if (!active.isNullOrBlank() && active != packageName) return active
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -203,6 +289,9 @@ class ReaderAccessibilityService : AccessibilityService() {
 
         @Volatile
         var onPageChangeSignal: ((String?, Boolean) -> Unit)? = null
+
+        @Volatile
+        var onForegroundWindowChanged: ((ForegroundWindow) -> Unit)? = null
 
         fun isEnabled(): Boolean = instance != null
     }

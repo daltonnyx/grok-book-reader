@@ -11,6 +11,8 @@ data class ComicVisionExtra(
 data class ComicTranslationResult(
     val translations: Map<Int, String>,
     val extraBubbles: List<ComicVisionExtra> = emptyList(),
+    /** True when the model reported the screenshot is not a comic/manga page. */
+    val nonComicScreen: Boolean = false,
 )
 
 object ComicVisionExtraMapper {

@@ -4,9 +4,12 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.KeyguardManager
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.os.Build
@@ -117,6 +120,21 @@ class OverlayService : Service() {
     private var lastComicContext = ""
     private val translationPaused = MutableStateFlow(false)
 
+    // v44: reader-screen gating
+    private var comicTargetActivity: String? = null
+    private var readingTargetActivity: String? = null
+    private var autoPausedForContext = false
+    private var screenOff = false
+    private var screenReceiverRegistered = false
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> onScreenTurnedOff()
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> onScreenTurnedOn()
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -145,6 +163,10 @@ class OverlayService : Service() {
         ReaderAccessibilityService.onPageChangeSignal = { eventPackage, scrollOrWindowChange ->
             onManualPageChangeSignal(eventPackage, scrollOrWindowChange)
         }
+        ReaderAccessibilityService.onForegroundWindowChanged = { window ->
+            scope.launch { onForegroundWindowChanged(window) }
+        }
+        registerScreenStateReceiver()
         createChannels()
         startAsForeground(includeProjection = pendingProjection != null)
         pendingProjection?.let { (code, data) ->
@@ -202,6 +224,8 @@ class OverlayService : Service() {
         cancelPrefetch()
         cancelManualPageWatch(resetEngine = false)
         ReaderAccessibilityService.onPageChangeSignal = null
+        ReaderAccessibilityService.onForegroundWindowChanged = null
+        unregisterScreenStateReceiver()
         autoLoop = false
         engine.onPlaybackFinished = null
         engine.onPlaybackChunkStarted = null
@@ -416,6 +440,10 @@ class OverlayService : Service() {
         if (translationPaused.value) {
             translationPaused.value = false
         }
+        // Explicit tap: re-lock onto whatever app/activity is in front so the user can start
+        // reading in a different app without restarting the overlay.
+        relockToCurrentForeground(comic = comicMode())
+        autoPausedForContext = false
         if (comicMode()) {
             beginComicSession()
             startComicTranslate(force = true, fromAutoTurn = false)
@@ -445,7 +473,17 @@ class OverlayService : Service() {
             autoLoop = false
             return
         }
-        readingPackage = ReaderAccessibilityService.instance?.foregroundPackage() ?: readingPackage
+        if (readingPackage.isNullOrBlank()) {
+            readingPackage = ReaderAccessibilityService.instance?.foregroundPackage() ?: readingPackage
+        }
+        if (continuation && ReaderScreenGuard.isReadingUiOrInterstitialText(page.text)) {
+            // Auto-next landed on a chapter transition / menu / UI-only screen: do not speak it.
+            autoLoop = false
+            engine.clearComicStatus("Skipped — no book text on this screen")
+            maybeStartManualPageWatch()
+            updateNotification()
+            return
+        }
         speakCapturedPage(page.text, continuation)
         updateNotification()
     }
@@ -650,6 +688,7 @@ class OverlayService : Service() {
 
     private fun startPrefetch() {
         if (prefetchJob?.isActive == true) return
+        if (screenOff) return
         val generation = prefetchGeneration
         prefetchJob = scope.launch {
             val app = application as GrokBookReaderApp
@@ -669,6 +708,7 @@ class OverlayService : Service() {
             if (generation != prefetchGeneration) return@launch
             val page = capturePage(settings.captureMode, silent = true)
             if (page == null || page.text.isBlank()) return@launch
+            if (ReaderScreenGuard.isReadingUiOrInterstitialText(page.text)) return@launch
             val identical = engine.isSameAsLastPage(page.text)
             val preview = engine.previewContinuation(engine.carryOverSnapshot(), page.text)
             val capturingCode = engine.hasPendingUnspeakableBlock() || preview.needsMorePages || preview.waitForNextPage
@@ -803,6 +843,7 @@ class OverlayService : Service() {
             return
         }
         if (!TranslationPausePolicy.allowsPageTurnContinue(translationPaused.value)) return
+        if (screenOff) return
         if (!engine.isWatchingForNextPage()) return
         if (eventPackage == packageName) return
         val generation = watchGeneration
@@ -815,6 +856,9 @@ class OverlayService : Service() {
 
     private suspend fun inspectManualPageTurn(generation: Int) {
         if (!TranslationPausePolicy.allowsPageTurnContinue(translationPaused.value)) return
+        if (screenOff) return
+        if (autoPausedForContext && autoBlockedByContext(comic = false)) return
+        if (autoPausedForContext) autoPausedForContext = false
         if (generation != watchGeneration || !engine.isWatchingForNextPage()) return
         if (watchCaptureInFlight || readJob?.isActive == true) return
         val settings = (application as GrokBookReaderApp).settingsRepository.current()
@@ -830,6 +874,7 @@ class OverlayService : Service() {
         ) {
             return
         }
+        if (autoBlockedByContext(comic = false)) return
         watchCaptureInFlight = true
         val page = try {
             capturePage(settings.captureMode, silent = true)
@@ -839,7 +884,12 @@ class OverlayService : Service() {
         if (generation != watchGeneration || !engine.isWatchingForNextPage()) return
         if (page == null || page.text.isBlank()) return
         if (!ManualPageTurnDetector.isMeaningfullyDifferentPage(engine.lastRawCapturedPage(), page.text)) return
-        readingPackage = currentPackage ?: readingPackage
+        if (autoBlockedByContext(comic = false)) return
+        if (ReaderScreenGuard.isReadingUiOrInterstitialText(page.text)) {
+            // Chapter list, menu, comments, or chapter-transition screen: keep watching for a real page.
+            return
+        }
+        if (readingPackage.isNullOrBlank()) readingPackage = currentPackage
         val nextText = page.text
         readJob = scope.launch {
             engine.markCapturing()
@@ -899,6 +949,7 @@ class OverlayService : Service() {
 
     private fun maybeAutoNext() {
         if (!TranslationPausePolicy.allowsPageTurnContinue(translationPaused.value)) return
+        if (screenOff) return
         if (!autoLoop || !engine.state.value.autoNext) return
         val service = ReaderAccessibilityService.instance
         if (service == null) {
@@ -916,6 +967,7 @@ class OverlayService : Service() {
                 return@launch
             }
             delay(settings.pageTurnDelayMs)
+            if (screenOff) return@launch
             readCurrentPage(continuation = true)
         }
     }
@@ -1073,12 +1125,210 @@ class OverlayService : Service() {
         }
     }
 
+    // ------------------------------------------------------------------ v44 reader-screen gating
+
+    private fun registerScreenStateReceiver() {
+        if (screenReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(screenStateReceiver, filter)
+            }
+            screenReceiverRegistered = true
+        }
+        screenOff = !isScreenInteractive()
+    }
+
+    private fun unregisterScreenStateReceiver() {
+        if (!screenReceiverRegistered) return
+        runCatching { unregisterReceiver(screenStateReceiver) }
+        screenReceiverRegistered = false
+    }
+
+    private fun isScreenInteractive(): Boolean {
+        val power = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager ?: return true
+        return power.isInteractive
+    }
+
+    private fun isKeyguardLocked(): Boolean {
+        val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager ?: return false
+        return keyguard.isKeyguardLocked
+    }
+
+    private fun currentForegroundWindow(): ForegroundWindow =
+        ReaderAccessibilityService.instance?.foregroundWindow() ?: ForegroundWindow(null, null)
+
+    private fun activeReaderLock(comic: Boolean = comicMode()): ReaderLock? {
+        return if (comic) {
+            if (!comicSessionActive) null else comicTargetPackage?.let { ReaderLock(it, comicTargetActivity) }
+        } else {
+            readingPackage?.let { ReaderLock(it, readingTargetActivity) }
+        }
+    }
+
+    /** Locks target package + viewer Activity to the current non-ignored foreground window. */
+    private fun relockToCurrentForeground(comic: Boolean) {
+        val lock = ReaderScreenGuard.lockFrom(currentForegroundWindow(), packageName) ?: return
+        if (comic) {
+            comicTargetPackage = lock.targetPackage
+            comicTargetActivity = lock.targetActivity
+        } else {
+            readingPackage = lock.targetPackage
+            readingTargetActivity = lock.targetActivity
+        }
+    }
+
+    /** Re-check right before automatic work: is the foreground still the locked reader screen? */
+    private fun autoBlockedByContext(comic: Boolean = comicMode()): Boolean {
+        if (screenOff) return true
+        val lock = activeReaderLock(comic) ?: return autoPausedForContext
+        return when (ReaderScreenGuard.decide(lock, currentForegroundWindow(), packageName, screenOff)) {
+            ReaderContextDecision.OUT_OF_CONTEXT -> true
+            ReaderContextDecision.IN_CONTEXT -> false
+            ReaderContextDecision.IGNORE -> autoPausedForContext
+        }
+    }
+
+    private fun onForegroundWindowChanged(window: ForegroundWindow) {
+        val lock = activeReaderLock() ?: return
+        when (ReaderScreenGuard.decide(lock, window, packageName, screenOff)) {
+            ReaderContextDecision.OUT_OF_CONTEXT -> enterContextAutoPause(window)
+            ReaderContextDecision.IN_CONTEXT -> leaveContextAutoPause()
+            ReaderContextDecision.IGNORE -> Unit
+        }
+    }
+
+    private fun cancelComicWork() {
+        comicDebounceJob?.cancel()
+        comicDebounceJob = null
+        comicJob?.cancel()
+        comicJob = null
+        comicGeneration++
+    }
+
+    private fun hideComicStamps() {
+        comicPeeking.value = false
+        stampView?.clearStamps()
+        stampView?.setStampsVisible(true)
+    }
+
+    private fun enterContextAutoPause(window: ForegroundWindow?) {
+        val wasPaused = autoPausedForContext
+        autoPausedForContext = true
+        if (comicMode()) {
+            cancelComicWork()
+            hideComicStamps()
+            if (!translationPaused.value && comicSessionActive) {
+                engine.clearComicStatus(
+                    if (screenOff) "Paused — screen off" else "Paused — outside the comic reader",
+                )
+            }
+            return
+        }
+        watchDebounceJob?.cancel()
+        watchDebounceJob = null
+        if (!wasPaused) {
+            // Stop an automatic capture/translation that started before the user left.
+            // Already-playing speech is left alone; only new automatic OCR is gated.
+            if (engine.state.value.phase == ReaderPhase.CAPTURING ||
+                engine.state.value.phase == ReaderPhase.TRANSLATING
+            ) {
+                readJob?.cancel()
+                readJob = null
+            }
+        }
+    }
+
+    private fun leaveContextAutoPause() {
+        if (screenOff) return
+        if (!autoPausedForContext) return
+        autoPausedForContext = false
+        if (translationPaused.value) return
+        if (comicMode()) {
+            val settings = (application as GrokBookReaderApp).settingsRepository.current()
+            if (comicSessionActive && settings.comicAutoTranslateOnPageTurn) {
+                startComicTranslate(force = true, fromAutoTurn = true)
+            } else if (comicSessionActive) {
+                engine.clearComicStatus("Comic overlay")
+            }
+            return
+        }
+        if (engine.isWatchingForNextPage()) {
+            val generation = watchGeneration
+            watchDebounceJob?.cancel()
+            watchDebounceJob = scope.launch {
+                delay(ManualPageTurnDetector.EVENT_DEBOUNCE_MS)
+                inspectManualPageTurn(generation)
+            }
+        }
+    }
+
+    private fun onScreenTurnedOff() {
+        screenOff = true
+        autoPausedForContext = true
+        if (comicMode()) {
+            cancelComicWork()
+            hideComicStamps()
+            if (comicSessionActive && !translationPaused.value) engine.clearComicStatus("Paused — screen off")
+        } else {
+            watchDebounceJob?.cancel()
+            watchDebounceJob = null
+            monitorJob?.cancel()
+            if (engine.state.value.phase == ReaderPhase.CAPTURING ||
+                engine.state.value.phase == ReaderPhase.TRANSLATING
+            ) {
+                readJob?.cancel()
+                readJob = null
+            }
+            prefetchJob?.cancel()
+        }
+    }
+
+    private fun onScreenTurnedOn() {
+        if (!isScreenInteractive()) return
+        screenOff = false
+        if (isKeyguardLocked()) return
+        val lock = activeReaderLock() ?: run {
+            autoPausedForContext = false
+            return
+        }
+        when (ReaderScreenGuard.decide(lock, currentForegroundWindow(), packageName, screenOff = false)) {
+            ReaderContextDecision.OUT_OF_CONTEXT -> enterContextAutoPause(null)
+            else -> leaveContextAutoPause()
+        }
+    }
+
+    /** Comic auto-turn: library / chapter list / menu inside a single-activity reader app. */
+    private fun comicScreenLooksLikeLibrary(): Boolean {
+        val service = ReaderAccessibilityService.instance ?: return false
+        val nodes = runCatching { service.collectUiTree(comicTargetPackage) }.getOrDefault(emptyList())
+        return ReaderScreenGuard.isComicLibraryOrMenuScreen(nodes)
+    }
+
     private fun noteComicStampMutation() {
         lastComicStampMutationMs = System.currentTimeMillis()
     }
 
     private fun onComicContentChanged(eventPackage: String?, scrollOrWindowChange: Boolean) {
         if (!comicSessionActive) return
+        if (screenOff) return
+        if (autoPausedForContext) {
+            // Content events from the locked reader can arrive before a window-state event.
+            val lock = activeReaderLock(comic = true)
+            if (lock != null && eventPackage == lock.targetPackage &&
+                ReaderScreenGuard.decide(lock, currentForegroundWindow(), packageName) == ReaderContextDecision.IN_CONTEXT
+            ) {
+                autoPausedForContext = false
+            } else {
+                return
+            }
+        }
         val settings = (application as GrokBookReaderApp).settingsRepository.current()
         val decision = ComicAutoTurnFilter.decide(
             sessionActive = comicSessionActive,
@@ -1104,6 +1354,7 @@ class OverlayService : Service() {
         comicDebounceJob = scope.launch {
             delay(800)
             val latest = (application as GrokBookReaderApp).settingsRepository.current()
+            if (autoBlockedByContext(comic = true)) return@launch
             if (comicSessionActive &&
                 !translationPaused.value &&
                 latest.readerMode == ReaderMode.COMIC_OVERLAY &&
@@ -1184,6 +1435,8 @@ class OverlayService : Service() {
 
     private fun startComicTranslate(force: Boolean, fromAutoTurn: Boolean = false) {
         if (translationPaused.value) return
+        if (screenOff) return
+        if (fromAutoTurn && autoBlockedByContext(comic = true)) return
         if (!force && comicJob?.isActive == true) return
         comicJob?.cancel()
         val generation = ++comicGeneration
@@ -1249,8 +1502,29 @@ class OverlayService : Service() {
             setOverlayHiddenForCapture(false)
             noteComicStampMutation()
             if (generation != comicGeneration) return
+            if (fromAutoTurn && autoBlockedByContext(comic = true)) {
+                hideComicStamps()
+                return
+            }
+            if (fromAutoTurn && comicScreenLooksLikeLibrary()) {
+                hideComicStamps()
+                engine.clearComicStatus("Skipped — library or menu screen")
+                return
+            }
             if (bubbles.isEmpty() && !settings.comicUseVisionContext) {
-                engine.fail("No comic text was found on this page.")
+                if (fromAutoTurn) {
+                    hideComicStamps()
+                    engine.clearComicStatus("Skipped — no comic text on this screen")
+                } else {
+                    engine.fail("No comic text was found on this page.")
+                }
+                return
+            }
+            if (fromAutoTurn && !settings.comicUseVisionContext &&
+                ReaderScreenGuard.isComicOcrUiTokensOnly(bubbles.map { it.sourceText })
+            ) {
+                hideComicStamps()
+                engine.clearComicStatus("Skipped — no comic text on this screen")
                 return
             }
             val pageText = bubbles.joinToString("\n") { it.sourceText }
@@ -1327,6 +1601,18 @@ class OverlayService : Service() {
                 previousContext = lastComicContext.ifBlank { null },
             )
             if (generation != comicGeneration) return
+            if (translation.nonComicScreen) {
+                // Vision says this is not a comic page (chapter transition, comments, ad, menu).
+                hideComicStamps()
+                engine.clearComicStatus(
+                    if (fromAutoTurn) "Skipped — not a comic page" else "This screen doesn't look like a comic page",
+                )
+                return
+            }
+            if (fromAutoTurn && autoBlockedByContext(comic = true)) {
+                hideComicStamps()
+                return
+            }
             val stamps = bubbles.mapNotNull { bubble ->
                 val translated = translation.translations[bubble.id]?.trim().orEmpty()
                 if (translated.isEmpty()) return@mapNotNull null
@@ -1363,6 +1649,11 @@ class OverlayService : Service() {
                 )
             }
             if (stamps.isEmpty()) {
+                if (fromAutoTurn) {
+                    hideComicStamps()
+                    engine.clearComicStatus("Skipped — no comic text on this screen")
+                    return
+                }
                 engine.fail(
                     if (bubbles.isEmpty()) {
                         "No comic text was found on this page."
@@ -1390,7 +1681,12 @@ class OverlayService : Service() {
             throw cancelled
         } catch (error: Exception) {
             if (generation == comicGeneration) {
-                engine.fail(error.message ?: "Comic translation failed.")
+                if (fromAutoTurn && error.message == "Grok did not return comic bubble translations.") {
+                    hideComicStamps()
+                    engine.clearComicStatus("Skipped — no comic text on this screen")
+                } else {
+                    engine.fail(error.message ?: "Comic translation failed.")
+                }
             }
         } finally {
             bitmap.recycle()
@@ -1534,6 +1830,8 @@ class OverlayService : Service() {
         comicPeeking.value = false
         comicSessionActive = false
         comicTargetPackage = null
+        comicTargetActivity = null
+        autoPausedForContext = false
         lastComicStampMutationMs = 0L
         lastComicPageFingerprint = ""
         lastComicPageText = ""

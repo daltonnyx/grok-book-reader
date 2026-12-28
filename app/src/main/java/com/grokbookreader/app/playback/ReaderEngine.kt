@@ -805,6 +805,10 @@ class ReaderEngine(
             )
             val parsed = ComicTranslationPrompt.parseResult(result.text)
             val extras = if (usedVision) parsed.extraBubbles else emptyList()
+            if (parsed.nonComicScreen) {
+                // Not a comic page (chapter transition, comments, ad, library): no stamps, no memory update.
+                return@withContext ComicTranslationResult(translations = emptyMap(), extraBubbles = emptyList(), nonComicScreen = true)
+            }
             if (parsed.translations.isEmpty() && extras.isEmpty()) {
                 throw GrokApiException("Grok did not return comic bubble translations.", null, result.text, "comic")
             }

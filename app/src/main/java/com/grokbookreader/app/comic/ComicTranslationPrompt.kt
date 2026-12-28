@@ -34,8 +34,9 @@ object ComicTranslationPrompt {
                 append("Use \"extra\" only for readable dialogue, narration, or unboxed/outlined text over artwork that is visible in the screenshot and is not already covered by any item in \"bubbles\". ")
                 append("If nothing was missed, return \"extra\" as an empty array []. ")
                 append("Ignore watermarks, site logos, and page numbers such as \"11-10/11\" or \"Mangazone\". ")
+                append("If the screenshot is not a comic or manga page — for example a chapter-transition screen (\"Next Chapter\", \"Previous Chapter\", \"End of Chapter\"), a comment or rating section, an advertisement, a blank or loading screen, or an app library, chapter list, menu, or settings screen — do not translate UI buttons, chapter-end notices, comments, or ads; return exactly {\"bubbles\":[],\"extra\":[],\"non_comic_screen\":true}. ")
                 append("Each extra \"box\" must be [left, top, right, bottom] normalized integers in 0..1000 relative to the attached image, where 0 is the top/left edge and 1000 is the bottom/right edge. ")
-                append("Do not add markdown, commentary, or extra keys.")
+                append("Do not add markdown, commentary, or extra keys other than \"non_comic_screen\".")
             } else {
                 append("Return only strict JSON of the form {\"bubbles\":[{\"id\":1,\"translation\":\"...\"}]}. ")
                 append("Include every bubble id exactly once. Do not add markdown, commentary, or extra keys.")
@@ -61,6 +62,7 @@ object ComicTranslationPrompt {
             append(".\n")
             if (hasVisionImage) {
                 append("A screenshot of this page is attached. Use it to correct OCR errors and to see who is speaking.\n")
+                append("First decide whether the screenshot is a comic or manga page. If it is a chapter-transition screen, comment/rating section, advertisement, blank/loading screen, or app library/menu/settings screen, output {\"bubbles\":[],\"extra\":[],\"non_comic_screen\":true} and nothing else.\n")
                 append("Also look for readable dialogue, narration, or unboxed/outlined text over artwork that OCR missed. ")
                 append("Put those missed items in \"extra\" with a normalized 0..1000 box. Do not repeat text already listed in Bubbles JSON. ")
                 append("Ignore watermarks, site logos, and page numbers.\n")
@@ -116,7 +118,7 @@ object ComicTranslationPrompt {
         val jsonText = extractJsonObject(raw) ?: return ComicTranslationResult(emptyMap())
         val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return ComicTranslationResult(emptyMap())
         val translations = LinkedHashMap<Int, String>()
-        val array = root.optJSONArray("bubbles")
+        val array = root.optJSONArray("bubbles") ?: root.optJSONArray("translations")
         if (array != null) {
             for (i in 0 until array.length()) {
                 val item = array.optJSONObject(i) ?: continue
@@ -126,9 +128,12 @@ object ComicTranslationPrompt {
                 if (translation.isNotEmpty()) translations[id] = translation
             }
         }
+        val nonComic = root.optBoolean("non_comic_screen", false) ||
+            root.optString("non_comic_screen").equals("true", ignoreCase = true)
         return ComicTranslationResult(
-            translations = translations,
-            extraBubbles = parseExtras(root.optJSONArray("extra")),
+            translations = if (nonComic) emptyMap() else translations,
+            extraBubbles = if (nonComic) emptyList() else parseExtras(root.optJSONArray("extra")),
+            nonComicScreen = nonComic,
         )
     }
 
