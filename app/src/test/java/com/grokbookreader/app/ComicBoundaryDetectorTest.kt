@@ -51,6 +51,22 @@ class ComicBoundaryDetectorTest {
     }
 
     @Test
+    fun sideBySideBubblesSeparatedByCurvedBubbleOutlineDoNotMerge() {
+        val canvas = Canvas(400, 300, white)
+        // Curved speech-bubble wall shifting by 1-2px across the vertical overlap of the two lines.
+        for (y in 90 until 140) {
+            val offset = ((y - 112) * (y - 112)) / 80
+            val x = 198 + offset.coerceAtMost(3)
+            canvas.fill(x, y, x + 2, y + 1, black)
+        }
+        val left = block("Hold", 120, 100, 190, 124)
+        val right = block("on!", 210, 100, 280, 124)
+        assertThat(canvas.checker()(left.bounds, right.bounds)).isTrue()
+        val bubbles = ComicBubbleGrouper.group(listOf(left, right), rightToLeft = false, hasBoundaryBetween = canvas.checker())
+        assertThat(bubbles).hasSize(2)
+    }
+
+    @Test
     fun stackedBubblesSeparatedByHorizontalPanelBorderDoNotMerge() {
         val canvas = Canvas(400, 300, white)
         canvas.fill(0, 128, 400, 132, black) // horizontal panel border
@@ -136,5 +152,77 @@ class ComicBoundaryDetectorTest {
         val right = block("morning", 112, 100, 200, 124) // gap 12 <= 1.15 * 24
         val bubbles = ComicBubbleGrouper.group(listOf(left, right), rightToLeft = false)
         assertThat(bubbles).hasSize(1)
+    }
+
+    @Test
+    fun fourLineWhiteBubbleWithBlackTextAndEdgeProtrusionsMergesIntoOne() {
+        val canvas = Canvas(400, 400, white)
+        val lines = listOf(
+            block("BUT REALLY", 100, 80, 240, 104),
+            block("HIKARI IS", 104, 112, 236, 136),
+            block("MUCH MORE", 100, 144, 240, 168),
+            block("MY TYPE!", 108, 176, 232, 200),
+        )
+        // Draw solid black text ink inside every line box, plus descender/ascender ink protruding
+        // 1-2px into the gap edges (and a couple of stray 3px descender strokes).
+        for (line in lines) {
+            val b = line.bounds
+            canvas.fill(b.left + 4, b.top + 3, b.right - 4, b.bottom - 3, black)
+            // Descenders protruding 2px past bottom edge across the whole width
+            canvas.fill(b.left + 10, b.bottom, b.right - 10, b.bottom + 2, black)
+            // Ascenders protruding 2px above top edge across the whole width
+            canvas.fill(b.left + 10, b.top - 2, b.right - 10, b.top, black)
+            // Isolated 3px descender stroke (e.g. a 'g' or 'y')
+            canvas.fill(b.left + 30, b.bottom, b.left + 36, b.bottom + 3, black)
+        }
+        val bubbles = ComicBubbleGrouper.group(lines, rightToLeft = false, hasBoundaryBetween = canvas.checker())
+        assertThat(bubbles).hasSize(1)
+        assertThat(bubbles[0].sourceText).isEqualTo("BUT REALLY HIKARI IS MUCH MORE MY TYPE!")
+    }
+
+    @Test
+    fun fourLineBlackBubbleWithWhiteTextMergesIntoOne() {
+        val canvas = Canvas(400, 400, black)
+        val lines = listOf(
+            block("I WILL", 100, 80, 220, 104),
+            block("NEVER", 104, 112, 216, 136),
+            block("FORGIVE", 98, 144, 222, 168),
+            block("YOU!", 112, 176, 208, 200),
+        )
+        for (line in lines) {
+            val b = line.bounds
+            canvas.fill(b.left + 4, b.top + 3, b.right - 4, b.bottom - 3, white)
+            canvas.fill(b.left + 12, b.bottom, b.right - 12, b.bottom + 2, white)
+            canvas.fill(b.left + 12, b.top - 2, b.right - 12, b.top, white)
+        }
+        val bubbles = ComicBubbleGrouper.group(lines, rightToLeft = false, hasBoundaryBetween = canvas.checker())
+        assertThat(bubbles).hasSize(1)
+        assertThat(bubbles[0].sourceText).isEqualTo("I WILL NEVER FORGIVE YOU!")
+    }
+
+    @Test
+    fun twoStackedThreeLineBubblesSeparatedByFourPxBlackBorderGroupIntoExactTwo() {
+        val canvas = Canvas(400, 450, white)
+        val bubble1Lines = listOf(
+            block("FIRST BUBBLE", 100, 60, 240, 84),
+            block("SECOND LINE", 102, 92, 238, 116),
+            block("THIRD LINE", 104, 124, 236, 148),
+        )
+        // 4px black horizontal border between bubble 1 (bottom=148) and bubble 2 (top=162)
+        canvas.fill(60, 153, 300, 157, black)
+        val bubble2Lines = listOf(
+            block("NEXT BUBBLE", 100, 162, 240, 186),
+            block("MIDDLE LINE", 102, 194, 238, 218),
+            block("FINAL LINE", 104, 226, 236, 250),
+        )
+        val allLines = bubble1Lines + bubble2Lines
+        for (line in allLines) {
+            val b = line.bounds
+            canvas.fill(b.left + 4, b.top + 3, b.right - 4, b.bottom - 3, black)
+        }
+        val bubbles = ComicBubbleGrouper.group(allLines, rightToLeft = false, hasBoundaryBetween = canvas.checker())
+        assertThat(bubbles).hasSize(2)
+        assertThat(bubbles[0].sourceText).isEqualTo("FIRST BUBBLE SECOND LINE THIRD LINE")
+        assertThat(bubbles[1].sourceText).isEqualTo("NEXT BUBBLE MIDDLE LINE FINAL LINE")
     }
 }

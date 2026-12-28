@@ -55,42 +55,16 @@ object ComicBubbleGrouper {
         for (i in blocks.indices) {
             for (j in i + 1 until blocks.size) {
                 if (!sameBubble(blocks[i], blocks[j])) continue
-                if (hasBoundaryBetween != null &&
-                    separatedByBoundary(blocks, i, j, ::find, hasBoundaryBetween)
-                ) {
+                // Only check the adjacent candidate pair (i, j) itself; scanning non-adjacent
+                // cluster pairs would shoot rays through intermediate text lines inside the
+                // same bubble and shatter 3+ line bubbles.
+                if (hasBoundaryBetween != null && hasBoundaryBetween(blocks[i].bounds, blocks[j].bounds)) {
                     continue
                 }
                 union(i, j)
             }
         }
         return blocks.indices.groupBy { find(it) }.values.map { indices -> indices.map { blocks[it] } }
-    }
-
-    /**
-     * True when a drawn border (panel frame, narration-box edge, bubble outline) lies between
-     * the two blocks, or between any block of i's cluster and any block of j's cluster, so a
-     * transitive merge cannot bridge across a boundary either.
-     */
-    private fun separatedByBoundary(
-        blocks: List<ComicOcrBlock>,
-        i: Int,
-        j: Int,
-        find: (Int) -> Int,
-        hasBoundaryBetween: (ComicRect, ComicRect) -> Boolean,
-    ): Boolean {
-        if (hasBoundaryBetween(blocks[i].bounds, blocks[j].bounds)) return true
-        val rootI = find(i)
-        val rootJ = find(j)
-        val clusterI = blocks.indices.filter { find(it) == rootI }
-        val clusterJ = blocks.indices.filter { find(it) == rootJ }
-        if (clusterI.size == 1 && clusterJ.size == 1) return false
-        for (x in clusterI) {
-            for (y in clusterJ) {
-                if (x == i && y == j) continue
-                if (hasBoundaryBetween(blocks[x].bounds, blocks[y].bounds)) return true
-            }
-        }
-        return false
     }
 
     internal fun sameBubble(a: ComicRect, b: ComicRect): Boolean =
