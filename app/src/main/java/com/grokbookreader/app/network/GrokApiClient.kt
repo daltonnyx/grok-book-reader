@@ -138,6 +138,7 @@ class GrokApiClient(
         allowResponsesFallback: Boolean,
         readingContext: ReadingContext? = null,
         bookMemory: String = "",
+        mandatoryGlossary: String = "",
         onAttemptFailed: ((GrokApiException) -> Unit)? = null,
     ): LlmCallResult = wrapNetwork("POST /v1/chat/completions") {
         translateOrFallback(
@@ -150,6 +151,7 @@ class GrokApiClient(
             allowResponsesFallback = allowResponsesFallback,
             readingContext = readingContext,
             bookMemory = bookMemory,
+            mandatoryGlossary = mandatoryGlossary,
             onAttemptFailed = onAttemptFailed,
         )
     }
@@ -164,6 +166,7 @@ class GrokApiClient(
         allowResponsesFallback: Boolean,
         readingContext: ReadingContext?,
         bookMemory: String,
+        mandatoryGlossary: String,
         onAttemptFailed: ((GrokApiException) -> Unit)?,
     ): LlmCallResult {
         return try {
@@ -176,6 +179,7 @@ class GrokApiClient(
                 previousContext = previousContext,
                 readingContext = readingContext,
                 bookMemory = bookMemory,
+                mandatoryGlossary = mandatoryGlossary,
             )
         } catch (error: GrokApiException) {
             val canFallback = allowResponsesFallback &&
@@ -194,6 +198,7 @@ class GrokApiClient(
                         previousContext = previousContext,
                         readingContext = readingContext,
                         bookMemory = bookMemory,
+                        mandatoryGlossary = mandatoryGlossary,
                     )
                 }
             } catch (fallback: GrokApiException) {
@@ -337,6 +342,7 @@ class GrokApiClient(
         previousContext: String?,
         readingContext: ReadingContext? = null,
         bookMemory: String = "",
+        mandatoryGlossary: String = "",
     ): LlmCallResult {
         val payload = JSONObject()
             .put("model", model)
@@ -360,6 +366,7 @@ class GrokApiClient(
                                     targetLanguage = targetLanguage,
                                     previousContext = previousContext,
                                     readingContext = readingContext,
+                                    mandatoryGlossary = mandatoryGlossary,
                                 ),
                             ),
                     ),
@@ -408,6 +415,7 @@ class GrokApiClient(
         previousContext: String?,
         readingContext: ReadingContext? = null,
         bookMemory: String = "",
+        mandatoryGlossary: String = "",
     ): LlmCallResult {
         val payload = JSONObject()
             .put("model", model)
@@ -421,6 +429,7 @@ class GrokApiClient(
                     targetLanguage = targetLanguage,
                     previousContext = previousContext,
                     readingContext = readingContext,
+                    mandatoryGlossary = mandatoryGlossary,
                 ),
             )
 

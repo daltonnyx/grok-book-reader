@@ -166,7 +166,10 @@ fun BookMemoryScreen(
                         },
                         onSaveRule = { rule ->
                             repository.mutate(selected.id) { current ->
-                                current.copy(customTranslationRule = rule)
+                                current.copy(
+                                    customTranslationRule = rule,
+                                    userGlossaryRevision = current.userGlossaryRevision + 1,
+                                )
                             }
                         },
                         onClearMemory = { repository.clearMemory(selected.id) },
@@ -180,23 +183,26 @@ fun BookMemoryScreen(
                         onApplyRewrite = { items, instruction, saveRule ->
                             repository.mutate(selected.id) { current ->
                                 val rewritten = GlossaryRewriteApplier.applyPreview(current, items)
-                                if (saveRule) {
+                                val withRule = if (saveRule) {
                                     rewritten.copy(customTranslationRule = instruction.trim())
                                 } else {
                                     rewritten
                                 }
+                                withRule.copy(userGlossaryRevision = current.userGlossaryRevision + 1)
                             }
                         },
                         onSaveGlossary = { updated ->
                             repository.mutate(selected.id) { current ->
+                                val now = System.currentTimeMillis()
                                 current.copy(
                                     glossary = current.glossary.map { existing ->
                                         if (existing.sourceTerm.equals(updated.sourceTerm, ignoreCase = true)) {
-                                            updated
+                                            updated.copy(userEdited = true, updatedAtMs = now)
                                         } else {
                                             existing
                                         }
                                     },
+                                    userGlossaryRevision = current.userGlossaryRevision + 1,
                                 )
                             }
                         },
@@ -206,23 +212,40 @@ fun BookMemoryScreen(
                                     glossary = current.glossary.filterNot {
                                         it.sourceTerm.equals(source, ignoreCase = true)
                                     },
+                                    userGlossaryRevision = current.userGlossaryRevision + 1,
                                 )
                             }
                         },
                         onAddGlossary = { entry ->
                             repository.mutate(selected.id) { current ->
+                                val page = current.pagesProcessed
+                                val stamped = entry.copy(
+                                    userEdited = true,
+                                    updatedAtMs = System.currentTimeMillis(),
+                                    firstSeenPage = page,
+                                    lastSeenPage = page,
+                                )
                                 val without = current.glossary.filterNot {
-                                    it.sourceTerm.equals(entry.sourceTerm, ignoreCase = true)
+                                    it.sourceTerm.equals(stamped.sourceTerm, ignoreCase = true)
                                 }
-                                current.copy(glossary = without + entry)
+                                current.copy(
+                                    glossary = listOf(stamped) + without,
+                                    userGlossaryRevision = current.userGlossaryRevision + 1,
+                                )
                             }
                         },
                         onSaveCharacter = { updated ->
                             repository.mutate(selected.id) { current ->
+                                val now = System.currentTimeMillis()
                                 current.copy(
                                     charactersAndAddress = current.charactersAndAddress.map { existing ->
-                                        if (existing.name.equals(updated.name, ignoreCase = true)) updated else existing
+                                        if (existing.name.equals(updated.name, ignoreCase = true)) {
+                                            updated.copy(userEdited = true, updatedAtMs = now)
+                                        } else {
+                                            existing
+                                        }
                                     },
+                                    userGlossaryRevision = current.userGlossaryRevision + 1,
                                 )
                             }
                         },
@@ -232,15 +255,23 @@ fun BookMemoryScreen(
                                     charactersAndAddress = current.charactersAndAddress.filterNot {
                                         it.name.equals(name, ignoreCase = true)
                                     },
+                                    userGlossaryRevision = current.userGlossaryRevision + 1,
                                 )
                             }
                         },
                         onAddCharacter = { note ->
                             repository.mutate(selected.id) { current ->
+                                val stamped = note.copy(
+                                    userEdited = true,
+                                    updatedAtMs = System.currentTimeMillis(),
+                                )
                                 val without = current.charactersAndAddress.filterNot {
-                                    it.name.equals(note.name, ignoreCase = true)
+                                    it.name.equals(stamped.name, ignoreCase = true)
                                 }
-                                current.copy(charactersAndAddress = without + note)
+                                current.copy(
+                                    charactersAndAddress = listOf(stamped) + without,
+                                    userGlossaryRevision = current.userGlossaryRevision + 1,
+                                )
                             }
                         },
                     )

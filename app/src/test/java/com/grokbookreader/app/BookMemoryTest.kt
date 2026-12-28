@@ -640,4 +640,116 @@ class BookMemoryTest {
         assertThat(mara.addressStyle).isEqualTo("chị")
         assertThat(mara.userEdited).isTrue()
     }
+
+    @Test
+    fun glossaryPriorityPutsUserEditsBeforeFrequentThenNewestTerms() {
+        val ordered = BookMemoryPrompt.prioritizeGlossary(
+            listOf(
+                GlossaryEntry("rare-old", "a", seenCount = 1, firstSeenPage = 1, lastSeenPage = 1),
+                GlossaryEntry("frequent", "b", seenCount = 8, firstSeenPage = 2, lastSeenPage = 4),
+                GlossaryEntry("newer", "c", seenCount = 2, firstSeenPage = 6, lastSeenPage = 9),
+                GlossaryEntry("user-earlier", "d", userEdited = true, updatedAtMs = 10L, seenCount = 1),
+                GlossaryEntry("user-latest", "e", userEdited = true, updatedAtMs = 30L, seenCount = 1),
+            ),
+        )
+        assertThat(ordered.map { it.sourceTerm }).containsExactly(
+            "user-latest",
+            "user-earlier",
+            "frequent",
+            "newer",
+            "rare-old",
+        ).inOrder()
+
+        val characters = BookMemoryPrompt.prioritizeCharacters(
+            listOf(
+                CharacterNote("Learned", "Learned", ""),
+                CharacterNote("Edited", "Edited", "", userEdited = true, updatedAtMs = 5L),
+            ),
+        )
+        assertThat(characters.map { it.name }).containsExactly("Edited", "Learned").inOrder()
+    }
+
+    @Test
+    fun formatBookMemoryKeepsUserEditedTermsUnderTightPromptCap() {
+        val profile = BookProfile(
+            id = "book",
+            title = "Harbor",
+            glossary = listOf(
+                GlossaryEntry("gracefully", "một cách duyên dáng", userEdited = true, updatedAtMs = 9L),
+                GlossaryEntry("harbor", "cảng", seenCount = 4),
+            ),
+            rollingSummary = "Long summary. ".repeat(200),
+            customTranslationRule = "Keep locked names.",
+        )
+        val full = BookMemoryPrompt.formatBookMemoryForPrompt(profile, "vi")
+        assertThat(full.indexOf("gracefully =>")).isLessThan(full.indexOf("harbor =>"))
+        val capped = BookMemoryPrompt.formatBookMemoryForPrompt(profile, "vi", maxPromptChars = 420)
+        assertThat(capped.length).isAtMost(420)
+        assertThat(capped).contains("gracefully => một cách duyên dáng")
+        assertThat(capped).contains("Translation rule: Keep locked names.")
+    }
+
+    @Test
+    fun matchTermsForPageFindsLatinCjkAndVietnameseTermsForThePrompt() {
+        val profile = BookProfile(
+            id = "book",
+            title = "Harbor",
+            glossary = listOf(
+                GlossaryEntry("harbor", "cảng", seenCount = 3),
+                GlossaryEntry("gracefully", "một cách duyên dáng", userEdited = true, updatedAtMs = 4L),
+                GlossaryEntry("東京", "Tokyo"),
+                GlossaryEntry("duyên dáng", "graceful"),
+            ),
+            charactersAndAddress = listOf(CharacterNote("Mara", "Ma-ra", "chị", userEdited = true)),
+        )
+        val page = "Gracefully, Mara crossed the harbor toward 東京, duyên dáng."
+        val matches = BookMemoryPrompt.matchTermsForPage(profile, page)
+        assertThat(matches.glossary.map { it.sourceTerm }).containsExactly(
+            "gracefully",
+            "harbor",
+            "duyên dáng",
+            "東京",
+        ).inOrder()
+        assertThat(matches.characters.map { it.name }).containsExactly("Mara")
+        assertThat(BookMemoryPrompt.matchTermsForPage(profile, "She moved ungracefully.").glossary).isEmpty()
+
+        val mandatory = BookMemoryPrompt.formatMandatoryGlossary(matches)
+        val prompt = TranslationPrompt.userPrompt(
+            pageText = page,
+            sourceLanguage = "en",
+            targetLanguage = "vi",
+            previousContext = null,
+            mandatoryGlossary = mandatory,
+        )
+        assertThat(prompt).contains("Mandatory glossary for this page (must use these exact translations):")
+        assertThat(prompt.indexOf("gracefully => một cách duyên dáng")).isLessThan(prompt.indexOf("Page text:"))
+        assertThat(prompt).contains("東京 => Tokyo")
+        assertThat(prompt).contains("duyên dáng => graceful")
+        assertThat(TranslationPrompt.systemPrompt("vi", "Glossary")).contains(
+            "Locked and mandatory glossary translations always take precedence over general literary phrasing.",
+        )
+    }
+
+    @Test
+    fun backgroundExtractionKeepsGlossaryRevisionWhileLegacyJsonDefaultsToZero() = runBlocking {
+        val repository = BookMemoryRepository(
+            persistence = InMemoryBookMemoryPersistence(),
+            clock = { 3L },
+            idFactory = { "only" },
+        )
+        repository.mutate("only") { current -> current.copy(userGlossaryRevision = 4L) }
+        repository.applyUpdate(
+            "only",
+            BookMemoryUpdate(glossaryUpdates = listOf(GlossaryEntry("tide", "thủy triều"))),
+        )
+        assertThat(repository.activeProfile()?.userGlossaryRevision).isEqualTo(4L)
+
+        val legacy = BookMemoryJson.decode(
+            """
+            {"activeBookProfileId":"book","profiles":[{"id":"book","title":"Harbor","glossary":[{"sourceTerm":"tide","targetTerm":"marée"}],"charactersAndAddress":[],"toneAndStyle":"","rollingSummary":"","pagesProcessed":0,"updatedAtMs":1,"toneLocked":false,"summaryLocked":false}]}
+            """.trimIndent(),
+        )
+        assertThat(legacy!!.profiles.single().userGlossaryRevision).isEqualTo(0L)
+        assertThat(legacy.profiles.single().glossary.single().updatedAtMs).isEqualTo(0L)
+    }
 }
