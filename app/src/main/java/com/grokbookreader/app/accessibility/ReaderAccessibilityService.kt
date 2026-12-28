@@ -26,12 +26,17 @@ class ReaderAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val eventPackage = event?.packageName?.toString()
         if (eventPackage == packageName) return
-        when (event?.eventType) {
+        val eventType = event?.eventType ?: return
+        when (eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
             AccessibilityEvent.TYPE_WINDOWS_CHANGED,
             AccessibilityEvent.TYPE_VIEW_SCROLLED,
-            -> onPageChangeSignal?.invoke(eventPackage)
+            -> {
+                val scrollOrWindowChange = eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
+                    eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                onPageChangeSignal?.invoke(eventPackage, scrollOrWindowChange)
+            }
         }
     }
 
@@ -188,7 +193,7 @@ class ReaderAccessibilityService : AccessibilityService() {
             private set
 
         @Volatile
-        var onPageChangeSignal: ((String?) -> Unit)? = null
+        var onPageChangeSignal: ((String?, Boolean) -> Unit)? = null
 
         fun isEnabled(): Boolean = instance != null
     }

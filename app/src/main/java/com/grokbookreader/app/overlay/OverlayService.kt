@@ -31,6 +31,7 @@ import com.grokbookreader.app.capture.ReadingRegion
 import com.grokbookreader.app.capture.PixelRect
 import com.grokbookreader.app.capture.ScreenCaptureManager
 import com.grokbookreader.app.capture.ScreenCapturePermissionActivity
+import com.grokbookreader.app.comic.ComicAutoTurnFilter
 import com.grokbookreader.app.comic.ComicBitmapSampler
 import com.grokbookreader.app.comic.ComicBubbleGrouper
 import com.grokbookreader.app.comic.ComicStamp
@@ -102,6 +103,12 @@ class OverlayService : Service() {
     private var watchCaptureInFlight = false
     private var readingPackage: String? = null
     private var watchStartedAtMs = 0L
+    private var comicSessionActive = false
+    private var comicTargetPackage: String? = null
+    private var lastComicStampMutationMs = 0L
+    private var lastComicPageFingerprint = ""
+    private var lastComicPageText = ""
+    private var lastComicStamps: List<ComicStamp> = emptyList()
 
     override fun onCreate() {
         super.onCreate()
@@ -123,8 +130,8 @@ class OverlayService : Service() {
             cancelPrefetch()
             cancelManualPageWatch(resetEngine = false)
         }
-        ReaderAccessibilityService.onPageChangeSignal = { eventPackage ->
-            onManualPageChangeSignal(eventPackage)
+        ReaderAccessibilityService.onPageChangeSignal = { eventPackage, scrollOrWindowChange ->
+            onManualPageChangeSignal(eventPackage, scrollOrWindowChange)
         }
         createChannels()
         startAsForeground(includeProjection = pendingProjection != null)
@@ -387,6 +394,7 @@ class OverlayService : Service() {
 
     fun readPage() {
         if (comicMode()) {
+            beginComicSession()
             startComicTranslate(force = true, fromAutoTurn = false)
             return
         }
@@ -765,9 +773,9 @@ class OverlayService : Service() {
         }
     }
 
-    private fun onManualPageChangeSignal(eventPackage: String?) {
+    private fun onManualPageChangeSignal(eventPackage: String?, scrollOrWindowChange: Boolean = false) {
         if (comicMode()) {
-            onComicContentChanged(eventPackage)
+            onComicContentChanged(eventPackage, scrollOrWindowChange)
             return
         }
         if (!engine.isWatchingForNextPage()) return
@@ -1026,23 +1034,51 @@ class OverlayService : Service() {
         val peeking = !comicPeeking.value
         comicPeeking.value = peeking
         stampView?.setStampsVisible(!peeking)
+        noteComicStampMutation()
     }
 
-    private fun onComicContentChanged(eventPackage: String?) {
-        if (eventPackage == packageName) return
-        if (stampView?.hasStamps() == true || comicJob?.isActive == true) {
-            comicJob?.cancel()
-            comicJob = null
-            comicGeneration++
+    private fun beginComicSession() {
+        comicSessionActive = true
+        val foreground = ReaderAccessibilityService.instance?.foregroundPackage()
+        if (!ComicAutoTurnFilter.isIgnoredPackage(foreground, packageName)) {
+            comicTargetPackage = foreground
+        }
+    }
+
+    private fun noteComicStampMutation() {
+        lastComicStampMutationMs = System.currentTimeMillis()
+    }
+
+    private fun onComicContentChanged(eventPackage: String?, scrollOrWindowChange: Boolean) {
+        if (!comicSessionActive) return
+        val settings = (application as GrokBookReaderApp).settingsRepository.current()
+        val decision = ComicAutoTurnFilter.decide(
+            sessionActive = comicSessionActive,
+            eventPackage = eventPackage,
+            ownPackage = packageName,
+            targetPackage = comicTargetPackage,
+            scrollOrWindowChange = scrollOrWindowChange,
+            captureInFlight = comicJob?.isActive == true,
+            nowMs = System.currentTimeMillis(),
+            lastStampMutationMs = lastComicStampMutationMs,
+            autoTranslateEnabled = settings.comicAutoTranslateOnPageTurn,
+        )
+        if (decision.ignore) return
+        if (decision.clearStampsImmediately) {
             comicPeeking.value = false
             stampView?.clearStamps()
             stampView?.setStampsVisible(true)
+            noteComicStampMutation()
         }
+        if (!decision.scheduleRetranslate) return
         comicDebounceJob?.cancel()
         comicDebounceJob = scope.launch {
             delay(800)
-            val settings = (application as GrokBookReaderApp).settingsRepository.current()
-            if (settings.readerMode == ReaderMode.COMIC_OVERLAY && settings.comicAutoTranslateOnPageTurn) {
+            val latest = (application as GrokBookReaderApp).settingsRepository.current()
+            if (comicSessionActive &&
+                latest.readerMode == ReaderMode.COMIC_OVERLAY &&
+                latest.comicAutoTranslateOnPageTurn
+            ) {
                 startComicTranslate(force = true, fromAutoTurn = true)
             }
         }
@@ -1075,7 +1111,10 @@ class OverlayService : Service() {
         cancelManualPageWatch(resetEngine = false)
         engine.markComicCapturing()
         comicPeeking.value = false
-        stampView?.clearStamps()
+        val stampsWereVisible = stampView?.hasStamps() == true
+        if (!fromAutoTurn || !stampsWereVisible) {
+            stampView?.clearStamps()
+        }
         ensureStampOverlay()
         setOverlayHiddenForCapture(true)
         delay(120)
@@ -1105,10 +1144,33 @@ class OverlayService : Service() {
             )
             val bubbles = ComicBubbleGrouper.group(blocks, settings.comicReadsRightToLeft())
             setOverlayHiddenForCapture(false)
+            noteComicStampMutation()
             if (generation != comicGeneration) return
             if (bubbles.isEmpty()) {
                 engine.fail("No comic text was found on this page.")
                 return
+            }
+            val pageText = bubbles.joinToString("\n") { it.sourceText }
+            val pageFingerprint = ComicAutoTurnFilter.pageFingerprint(bubbles)
+            if (fromAutoTurn &&
+                lastComicStamps.isNotEmpty() &&
+                ComicAutoTurnFilter.isSamePage(
+                    previousFingerprint = lastComicPageFingerprint,
+                    nextFingerprint = pageFingerprint,
+                    previousText = lastComicPageText,
+                    nextText = pageText,
+                )
+            ) {
+                showComicStamps(lastComicStamps)
+                engine.finishComic(
+                    original = lastComicPageText,
+                    translated = lastComicStamps.joinToString("\n") { it.translatedText },
+                    status = "Stamped ${lastComicStamps.size} bubbles",
+                )
+                return
+            }
+            if (fromAutoTurn && stampsWereVisible) {
+                stampView?.clearStamps()
             }
             val profile = app.bookMemoryRepository.activeProfile()
             val cacheKey = ComicStampCacheKey(
@@ -1119,6 +1181,7 @@ class OverlayService : Service() {
             )
             val cached = app.comicStampCache.get(cacheKey)
             if (cached != null) {
+                rememberComicPage(pageFingerprint, pageText, cached)
                 showComicStamps(cached)
                 engine.finishComic(
                     original = bubbles.joinToString("\n") { it.sourceText },
@@ -1172,6 +1235,7 @@ class OverlayService : Service() {
                 return
             }
             app.comicStampCache.put(cacheKey, stamps)
+            rememberComicPage(pageFingerprint, pageText, stamps)
             showComicStamps(stamps)
             engine.finishComic(
                 original = bubbles.joinToString("\n") { it.sourceText },
@@ -1214,6 +1278,13 @@ class OverlayService : Service() {
         stampView?.setStamps(stamps)
         stampView?.setStampsVisible(!comicPeeking.value)
         stampView?.visibility = android.view.View.VISIBLE
+        noteComicStampMutation()
+    }
+
+    private fun rememberComicPage(fingerprint: String, pageText: String, stamps: List<ComicStamp>) {
+        lastComicPageFingerprint = fingerprint
+        lastComicPageText = pageText
+        lastComicStamps = stamps
     }
 
     private fun clearComicOverlay() {
@@ -1223,6 +1294,12 @@ class OverlayService : Service() {
         comicJob = null
         comicGeneration++
         comicPeeking.value = false
+        comicSessionActive = false
+        comicTargetPackage = null
+        lastComicStampMutationMs = 0L
+        lastComicPageFingerprint = ""
+        lastComicPageText = ""
+        lastComicStamps = emptyList()
         stampView?.let { runCatching { windowManager.removeView(it) } }
         stampView = null
     }
