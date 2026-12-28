@@ -15,6 +15,7 @@ import com.grokbookreader.app.data.PageTurnDirection
 import com.grokbookreader.app.data.PageTurnGesture
 import com.grokbookreader.app.overlay.ForegroundWindow
 import com.grokbookreader.app.overlay.OverlayService
+import com.grokbookreader.app.overlay.ReaderResumePolicy
 import com.grokbookreader.app.overlay.ReaderScreenGuard
 import com.grokbookreader.app.overlay.UiTreeNode
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -47,6 +48,22 @@ class ReaderAccessibilityService : AccessibilityService() {
                 onForegroundWindowChanged?.invoke(updated)
             }
         }
+        if (eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+            eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        ) {
+            // Reopening an app from recents / launcher does not always deliver a fresh
+            // TYPE_WINDOW_STATE_CHANGED; reconcile with the live active window instead.
+            val live = liveForegroundPackage()
+            val reconciled = ReaderResumePolicy.reconcileWithLive(trackedForeground, live, packageName)
+            if (reconciled != trackedForeground) {
+                trackedForeground = reconciled
+                onForegroundWindowChanged?.invoke(reconciled)
+            } else if (eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
+                !ReaderScreenGuard.isIgnoredPackage(trackedForeground.packageName, packageName)
+            ) {
+                onForegroundWindowChanged?.invoke(trackedForeground)
+            }
+        }
         when (eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
@@ -68,9 +85,29 @@ class ReaderAccessibilityService : AccessibilityService() {
      * active window package when no event has been seen yet.
      */
     fun foregroundWindow(): ForegroundWindow {
-        val tracked = trackedForeground
-        if (!tracked.packageName.isNullOrBlank()) return tracked
-        return ForegroundWindow(foregroundPackage(), null)
+        val live = liveForegroundPackage()
+        val reconciled = ReaderResumePolicy.reconcileWithLive(trackedForeground, live, packageName)
+        if (reconciled != trackedForeground) trackedForeground = reconciled
+        if (!reconciled.packageName.isNullOrBlank()) return reconciled
+        return ForegroundWindow(live, null)
+    }
+
+    /** Package of the live active/focused application window (never the event-tracked value). */
+    fun liveForegroundPackage(): String? {
+        val active = rootInActiveWindow?.packageName?.toString()
+        if (!active.isNullOrBlank() && !ReaderScreenGuard.isIgnoredPackage(active, packageName)) return active
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            windows?.forEach { window ->
+                if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) return@forEach
+                val candidate = window.root?.packageName?.toString()
+                if (!candidate.isNullOrBlank() && !ReaderScreenGuard.isIgnoredPackage(candidate, packageName) &&
+                    (window.isActive || window.isFocused)
+                ) {
+                    return candidate
+                }
+            }
+        }
+        return active?.takeIf { !ReaderScreenGuard.isIgnoredPackage(it, packageName) }
     }
 
     fun foregroundActivity(): String? = foregroundWindow().activityClassName

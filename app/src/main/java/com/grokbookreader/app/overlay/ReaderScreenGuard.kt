@@ -271,3 +271,38 @@ object ReaderScreenGuard {
         return texts.all { isUiOrNavigationToken(it) }
     }
 }
+
+/** v45 helpers: live foreground reconciliation and resume decisions. */
+object ReaderResumePolicy {
+    /**
+     * Reconciles the event-tracked foreground with the live active application window.
+     * When the live window belongs to a different (non-ignored) app, the tracked snapshot is stale
+     * (e.g. reopening from recents without a fresh window-state event) and the live package wins.
+     * The Activity is unknown in that case, so it is left null (package-only comparison).
+     */
+    fun reconcileWithLive(tracked: ForegroundWindow, livePackage: String?, ownPackage: String): ForegroundWindow {
+        if (ReaderScreenGuard.isIgnoredPackage(livePackage, ownPackage)) return tracked
+        if (tracked.packageName == livePackage) return tracked
+        return ForegroundWindow(livePackage, null)
+    }
+
+    fun effectivelyPaused(userPaused: Boolean, autoPausedForContext: Boolean): Boolean =
+        userPaused || autoPausedForContext
+
+    enum class PauseToggleAction { RESUME, PAUSE }
+
+    /** Tapping the pause/resume toggle while effectively paused (manual OR auto) must resume. */
+    fun pauseToggleAction(userPaused: Boolean, autoPausedForContext: Boolean): PauseToggleAction =
+        if (effectivelyPaused(userPaused, autoPausedForContext)) PauseToggleAction.RESUME else PauseToggleAction.PAUSE
+
+    /**
+     * Whether returning to the reader should schedule a fresh comic translation:
+     * session active, auto-translate on, not manually paused, and no stamps currently shown.
+     */
+    fun shouldRetranslateComicOnReturn(
+        comicSessionActive: Boolean,
+        autoTranslateEnabled: Boolean,
+        userPaused: Boolean,
+        stampsVisible: Boolean,
+    ): Boolean = comicSessionActive && autoTranslateEnabled && !userPaused && !stampsVisible
+}

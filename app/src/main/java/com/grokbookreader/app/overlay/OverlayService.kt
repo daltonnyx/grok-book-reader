@@ -123,7 +123,12 @@ class OverlayService : Service() {
     // v44: reader-screen gating
     private var comicTargetActivity: String? = null
     private var readingTargetActivity: String? = null
-    private var autoPausedForContext = false
+    private val autoPausedForContextState = MutableStateFlow(false)
+    private var autoPausedForContext: Boolean
+        get() = autoPausedForContextState.value
+        set(value) {
+            autoPausedForContextState.value = value
+        }
     private var screenOff = false
     private var screenReceiverRegistered = false
     private val screenStateReceiver = object : BroadcastReceiver() {
@@ -272,7 +277,9 @@ class OverlayService : Service() {
                 val settings by app.settingsRepository.settings.collectAsStateWithLifecycle()
                 val bookMemory by app.bookMemoryRepository.snapshot.collectAsStateWithLifecycle()
                 val peeking by comicPeeking.collectAsStateWithLifecycle()
-                val paused by translationPaused.collectAsStateWithLifecycle()
+                val manualPaused by translationPaused.collectAsStateWithLifecycle()
+                val autoPaused by autoPausedForContextState.collectAsStateWithLifecycle()
+                val paused = ReaderResumePolicy.effectivelyPaused(manualPaused, autoPaused)
                 GrokBookReaderTheme {
                     FloatingReaderOverlay(
                         engine = engine,
@@ -444,6 +451,7 @@ class OverlayService : Service() {
         // reading in a different app without restarting the overlay.
         relockToCurrentForeground(comic = comicMode())
         autoPausedForContext = false
+        clearStuckScreenOff()
         if (comicMode()) {
             beginComicSession()
             startComicTranslate(force = true, fromAutoTurn = false)
@@ -1252,10 +1260,25 @@ class OverlayService : Service() {
         if (translationPaused.value) return
         if (comicMode()) {
             val settings = (application as GrokBookReaderApp).settingsRepository.current()
-            if (comicSessionActive && settings.comicAutoTranslateOnPageTurn) {
-                startComicTranslate(force = true, fromAutoTurn = true)
+            lastComicStampMutationMs = 0L
+            if (ReaderResumePolicy.shouldRetranslateComicOnReturn(
+                    comicSessionActive = comicSessionActive,
+                    autoTranslateEnabled = settings.comicAutoTranslateOnPageTurn,
+                    userPaused = translationPaused.value,
+                    stampsVisible = stampView?.hasStamps() == true,
+                )
+            ) {
+                comicDebounceJob?.cancel()
+                comicDebounceJob = scope.launch {
+                    delay(600)
+                    if (!autoPausedForContext && !screenOff && !translationPaused.value && comicSessionActive) {
+                        startComicTranslate(force = true, fromAutoTurn = true)
+                    }
+                }
             } else if (comicSessionActive) {
-                engine.clearComicStatus("Comic overlay")
+                engine.clearComicStatus(
+                    if (stampView?.hasStamps() == true) "Stamped ${lastComicStamps.size} bubbles" else "Comic overlay",
+                )
             }
             return
         }
@@ -1324,7 +1347,20 @@ class OverlayService : Service() {
             if (lock != null && eventPackage == lock.targetPackage &&
                 ReaderScreenGuard.decide(lock, currentForegroundWindow(), packageName) == ReaderContextDecision.IN_CONTEXT
             ) {
-                autoPausedForContext = false
+                leaveContextAutoPause()
+                if (stampView?.hasStamps() != true && comicDebounceJob?.isActive != true && !translationPaused.value) {
+                    // Returning via a content/scroll event: make sure the reopened page is translated.
+                    val settingsNow = (application as GrokBookReaderApp).settingsRepository.current()
+                    if (settingsNow.comicAutoTranslateOnPageTurn) {
+                        comicDebounceJob?.cancel()
+                        comicDebounceJob = scope.launch {
+                            delay(800)
+                            if (!autoPausedForContext && !screenOff && !translationPaused.value && comicSessionActive) {
+                                startComicTranslate(force = true, fromAutoTurn = true)
+                            }
+                        }
+                    }
+                }
             } else {
                 return
             }
@@ -1366,10 +1402,47 @@ class OverlayService : Service() {
     }
 
     private fun toggleTranslationPause() {
-        if (translationPaused.value) {
-            resumeTranslation()
-        } else {
-            pauseTranslation()
+        // v45: while auto-paused (reader app closed / left) the toggle shows Play, so tapping it resumes.
+        when (ReaderResumePolicy.pauseToggleAction(translationPaused.value, autoPausedForContext)) {
+            ReaderResumePolicy.PauseToggleAction.RESUME -> resumeFromUserTap()
+            ReaderResumePolicy.PauseToggleAction.PAUSE -> pauseTranslation()
+        }
+    }
+
+    /** If the screen is interactive again but SCREEN_ON was missed, do not keep treating it as off. */
+    private fun clearStuckScreenOff() {
+        if (screenOff && isScreenInteractive() && !isKeyguardLocked()) screenOff = false
+    }
+
+    /**
+     * User tapped Play/Resume (pause toggle) while manually or automatically paused:
+     * clear both pauses, re-lock onto the current foreground app/activity, keep the session active,
+     * and translate/read the current page right away so page-turn tracking continues.
+     */
+    private fun resumeFromUserTap() {
+        translationPaused.value = false
+        autoPausedForContext = false
+        clearStuckScreenOff()
+        relockToCurrentForeground(comic = comicMode())
+        lastComicStampMutationMs = 0L
+        if (comicMode()) {
+            comicSessionActive = true
+            if (comicTargetPackage.isNullOrBlank()) beginComicSession()
+            startComicTranslate(force = true, fromAutoTurn = false)
+            return
+        }
+        if (engine.isPlaybackPaused()) {
+            engine.resume()
+            maybeStartManualPageWatch()
+            return
+        }
+        if (readJob?.isActive == true) return
+        val watching = engine.isWatchingForNextPage()
+        cancelPrefetch()
+        cancelManualPageWatch(resetEngine = false)
+        autoLoop = engine.state.value.autoNext
+        readJob = scope.launch {
+            if (watching) readWatchedPage() else readCurrentPage(continuation = false)
         }
     }
 
@@ -1398,6 +1471,10 @@ class OverlayService : Service() {
 
     private fun resumeTranslation() {
         translationPaused.value = false
+        autoPausedForContext = false
+        clearStuckScreenOff()
+        relockToCurrentForeground(comic = comicMode())
+        lastComicStampMutationMs = 0L
         if (comicMode()) {
             comicSessionActive = true
             if (TranslationPausePolicy.resumeShouldTranslateComic(

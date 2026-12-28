@@ -169,6 +169,9 @@ fun FloatingReaderOverlay(
                 CompactIconButton(
                     onClick = {
                         when {
+                            // translationPaused is the effective paused state (manual or auto-paused
+                            // because the reader app/activity was left). Resume via readPage(), which
+                            // clears both pauses and re-locks onto the current foreground app.
                             translationPaused -> onReadPage()
                             comicMode && OverlayChrome.playButtonReadsPage(state.phase) -> onReadPage()
                             playing || paused -> engine.pauseOrResume()
