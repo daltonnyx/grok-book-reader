@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.grokbookreader.app.cache.BookPageStore
+import com.grokbookreader.app.memory.BookMemoryPrompt
 import com.grokbookreader.app.memory.BookMemoryRepository
 import com.grokbookreader.app.memory.BookMemoryUpdate
 import com.grokbookreader.app.memory.BookProfile
@@ -681,7 +682,7 @@ private fun GlossaryCastPane(
                     }
                 }
             }
-            items(profile.glossary, key = { "g-${it.sourceTerm}" }) { entry ->
+            items(BookMemoryPrompt.alphabeticalGlossary(profile.glossary), key = { "g-${it.sourceTerm}" }) { entry ->
                 GlossaryEditor(
                     entry = entry,
                     selected = entry.sourceTerm in selectedGlossary,
@@ -734,7 +735,7 @@ private fun GlossaryCastPane(
                     }
                 }
             }
-            items(profile.charactersAndAddress, key = { "c-${it.name}" }) { note ->
+            items(BookMemoryPrompt.alphabeticalCharacters(profile.charactersAndAddress), key = { "c-${it.name}" }) { note ->
                 CharacterEditor(
                     note = note,
                     selected = note.name in selectedCharacters,

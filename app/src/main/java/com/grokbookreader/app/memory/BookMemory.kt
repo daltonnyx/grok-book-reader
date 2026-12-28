@@ -576,6 +576,12 @@ object BookMemoryPrompt {
             .map { it.second }
     }
 
+    fun alphabeticalGlossary(entries: List<GlossaryEntry>): List<GlossaryEntry> =
+        entries.sortedWith(compareBy({ it.sourceTerm.lowercase() }, { it.sourceTerm }))
+
+    fun alphabeticalCharacters(entries: List<CharacterNote>): List<CharacterNote> =
+        entries.sortedWith(compareBy({ it.name.lowercase() }, { it.name }))
+
     fun prioritizeCharacters(entries: List<CharacterNote>): List<CharacterNote> {
         return entries.mapIndexed { index, note -> index to note }
             .sortedWith(
