@@ -70,6 +70,27 @@ class ComicStampLayoutTest {
     }
 
     @Test
+    fun toViewCoordsSubtractsOverlayOriginAndLeavesZeroOriginUnchanged() {
+        val screen = ComicRect(40, 120, 180, 200)
+        assertThat(ComicStampLayout.toViewCoords(screen, 0, 0)).isEqualTo(screen)
+        assertThat(ComicStampLayout.toViewCoords(screen, 0, 72)).isEqualTo(ComicRect(40, 48, 180, 128))
+        assertThat(ComicStampLayout.toViewCoords(screen, 96, 0)).isEqualTo(ComicRect(-56, 120, 84, 200))
+
+        val portrait = ComicStampLayout.plan(
+            bounds = ComicStampLayout.toViewCoords(screen, 0, 72),
+            translatedText = "Hi",
+            originalLineHeightPx = 22,
+            screenWidth = 1080,
+            screenHeight = 1920,
+            padHPx = 8,
+            padVPx = 6,
+            density = 1f,
+        )
+        assertThat(portrait.coverBox.top).isEqualTo(42)
+        assertThat(portrait.coverBox.bottom).isEqualTo(134)
+    }
+
+    @Test
     fun coverPaddingUsesEightDpHorizontalAndSixDpVertical() {
         assertThat(ComicStampLayout.COVER_PAD_H_DP).isEqualTo(8f)
         assertThat(ComicStampLayout.COVER_PAD_V_DP).isEqualTo(6f)
