@@ -11,8 +11,8 @@ data class ComicStampPlan(
 )
 
 object ComicStampLayout {
-    const val COVER_PAD_H_DP = 6f
-    const val COVER_PAD_V_DP = 5f
+    const val COVER_PAD_H_DP = 8f
+    const val COVER_PAD_V_DP = 6f
     const val MAX_FONT_SP = 26f
     const val MIN_FONT_SP = 11f
     const val ABSOLUTE_MIN_FONT_SP = 9.5f

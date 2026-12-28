@@ -47,8 +47,8 @@ class ComicStampOverlayView(context: Context) : View(context) {
         super.onDraw(canvas)
         if (!stampsVisible) return
         val density = resources.displayMetrics.density
-        val padH = (ComicStampLayout.COVER_PAD_H_DP * density).toInt().coerceAtLeast(5)
-        val padV = (ComicStampLayout.COVER_PAD_V_DP * density).toInt().coerceAtLeast(4)
+        val padH = (ComicStampLayout.COVER_PAD_H_DP * density).toInt().coerceAtLeast(8)
+        val padV = (ComicStampLayout.COVER_PAD_V_DP * density).toInt().coerceAtLeast(6)
         val radius = 10f * density
         stamps.forEach { stamp ->
             val plan = ComicStampLayout.plan(

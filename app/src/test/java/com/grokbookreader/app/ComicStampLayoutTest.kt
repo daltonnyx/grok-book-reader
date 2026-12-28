@@ -70,12 +70,18 @@ class ComicStampLayoutTest {
     }
 
     @Test
+    fun coverPaddingUsesEightDpHorizontalAndSixDpVertical() {
+        assertThat(ComicStampLayout.COVER_PAD_H_DP).isEqualTo(8f)
+        assertThat(ComicStampLayout.COVER_PAD_V_DP).isEqualTo(6f)
+    }
+
+    @Test
     fun coverPaddingAlwaysEnclosesTheOriginalOcrRect() {
         val original = ComicRect(30, 40, 150, 90)
         val cover = ComicStampLayout.coverBox(
             bounds = original,
-            padHPx = 6,
-            padVPx = 5,
+            padHPx = 8,
+            padVPx = 6,
             screenWidth = 1080,
             screenHeight = 1920,
         )
@@ -83,8 +89,8 @@ class ComicStampLayoutTest {
         assertThat(cover.top).isAtMost(original.top)
         assertThat(cover.right).isAtLeast(original.right)
         assertThat(cover.bottom).isAtLeast(original.bottom)
-        assertThat(original.left - cover.left).isEqualTo(6)
-        assertThat(original.top - cover.top).isEqualTo(5)
+        assertThat(original.left - cover.left).isEqualTo(8)
+        assertThat(original.top - cover.top).isEqualTo(6)
 
         val plan = ComicStampLayout.plan(
             bounds = original,
@@ -92,8 +98,8 @@ class ComicStampLayoutTest {
             originalLineHeightPx = 22,
             screenWidth = 1080,
             screenHeight = 1920,
-            padHPx = 6,
-            padVPx = 5,
+            padHPx = 8,
+            padVPx = 6,
             density = 1f,
         )
         assertThat(plan.box.left).isAtMost(original.left)

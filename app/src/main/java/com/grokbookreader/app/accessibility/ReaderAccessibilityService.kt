@@ -13,6 +13,7 @@ import com.grokbookreader.app.capture.AccessibilityTextExtractor
 import com.grokbookreader.app.capture.TextNode
 import com.grokbookreader.app.data.PageTurnDirection
 import com.grokbookreader.app.data.PageTurnGesture
+import com.grokbookreader.app.overlay.OverlayService
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
@@ -21,6 +22,7 @@ class ReaderAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        OverlayService.instance?.onAccessibilityAvailabilityChanged()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -56,8 +58,15 @@ class ReaderAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() = Unit
 
+    override fun onUnbind(intent: android.content.Intent?): Boolean {
+        if (instance === this) instance = null
+        OverlayService.instance?.onAccessibilityAvailabilityChanged()
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
         if (instance === this) instance = null
+        OverlayService.instance?.onAccessibilityAvailabilityChanged()
         super.onDestroy()
     }
 

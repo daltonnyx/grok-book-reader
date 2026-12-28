@@ -8,6 +8,7 @@ import com.grokbookreader.app.cache.BookPageCacheUse
 import com.grokbookreader.app.cache.BookPageStore
 import com.grokbookreader.app.comic.ComicBubble
 import com.grokbookreader.app.comic.ComicTranslationPrompt
+import com.grokbookreader.app.comic.ComicTranslationResult
 import com.grokbookreader.app.data.SettingsRepository
 import com.grokbookreader.app.data.VoiceInfo
 import com.grokbookreader.app.errors.ErrorLogRepository
@@ -716,7 +717,7 @@ class ReaderEngine(
     suspend fun translateComicBubbles(
         bubbles: List<ComicBubble>,
         imageDataUri: String?,
-    ): Map<Int, String> {
+    ): ComicTranslationResult {
         val settings = settingsRepository.current()
         requireAuth(settings.authMode)
         val pageText = bubbles.joinToString("\n") { it.sourceText }
@@ -730,6 +731,7 @@ class ReaderEngine(
             BookMemoryPrompt.matchTermsForPage(bookMemoryRepository.activeProfile(), pageText),
         )
         return withContext(Dispatchers.IO) {
+            var usedVision = !imageDataUri.isNullOrBlank()
             val result = try {
                 api.translateComicBubbles(
                     token = authSession.getValidAccessToken(),
@@ -749,6 +751,7 @@ class ReaderEngine(
                     ComicTranslationPrompt.isVisionFailure(error.statusCode, error.message.orEmpty(), error.rawBody)
                 if (!retryTextOnly) throw error
                 recordException(ErrorLogSource.TRANSLATION, error)
+                usedVision = false
                 api.translateComicBubbles(
                     token = authSession.getValidAccessToken(),
                     model = settings.translationModel,
@@ -769,13 +772,19 @@ class ReaderEngine(
                 model = result.model,
                 usage = result.usage,
             )
-            val parsed = ComicTranslationPrompt.parseTranslations(result.text)
-            if (parsed.isEmpty()) {
+            val parsed = ComicTranslationPrompt.parseResult(result.text)
+            val extras = if (usedVision) parsed.extraBubbles else emptyList()
+            if (parsed.translations.isEmpty() && extras.isEmpty()) {
                 throw GrokApiException("Grok did not return comic bubble translations.", null, result.text, "comic")
             }
-            val translated = bubbles.joinToString("\n") { bubble -> parsed[bubble.id] ?: bubble.sourceText }
-            scheduleBookMemoryUpdate(pageText, translated)
-            parsed
+            val translatedBubbles = bubbles.joinToString("\n") { bubble ->
+                parsed.translations[bubble.id] ?: bubble.sourceText
+            }
+            val translatedExtras = extras.joinToString("\n") { it.translation }
+            val translated = listOf(translatedBubbles, translatedExtras).filter { it.isNotBlank() }.joinToString("\n")
+            val source = listOf(pageText, extras.joinToString("\n") { it.source }).filter { it.isNotBlank() }.joinToString("\n")
+            scheduleBookMemoryUpdate(source.ifBlank { pageText }, translated)
+            parsed.copy(extraBubbles = extras)
         }
     }
 
