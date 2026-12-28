@@ -667,6 +667,28 @@ class BookMemoryTest {
             ),
         )
         assertThat(characters.map { it.name }).containsExactly("Edited", "Learned").inOrder()
+
+        val displayed = BookMemoryPrompt.alphabeticalGlossary(
+            listOf(
+                GlossaryEntry("tide", "thủy triều", userEdited = true),
+                GlossaryEntry("Harbor", "cảng"),
+                GlossaryEntry("anchor", "neo"),
+                GlossaryEntry("harbor", "bến"),
+            ),
+        )
+        assertThat(displayed.map { it.sourceTerm }).containsExactly("anchor", "Harbor", "harbor", "tide").inOrder()
+        assertThat(
+            BookMemoryPrompt.alphabeticalCharacters(
+                listOf(
+                    CharacterNote("mara", "mara", ""),
+                    CharacterNote("An", "An", ""),
+                    CharacterNote("Mara", "Mara", ""),
+                ),
+            ).map { it.name },
+        ).containsExactly("An", "Mara", "mara").inOrder()
+        assertThat(
+            BookMemoryPrompt.prioritizeGlossary(displayed).first().sourceTerm,
+        ).isEqualTo("tide")
     }
 
     @Test
