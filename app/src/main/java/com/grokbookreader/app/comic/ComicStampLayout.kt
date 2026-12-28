@@ -21,7 +21,17 @@ object ComicStampLayout {
 
     fun opaque(color: Int): Int = color or 0xFF000000.toInt()
 
-    fun alpha(color: Int): Int = (opaque(color) ushr 24) and 0xFF
+    fun alpha(color: Int): Int = (color ushr 24) and 0xFF
+
+    fun backgroundAlpha(opacity: Float): Int {
+        val safe = opacity.coerceIn(0.30f, 1.0f)
+        return kotlin.math.round(safe * 255f).toInt().coerceIn(0, 255)
+    }
+
+    fun withBackgroundOpacity(color: Int, opacity: Float): Int {
+        val rgb = opaque(color) and 0x00FFFFFF
+        return (backgroundAlpha(opacity) shl 24) or rgb
+    }
 
     fun coverBox(
         bounds: ComicRect,

@@ -19,6 +19,7 @@ class ComicStampOverlayView(context: Context) : View(context) {
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private var stamps: List<ComicStamp> = emptyList()
     private var stampsVisible: Boolean = true
+    private var backgroundOpacity: Float = 1.0f
 
     fun setStamps(next: List<ComicStamp>) {
         stamps = next
@@ -36,6 +37,11 @@ class ComicStampOverlayView(context: Context) : View(context) {
     }
 
     fun hasStamps(): Boolean = stamps.isNotEmpty()
+
+    fun setBackgroundOpacity(opacity: Float) {
+        backgroundOpacity = opacity.coerceIn(0.30f, 1.0f)
+        invalidate()
+    }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -56,8 +62,8 @@ class ComicStampOverlayView(context: Context) : View(context) {
                 density = density,
             )
             val box = plan.box
-            fillPaint.color = ComicStampLayout.opaque(stamp.backgroundColor)
-            fillPaint.alpha = 255
+            fillPaint.color = ComicStampLayout.withBackgroundOpacity(stamp.backgroundColor, backgroundOpacity)
+            fillPaint.alpha = ComicStampLayout.backgroundAlpha(backgroundOpacity)
             canvas.drawRoundRect(
                 RectF(box.left.toFloat(), box.top.toFloat(), box.right.toFloat(), box.bottom.toFloat()),
                 radius,

@@ -92,6 +92,11 @@ class SettingsRepository(context: Context) {
             } else {
                 true
             },
+            comicBubbleOpacity = if (prefs.contains(KEY_COMIC_BUBBLE_OPACITY)) {
+                prefs.getFloat(KEY_COMIC_BUBBLE_OPACITY, ReaderSettings.DEFAULT_COMIC_BUBBLE_OPACITY)
+            } else {
+                ReaderSettings.DEFAULT_COMIC_BUBBLE_OPACITY
+            },
         ))
     }
 
@@ -130,6 +135,7 @@ class SettingsRepository(context: Context) {
             .putString(KEY_COMIC_DIRECTION, safe.comicReadingDirection.name)
             .putString(KEY_COMIC_OCR_SCRIPT, safe.comicOcrScript.name)
             .putBoolean(KEY_COMIC_AUTO_TRANSLATE, safe.comicAutoTranslateOnPageTurn)
+            .putFloat(KEY_COMIC_BUBBLE_OPACITY, safe.comicBubbleOpacity)
             .apply()
     }
 
@@ -172,5 +178,6 @@ class SettingsRepository(context: Context) {
         private const val KEY_COMIC_DIRECTION = "comic_reading_direction"
         private const val KEY_COMIC_OCR_SCRIPT = "comic_ocr_script"
         private const val KEY_COMIC_AUTO_TRANSLATE = "comic_auto_translate_on_page_turn"
+        private const val KEY_COMIC_BUBBLE_OPACITY = "comic_bubble_opacity"
     }
 }
