@@ -25,9 +25,11 @@ import com.grokbookreader.app.comic.ComicOcrBlock
 import com.grokbookreader.app.comic.ComicRect
 import com.grokbookreader.app.data.ComicOcrScript
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -38,6 +40,15 @@ class ScreenCaptureManager(private val context: Context) {
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     private val scriptRecognizers = mutableMapOf<ComicOcrScript, TextRecognizer>()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val captureMutex = Mutex()
+    private val frameLock = Any()
+    private var latestFrame: Bitmap? = null
+    private var frameSequence = 0L
+    private var displayWidth = 0
+    private var displayHeight = 0
+    private var displayDensity = 0
+
+    var onProjectionStopped: (() -> Unit)? = null
 
     val isReady: Boolean get() = mediaProjection != null
 
@@ -49,8 +60,10 @@ class ScreenCaptureManager(private val context: Context) {
         projection.registerCallback(
             object : MediaProjection.Callback() {
                 override fun onStop() {
+                    if (mediaProjection !== projection) return
                     releaseDisplay()
                     mediaProjection = null
+                    onProjectionStopped?.invoke()
                 }
             },
             mainHandler,
@@ -86,7 +99,9 @@ class ScreenCaptureManager(private val context: Context) {
         }
     }
 
-    suspend fun captureScreenBitmap(): Bitmap = captureBitmap()
+    suspend fun captureScreenBitmap(
+        waitForFreshFrameMs: Long = ScreenCaptureSession.DEFAULT_FRESH_FRAME_WAIT_MS,
+    ): Bitmap = captureBitmap(waitForFreshFrameMs)
 
     suspend fun recognizeComicBlocks(
         bitmap: Bitmap,
@@ -142,46 +157,140 @@ class ScreenCaptureManager(private val context: Context) {
         }
     }
 
-    private suspend fun captureBitmap(): Bitmap {
+    private suspend fun captureBitmap(
+        waitForFreshFrameMs: Long = ScreenCaptureSession.DEFAULT_FRESH_FRAME_WAIT_MS,
+    ): Bitmap = captureMutex.withLock {
         val projection = mediaProjection
             ?: throw IllegalStateException("Screen capture is not ready. Grant Screen Capture permission first.")
         val metrics = displayMetrics()
-        val width = metrics.widthPixels
-        val height = metrics.heightPixels
+        val width = metrics.widthPixels.coerceAtLeast(1)
+        val height = metrics.heightPixels.coerceAtLeast(1)
         val density = metrics.densityDpi
+        ensureDisplay(projection, width, height, density)
 
-        releaseDisplay()
-        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-        imageReader = reader
-        virtualDisplay = projection.createVirtualDisplay(
-            "grok-book-reader",
-            width,
-            height,
-            density,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            reader.surface,
-            null,
-            mainHandler,
-        )
+        val startSequence = synchronized(frameLock) { frameSequence }
+        val startedAt = System.currentTimeMillis()
+        while (true) {
+            val snapshot = synchronized(frameLock) {
+                FrameSnapshot(
+                    sequence = frameSequence,
+                    hasFrame = latestFrame != null && latestFrame?.isRecycled == false,
+                    matchesDisplay = latestFrame?.width == width && latestFrame?.height == height,
+                )
+            }
+            when (
+                ScreenCaptureSession.frameDecision(
+                    startSequence = startSequence,
+                    currentSequence = snapshot.sequence,
+                    waitedMs = System.currentTimeMillis() - startedAt,
+                    freshWaitMs = waitForFreshFrameMs.coerceAtLeast(0L),
+                    hasCachedFrame = snapshot.hasFrame,
+                    cachedMatchesDisplay = snapshot.matchesDisplay,
+                )
+            ) {
+                CaptureFrameDecision.FRESH, CaptureFrameDecision.CACHED -> {
+                    return@withLock copyLatestFrame()
+                        ?: throw IllegalStateException("Screen capture frame was unavailable.")
+                }
+                CaptureFrameDecision.WAIT -> delay(16)
+                CaptureFrameDecision.MISSING -> {
+                    throw IllegalStateException("Screen capture did not produce a frame.")
+                }
+            }
+        }
+        error("Screen capture loop ended unexpectedly.")
+    }
 
-        return withTimeout(5_000) {
-            suspendCancellableCoroutine { cont ->
-                reader.setOnImageAvailableListener({ imageReader ->
-                    val image = imageReader.acquireLatestImage() ?: return@setOnImageAvailableListener
-                    try {
-                        val bitmap = image.toBitmap()
-                        imageReader.setOnImageAvailableListener(null, null)
-                        if (cont.isActive) cont.resume(bitmap)
-                    } catch (error: Exception) {
-                        if (cont.isActive) cont.resumeWithException(error)
-                    } finally {
-                        image.close()
-                    }
-                }, mainHandler)
-                cont.invokeOnCancellation { releaseDisplay() }
+    private fun ensureDisplay(
+        projection: MediaProjection,
+        width: Int,
+        height: Int,
+        density: Int,
+    ) {
+        when (
+            ScreenCaptureSession.displayAction(
+                displayCreated = virtualDisplay != null && imageReader != null,
+                currentWidth = displayWidth,
+                currentHeight = displayHeight,
+                currentDensity = displayDensity,
+                nextWidth = width,
+                nextHeight = height,
+                nextDensity = density,
+            )
+        ) {
+            CaptureDisplayAction.CREATE -> {
+                val reader = newReader(width, height)
+                imageReader = reader
+                virtualDisplay = projection.createVirtualDisplay(
+                    "grok-book-reader",
+                    width,
+                    height,
+                    density,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    reader.surface,
+                    null,
+                    mainHandler,
+                )
+                displayWidth = width
+                displayHeight = height
+                displayDensity = density
+            }
+            CaptureDisplayAction.REUSE -> Unit
+            CaptureDisplayAction.RESIZE -> {
+                val display = virtualDisplay ?: return
+                display.setSurface(null)
+                imageReader?.setOnImageAvailableListener(null, null)
+                imageReader?.close()
+                clearCachedFrame()
+                val reader = newReader(width, height)
+                imageReader = reader
+                display.resize(width, height, density)
+                display.setSurface(reader.surface)
+                displayWidth = width
+                displayHeight = height
+                displayDensity = density
             }
         }
     }
+
+    private fun newReader(width: Int, height: Int): ImageReader {
+        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+        reader.setOnImageAvailableListener({ available ->
+            val image = available.acquireLatestImage() ?: return@setOnImageAvailableListener
+            try {
+                val bitmap = image.toBitmap()
+                synchronized(frameLock) {
+                    latestFrame?.takeIf { !it.isRecycled }?.recycle()
+                    latestFrame = bitmap
+                    frameSequence += 1
+                }
+            } catch (_: Exception) {
+                // Drop a bad frame and keep the previous cached copy.
+            } finally {
+                image.close()
+            }
+        }, mainHandler)
+        return reader
+    }
+
+    private fun copyLatestFrame(): Bitmap? = synchronized(frameLock) {
+        val frame = latestFrame ?: return null
+        if (frame.isRecycled) return null
+        frame.copy(Bitmap.Config.ARGB_8888, false)
+    }
+
+    private fun clearCachedFrame() {
+        synchronized(frameLock) {
+            latestFrame?.takeIf { !it.isRecycled }?.recycle()
+            latestFrame = null
+        }
+    }
+
+    private data class FrameSnapshot(
+        val sequence: Long,
+        val hasFrame: Boolean,
+        val matchesDisplay: Boolean,
+    )
 
     private suspend fun recognize(bitmap: Bitmap): String {
         val image = InputImage.fromBitmap(bitmap, 0)
@@ -231,8 +340,13 @@ class ScreenCaptureManager(private val context: Context) {
     private fun releaseDisplay() {
         virtualDisplay?.release()
         virtualDisplay = null
+        imageReader?.setOnImageAvailableListener(null, null)
         imageReader?.close()
         imageReader = null
+        displayWidth = 0
+        displayHeight = 0
+        displayDensity = 0
+        clearCachedFrame()
     }
 
     private fun Image.toBitmap(): Bitmap {

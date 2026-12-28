@@ -110,6 +110,9 @@ class OverlayService : Service() {
         val app = application as GrokBookReaderApp
         engine = app.readerEngine
         captureManager = ScreenCaptureManager(this)
+        captureManager.onProjectionStopped = {
+            engine.setCaptureReady(false)
+        }
         engine.setAutoNext(app.settingsRepository.current().autoTurnPage)
         engine.onPlaybackFinished = { onCurrentPageFinished() }
         engine.onPlaybackChunkStarted = { index, _, durationMs -> onPlaybackChunkStarted(index, durationMs) }
@@ -384,7 +387,7 @@ class OverlayService : Service() {
 
     fun readPage() {
         if (comicMode()) {
-            startComicTranslate(force = true)
+            startComicTranslate(force = true, fromAutoTurn = false)
             return
         }
         if (readJob?.isActive == true) return
@@ -1040,27 +1043,32 @@ class OverlayService : Service() {
             delay(800)
             val settings = (application as GrokBookReaderApp).settingsRepository.current()
             if (settings.readerMode == ReaderMode.COMIC_OVERLAY && settings.comicAutoTranslateOnPageTurn) {
-                startComicTranslate(force = true)
+                startComicTranslate(force = true, fromAutoTurn = true)
             }
         }
     }
 
-    private fun startComicTranslate(force: Boolean) {
+    private fun startComicTranslate(force: Boolean, fromAutoTurn: Boolean = false) {
         if (!force && comicJob?.isActive == true) return
         comicJob?.cancel()
         val generation = ++comicGeneration
         comicJob = scope.launch {
-            translateComicPage(generation)
+            translateComicPage(generation, fromAutoTurn = fromAutoTurn)
         }
     }
 
-    private suspend fun translateComicPage(generation: Int) {
+    private suspend fun translateComicPage(generation: Int, fromAutoTurn: Boolean = false) {
         val app = application as GrokBookReaderApp
         val settings = app.settingsRepository.current()
         if (settings.readerMode != ReaderMode.COMIC_OVERLAY) return
         if (!captureManager.isReady) {
-            startActivity(ScreenCapturePermissionActivity.intent(this))
-            engine.fail("Grant Screen Capture, then tap Translate again.")
+            if (!fromAutoTurn) {
+                startActivity(ScreenCapturePermissionActivity.intent(this))
+                engine.fail("Grant Screen Capture, then tap Translate again.")
+            } else {
+                engine.setCaptureReady(false)
+                engine.clearComicStatus("Grant Screen Capture, then tap Translate.")
+            }
             return
         }
         cancelPrefetch()
