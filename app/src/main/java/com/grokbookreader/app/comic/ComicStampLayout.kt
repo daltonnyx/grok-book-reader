@@ -33,6 +33,13 @@ object ComicStampLayout {
         return (backgroundAlpha(opacity) shl 24) or rgb
     }
 
+    fun toViewCoords(bounds: ComicRect, viewOriginX: Int, viewOriginY: Int): ComicRect = ComicRect(
+        left = bounds.left - viewOriginX,
+        top = bounds.top - viewOriginY,
+        right = bounds.right - viewOriginX,
+        bottom = bounds.bottom - viewOriginY,
+    )
+
     fun coverBox(
         bounds: ComicRect,
         padHPx: Int,

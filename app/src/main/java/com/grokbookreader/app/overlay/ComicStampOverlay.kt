@@ -20,6 +20,7 @@ class ComicStampOverlayView(context: Context) : View(context) {
     private var stamps: List<ComicStamp> = emptyList()
     private var stampsVisible: Boolean = true
     private var backgroundOpacity: Float = 1.0f
+    private val screenLocation = IntArray(2)
 
     fun setStamps(next: List<ComicStamp>) {
         stamps = next
@@ -50,9 +51,14 @@ class ComicStampOverlayView(context: Context) : View(context) {
         val padH = (ComicStampLayout.COVER_PAD_H_DP * density).toInt().coerceAtLeast(8)
         val padV = (ComicStampLayout.COVER_PAD_V_DP * density).toInt().coerceAtLeast(6)
         val radius = 10f * density
+        getLocationOnScreen(screenLocation)
         stamps.forEach { stamp ->
             val plan = ComicStampLayout.plan(
-                bounds = stamp.boundsPx,
+                bounds = ComicStampLayout.toViewCoords(
+                    stamp.boundsPx,
+                    screenLocation[0],
+                    screenLocation[1],
+                ),
                 translatedText = stamp.translatedText,
                 originalLineHeightPx = stamp.originalLineHeightPx,
                 screenWidth = width.coerceAtLeast(1),
