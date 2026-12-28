@@ -33,6 +33,7 @@ import com.grokbookreader.app.capture.ScreenCaptureManager
 import com.grokbookreader.app.capture.ScreenCapturePermissionActivity
 import com.grokbookreader.app.comic.ComicAutoTurnFilter
 import com.grokbookreader.app.comic.ComicBitmapSampler
+import com.grokbookreader.app.comic.ComicBoundaryDetector
 import com.grokbookreader.app.comic.ComicBubbleGrouper
 import com.grokbookreader.app.comic.ComicPageContext
 import com.grokbookreader.app.comic.ComicStamp
@@ -1238,7 +1239,11 @@ class OverlayService : Service() {
                 crop = crop,
                 script = settings.resolvedComicOcrScript(),
             )
-            val bubbles = ComicBubbleGrouper.group(blocks, settings.comicReadsRightToLeft())
+            val bubbles = ComicBubbleGrouper.group(
+                blocks,
+                settings.comicReadsRightToLeft(),
+                hasBoundaryBetween = ComicBoundaryDetector.checker(bitmap),
+            )
             setOverlayHiddenForCapture(false)
             noteComicStampMutation()
             if (generation != comicGeneration) return

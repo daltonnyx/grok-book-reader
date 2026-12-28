@@ -8,10 +8,11 @@ object ComicBubbleGrouper {
     fun group(
         blocks: List<ComicOcrBlock>,
         rightToLeft: Boolean,
+        hasBoundaryBetween: ((ComicRect, ComicRect) -> Boolean)? = null,
     ): List<ComicBubble> {
         val usable = blocks.filter { isUsable(it) }
         if (usable.isEmpty()) return emptyList()
-        val clusters = mergeClusters(usable)
+        val clusters = mergeClusters(usable, hasBoundaryBetween)
         val ordered = sortReadingOrder(clusters, rightToLeft)
         return ordered.mapIndexed { index, cluster ->
             ComicBubble(
@@ -33,7 +34,10 @@ object ComicBubbleGrouper {
         return true
     }
 
-    private fun mergeClusters(blocks: List<ComicOcrBlock>): List<List<ComicOcrBlock>> {
+    private fun mergeClusters(
+        blocks: List<ComicOcrBlock>,
+        hasBoundaryBetween: ((ComicRect, ComicRect) -> Boolean)?,
+    ): List<List<ComicOcrBlock>> {
         val parent = IntArray(blocks.size) { it }
         fun find(index: Int): Int {
             var current = index
@@ -50,10 +54,43 @@ object ComicBubbleGrouper {
         }
         for (i in blocks.indices) {
             for (j in i + 1 until blocks.size) {
-                if (sameBubble(blocks[i], blocks[j])) union(i, j)
+                if (!sameBubble(blocks[i], blocks[j])) continue
+                if (hasBoundaryBetween != null &&
+                    separatedByBoundary(blocks, i, j, ::find, hasBoundaryBetween)
+                ) {
+                    continue
+                }
+                union(i, j)
             }
         }
         return blocks.indices.groupBy { find(it) }.values.map { indices -> indices.map { blocks[it] } }
+    }
+
+    /**
+     * True when a drawn border (panel frame, narration-box edge, bubble outline) lies between
+     * the two blocks, or between any block of i's cluster and any block of j's cluster, so a
+     * transitive merge cannot bridge across a boundary either.
+     */
+    private fun separatedByBoundary(
+        blocks: List<ComicOcrBlock>,
+        i: Int,
+        j: Int,
+        find: (Int) -> Int,
+        hasBoundaryBetween: (ComicRect, ComicRect) -> Boolean,
+    ): Boolean {
+        if (hasBoundaryBetween(blocks[i].bounds, blocks[j].bounds)) return true
+        val rootI = find(i)
+        val rootJ = find(j)
+        val clusterI = blocks.indices.filter { find(it) == rootI }
+        val clusterJ = blocks.indices.filter { find(it) == rootJ }
+        if (clusterI.size == 1 && clusterJ.size == 1) return false
+        for (x in clusterI) {
+            for (y in clusterJ) {
+                if (x == i && y == j) continue
+                if (hasBoundaryBetween(blocks[x].bounds, blocks[y].bounds)) return true
+            }
+        }
+        return false
     }
 
     internal fun sameBubble(a: ComicRect, b: ComicRect): Boolean =
@@ -88,9 +125,12 @@ object ComicBubbleGrouper {
         val minHeight = minOf(a.bounds.height, b.bounds.height).coerceAtLeast(1)
         val stacked = verticalGap <= (line * 0.75f).toInt().coerceAtLeast(6) &&
             (horizontalOverlap.toFloat() / minWidth >= 0.25f || horizontalGap <= (line * 0.55f).toInt())
-        val sideBySide = horizontalGap <= (maxOf(a.bounds.width, b.bounds.width) * 0.45f).toInt().coerceAtLeast(8) &&
-            verticalOverlap.toFloat() / minHeight >= 0.35f &&
-            verticalGap <= (line * 0.35f).toInt()
+        // Side-by-side fragments of one horizontal line only sit a small gap apart (roughly a
+        // word space), scaled to glyph thickness. The old maxWidth * 0.45 threshold glued
+        // neighbouring bubbles and narration boxes together.
+        val sideBySide = horizontalGap > 0 &&
+            horizontalGap <= (line * 1.15f).toInt().coerceAtLeast(6) &&
+            verticalOverlap.toFloat() / minHeight >= 0.55f
         val verticalColumns = ComicTextOrientation.isCjkVerticalColumn(a) &&
             ComicTextOrientation.isCjkVerticalColumn(b) &&
             horizontalGap <= (maxOf(a.bounds.width, b.bounds.width) * 0.85f).toInt().coerceAtLeast(8) &&

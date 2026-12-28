@@ -1,6 +1,7 @@
 package com.grokbookreader.app
 
 import com.google.common.truth.Truth.assertThat
+import com.grokbookreader.app.comic.ComicBoundaryDetector
 import com.grokbookreader.app.comic.ComicBubble
 import com.grokbookreader.app.comic.ComicBubbleColorSampler
 import com.grokbookreader.app.comic.ComicBubbleGrouper
@@ -178,6 +179,37 @@ class ComicOverlayTest {
         assertThat(cache.get(key.copy(targetLanguage = "en"))).isNull()
         assertThat(ComicTranslationPrompt.isVisionFailure(400, "invalid image", "")).isTrue()
         assertThat(ComicTranslationPrompt.isVisionFailure(401, "unauthorized", "")).isFalse()
+    }
+
+    @Test
+    fun sideBySideBubblesWithWideGapDoNotMerge() {
+        // Glyph height 22 -> 1.15x = 25px; a 35px white gap must keep the bubbles apart.
+        val bubbles = ComicBubbleGrouper.group(
+            blocks = listOf(
+                block("Hello", 40, 100, 140, 122),
+                block("World", 175, 100, 275, 122),
+            ),
+            rightToLeft = false,
+        )
+        assertThat(bubbles).hasSize(2)
+    }
+
+    @Test
+    fun boundaryCheckKeepsBubblesAcrossPanelBorderSeparate() {
+        val width = 400
+        val height = 300
+        val pixels = IntArray(width * height) { 0xFFFFFFFF.toInt() }
+        for (y in 0 until height) for (x in 198 until 202) pixels[y * width + x] = 0xFF000000.toInt()
+        val checker: (ComicRect, ComicRect) -> Boolean = { a, b ->
+            ComicBoundaryDetector.hasBoundaryBetween(a, b, width, height) { x, y -> pixels[y * width + x] }
+        }
+        val blocks = listOf(
+            block("Are you", 120, 100, 190, 124),
+            block("sure?", 210, 100, 280, 124),
+        )
+        assertThat(ComicBubbleGrouper.group(blocks, rightToLeft = false)).hasSize(1)
+        val separated = ComicBubbleGrouper.group(blocks, rightToLeft = false, hasBoundaryBetween = checker)
+        assertThat(separated).hasSize(2)
     }
 
     private fun block(text: String, left: Int, top: Int, right: Int, bottom: Int) =
