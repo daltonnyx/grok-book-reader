@@ -52,6 +52,11 @@ class ReaderEngine(
     private val errorLogRepository: ErrorLogRepository,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    /**
+     * App-level scope for background book-memory extraction. It is never cancelled when the
+     * overlay closes or reading stops, so the last page's glossary/character update can finish.
+     */
+    private val bookMemoryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val player = ChunkedTtsPlayer(context, scope)
     private val _state = MutableStateFlow(ReaderUiState())
     val state: StateFlow<ReaderUiState> = _state.asStateFlow()
@@ -945,7 +950,7 @@ class ReaderEngine(
     private fun scheduleBookMemoryUpdate(sourceText: String, translatedText: String) {
         val profile = bookMemoryRepository.activeProfile() ?: return
         if (!authSession.isConfigured()) return
-        scope.launch(Dispatchers.IO) {
+        bookMemoryScope.launch {
             try {
                 val settings = settingsRepository.current()
                 val extraction = BookMemoryPrompt.buildExtractionPrompt(

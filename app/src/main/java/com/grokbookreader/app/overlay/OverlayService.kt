@@ -154,6 +154,7 @@ class OverlayService : Service() {
         }
         showOverlay()
         engine.setOverlayRunning(true)
+        loadComicContextForActiveBook()
         engine.refreshVoices()
         if (pendingRegionSelector) {
             pendingRegionSelector = false
@@ -263,13 +264,13 @@ class OverlayService : Service() {
                         onSelectBookProfile = { id ->
                             app.bookMemoryRepository.setActive(id)
                             engine.clearReadingBuffers()
-                            lastComicContext = ""
+                            loadComicContextForActiveBook()
                             overlayView?.post { clampOverlay() }
                         },
                         onCreateBookProfile = {
                             app.bookMemoryRepository.createAndActivate()
                             engine.clearReadingBuffers()
-                            lastComicContext = ""
+                            loadComicContextForActiveBook()
                             overlayView?.post { clampOverlay() }
                         },
                         onDrag = { dx, dy -> moveOverlay(dx, dy) },
@@ -1049,6 +1050,7 @@ class OverlayService : Service() {
             autoLoop = false
             engine.stop()
             engine.clearComicStatus("Comic overlay")
+            loadComicContextForActiveBook()
         } else {
             clearComicOverlay()
             engine.clearComicStatus()
@@ -1274,6 +1276,7 @@ class OverlayService : Service() {
             if (fromAutoTurn && stampsWereVisible) {
                 stampView?.clearStamps()
             }
+            if (lastComicContext.isBlank()) loadComicContextForActiveBook()
             val profile = app.bookMemoryRepository.activeProfile()
             val cacheKey = ComicStampCacheKey(
                 bookId = profile?.id ?: "none",
@@ -1509,6 +1512,17 @@ class OverlayService : Service() {
             source = source,
             translated = stamps.joinToString("\n") { it.translatedText },
         )
+        val app = application as GrokBookReaderApp
+        app.comicStampCache.setLastContext(activeComicBookId(app), lastComicContext)
+    }
+
+    private fun activeComicBookId(app: GrokBookReaderApp): String =
+        app.bookMemoryRepository.activeProfile()?.id ?: "none"
+
+    /** Restores the active book's saved rolling comic context from disk (survives app restarts). */
+    private fun loadComicContextForActiveBook() {
+        val app = application as GrokBookReaderApp
+        lastComicContext = app.comicStampCache.getLastContext(activeComicBookId(app))
     }
 
     private fun clearComicOverlay() {
