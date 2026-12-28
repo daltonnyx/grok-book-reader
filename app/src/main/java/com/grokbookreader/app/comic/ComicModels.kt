@@ -40,6 +40,7 @@ data class ComicBubble(
     val id: Int,
     val sourceText: String,
     val boundsPx: ComicRect,
+    val originalLineHeightPx: Int = 0,
 )
 
 data class ComicStamp(
@@ -49,6 +50,7 @@ data class ComicStamp(
     val boundsPx: ComicRect,
     val backgroundColor: Int,
     val textColor: Int,
+    val originalLineHeightPx: Int = 0,
 )
 
 data class ComicBubbleColors(

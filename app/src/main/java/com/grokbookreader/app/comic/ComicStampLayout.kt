@@ -1,6 +1,83 @@
 package com.grokbookreader.app.comic
 
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
+
+data class ComicStampPlan(
+    val box: ComicRect,
+    val fontSizePx: Float,
+    val coverBox: ComicRect,
+)
+
 object ComicStampLayout {
+    const val COVER_PAD_H_DP = 6f
+    const val COVER_PAD_V_DP = 5f
+    const val MAX_FONT_SP = 26f
+    const val MIN_FONT_SP = 11f
+    const val ABSOLUTE_MIN_FONT_SP = 9.5f
+    const val LINE_SPACING = 1.05f
+    const val MAX_EXPAND = 1.25f
+
+    fun opaque(color: Int): Int = color or 0xFF000000.toInt()
+
+    fun alpha(color: Int): Int = (opaque(color) ushr 24) and 0xFF
+
+    fun coverBox(
+        bounds: ComicRect,
+        padHPx: Int,
+        padVPx: Int,
+        screenWidth: Int,
+        screenHeight: Int,
+    ): ComicRect = ComicRect(
+        left = bounds.left - padHPx,
+        top = bounds.top - padVPx,
+        right = bounds.right + padHPx,
+        bottom = bounds.bottom + padVPx,
+    ).clamp(screenWidth, screenHeight)
+
+    fun fontCapPx(originalLineHeightPx: Float, density: Float): Float {
+        val line = originalLineHeightPx.coerceAtLeast(1f)
+        return min(line * 1.15f, MAX_FONT_SP * density)
+    }
+
+    fun fontFloorPx(originalLineHeightPx: Float, density: Float): Float {
+        val line = originalLineHeightPx.coerceAtLeast(1f)
+        return max(MIN_FONT_SP * density, line * 0.68f).coerceAtMost(fontCapPx(line, density))
+    }
+
+    fun plan(
+        bounds: ComicRect,
+        translatedText: String,
+        originalLineHeightPx: Int,
+        screenWidth: Int,
+        screenHeight: Int,
+        padHPx: Int,
+        padVPx: Int,
+        density: Float,
+    ): ComicStampPlan {
+        val cover = coverBox(bounds, padHPx, padVPx, screenWidth, screenHeight)
+        val line = originalLineHeightPx.takeIf { it > 0 }?.toFloat()
+            ?: bounds.height.toFloat().coerceAtLeast(1f)
+        val cap = fontCapPx(line, density)
+        val floor = fontFloorPx(line, density)
+        val absoluteFloor = ABSOLUTE_MIN_FONT_SP * density
+        val text = translatedText.trim().ifBlank { " " }
+
+        val fittedInCover = largestFittingFont(text, cover, floor, cap)
+        if (fittedInCover != null) {
+            return ComicStampPlan(cover, fittedInCover, cover)
+        }
+
+        val expanded = expandWithinLimit(cover, screenWidth, screenHeight)
+        val fittedInExpanded = largestFittingFont(text, expanded, floor, cap)
+        if (fittedInExpanded != null) {
+            return ComicStampPlan(expanded, fittedInExpanded, cover)
+        }
+        val shrunk = largestFittingFont(text, expanded, absoluteFloor, floor) ?: absoluteFloor
+        return ComicStampPlan(expanded, shrunk, cover)
+    }
+
     fun expandForText(
         bounds: ComicRect,
         sourceText: String,
@@ -8,20 +85,62 @@ object ComicStampLayout {
         screenWidth: Int,
         screenHeight: Int,
         paddingPx: Int,
-    ): ComicRect {
-        val padded = bounds.inflate(paddingPx, paddingPx)
-        val sourceLen = sourceText.trim().length.coerceAtLeast(1)
-        val translatedLen = translatedText.trim().length.coerceAtLeast(1)
-        val ratio = translatedLen.toFloat() / sourceLen.toFloat()
-        if (ratio <= 1.15f) return padded.clamp(screenWidth, screenHeight)
-        val extra = ((ratio - 1f).coerceAtMost(0.8f) * 0.5f)
-        val growX = (padded.width * extra * 0.35f).toInt()
-        val growY = (padded.height * extra).toInt().coerceAtLeast(paddingPx)
+    ): ComicRect = plan(
+        bounds = bounds,
+        translatedText = translatedText,
+        originalLineHeightPx = bounds.height,
+        screenWidth = screenWidth,
+        screenHeight = screenHeight,
+        padHPx = paddingPx,
+        padVPx = paddingPx,
+        density = 1f,
+    ).box
+
+    private fun expandWithinLimit(cover: ComicRect, screenWidth: Int, screenHeight: Int): ComicRect {
+        val maxW = (cover.width * MAX_EXPAND).toInt().coerceAtLeast(cover.width)
+        val maxH = (cover.height * MAX_EXPAND).toInt().coerceAtLeast(cover.height)
+        val extraW = maxW - cover.width
+        val extraH = maxH - cover.height
         return ComicRect(
-            left = padded.left - growX,
-            top = padded.top - growY / 3,
-            right = padded.right + growX,
-            bottom = padded.bottom + growY,
-        ).clamp(screenWidth, screenHeight)
+            left = cover.left - extraW / 2,
+            top = cover.top - extraH / 2,
+            right = cover.left - extraW / 2 + maxW,
+            bottom = cover.top - extraH / 2 + maxH,
+        ).clamp(screenWidth, screenHeight).let { clamped ->
+            ComicRect(
+                left = min(clamped.left, cover.left),
+                top = min(clamped.top, cover.top),
+                right = max(clamped.right, cover.right),
+                bottom = max(clamped.bottom, cover.bottom),
+            ).clamp(screenWidth, screenHeight)
+        }
+    }
+
+    private fun largestFittingFont(
+        text: String,
+        box: ComicRect,
+        minPx: Float,
+        maxPx: Float,
+    ): Float? {
+        if (maxPx < minPx) return null
+        if (!fits(text, box, minPx)) return null
+        var low = minPx
+        var high = maxPx
+        repeat(10) {
+            val mid = (low + high) / 2f
+            if (fits(text, box, mid)) low = mid else high = mid
+        }
+        return low
+    }
+
+    internal fun fits(text: String, box: ComicRect, fontPx: Float): Boolean {
+        val inset = (fontPx * 0.35f).toInt().coerceAtLeast(2)
+        val width = (box.width - inset * 2).coerceAtLeast(1)
+        val height = (box.height - inset * 2).coerceAtLeast(1)
+        val charWidth = (fontPx * 0.56f).coerceAtLeast(1f)
+        val charsPerLine = (width / charWidth).toInt().coerceAtLeast(1)
+        val lines = ceil(text.length.toFloat() / charsPerLine.toFloat()).toInt().coerceAtLeast(1)
+        val needed = lines * fontPx * LINE_SPACING
+        return needed <= height + 0.5f
     }
 }

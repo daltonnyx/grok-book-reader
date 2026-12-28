@@ -1,0 +1,89 @@
+package com.grokbookreader.app
+
+import com.google.common.truth.Truth.assertThat
+import com.grokbookreader.app.comic.ComicBubbleColorSampler
+import com.grokbookreader.app.comic.ComicRect
+import com.grokbookreader.app.comic.ComicStampLayout
+import org.junit.Test
+
+class ComicStampLayoutTest {
+    @Test
+    fun stampBackgroundAlphaIsFullyOpaque() {
+        val sampled = ComicBubbleColorSampler.chooseColors(intArrayOf(0x00F8F4EA, 0x80FFFFFF.toInt()))
+        assertThat(ComicStampLayout.alpha(sampled.backgroundColor)).isEqualTo(255)
+        assertThat(ComicStampLayout.alpha(0x00112233)).isEqualTo(255)
+        assertThat(ComicStampLayout.opaque(0x00112233)).isEqualTo(0xFF112233.toInt())
+    }
+
+    @Test
+    fun shortTranslationStaysNearOriginalLineHeight() {
+        val bounds = ComicRect(40, 40, 280, 220)
+        val plan = ComicStampLayout.plan(
+            bounds = bounds,
+            translatedText = "Yes.",
+            originalLineHeightPx = 28,
+            screenWidth = 1080,
+            screenHeight = 1920,
+            padHPx = 6,
+            padVPx = 5,
+            density = 1f,
+        )
+        assertThat(plan.fontSizePx).isAtMost(28f * 1.15f + 0.01f)
+        assertThat(plan.fontSizePx).isAtMost(ComicStampLayout.MAX_FONT_SP)
+        assertThat(plan.fontSizePx).isLessThan(bounds.height * 0.5f)
+    }
+
+    @Test
+    fun longTranslationStaysReadableAndExpansionStaysBounded() {
+        val bounds = ComicRect(100, 200, 220, 248)
+        val plan = ComicStampLayout.plan(
+            bounds = bounds,
+            translatedText = "I already told you that we cannot stay here after sunset.",
+            originalLineHeightPx = 24,
+            screenWidth = 1080,
+            screenHeight = 1920,
+            padHPx = 6,
+            padVPx = 5,
+            density = 1f,
+        )
+        val cover = plan.coverBox
+        assertThat(plan.fontSizePx).isAtLeast(ComicStampLayout.ABSOLUTE_MIN_FONT_SP)
+        assertThat(plan.box.width).isAtMost((cover.width * ComicStampLayout.MAX_EXPAND).toInt() + 1)
+        assertThat(plan.box.height).isAtMost((cover.height * ComicStampLayout.MAX_EXPAND).toInt() + 1)
+        assertThat(plan.box.width).isAtLeast(cover.width)
+        assertThat(plan.box.height).isAtLeast(cover.height)
+    }
+
+    @Test
+    fun coverPaddingAlwaysEnclosesTheOriginalOcrRect() {
+        val original = ComicRect(30, 40, 150, 90)
+        val cover = ComicStampLayout.coverBox(
+            bounds = original,
+            padHPx = 6,
+            padVPx = 5,
+            screenWidth = 1080,
+            screenHeight = 1920,
+        )
+        assertThat(cover.left).isAtMost(original.left)
+        assertThat(cover.top).isAtMost(original.top)
+        assertThat(cover.right).isAtLeast(original.right)
+        assertThat(cover.bottom).isAtLeast(original.bottom)
+        assertThat(original.left - cover.left).isEqualTo(6)
+        assertThat(original.top - cover.top).isEqualTo(5)
+
+        val plan = ComicStampLayout.plan(
+            bounds = original,
+            translatedText = "Xin chào",
+            originalLineHeightPx = 22,
+            screenWidth = 1080,
+            screenHeight = 1920,
+            padHPx = 6,
+            padVPx = 5,
+            density = 1f,
+        )
+        assertThat(plan.box.left).isAtMost(original.left)
+        assertThat(plan.box.top).isAtMost(original.top)
+        assertThat(plan.box.right).isAtLeast(original.right)
+        assertThat(plan.box.bottom).isAtLeast(original.bottom)
+    }
+}

@@ -1228,6 +1228,7 @@ class OverlayService : Service() {
                     boundsPx = bubble.boundsPx,
                     backgroundColor = colors.backgroundColor,
                     textColor = colors.textColor,
+                    originalLineHeightPx = bubble.originalLineHeightPx,
                 )
             }
             if (stamps.isEmpty()) {
