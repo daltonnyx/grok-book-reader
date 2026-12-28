@@ -95,7 +95,8 @@ object ComicOcrMerger {
     private fun combine(cluster: List<ComicOcrBlock>): ComicOcrBlock {
         val bounds = cluster.map { it.bounds }.reduce { acc, rect -> acc.union(rect) }
         val text = cluster.map { it.text.trim() }.reduce { acc, next -> betterText(acc, next) }
-        return ComicOcrBlock(text = text, bounds = bounds)
+        val angle = cluster.maxBy { kotlin.math.abs(it.angleDegrees) }.angleDegrees
+        return ComicOcrBlock(text = text, bounds = bounds, angleDegrees = angle)
     }
 
     internal fun betterText(left: String, right: String): String {

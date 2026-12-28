@@ -59,6 +59,7 @@ data class ComicRect(
 data class ComicOcrBlock(
     val text: String,
     val bounds: ComicRect,
+    val angleDegrees: Float = 0f,
 )
 
 data class ComicBubble(
@@ -66,6 +67,7 @@ data class ComicBubble(
     val sourceText: String,
     val boundsPx: ComicRect,
     val originalLineHeightPx: Int = 0,
+    val angleDegrees: Float = 0f,
 )
 
 data class ComicStamp(
@@ -76,6 +78,7 @@ data class ComicStamp(
     val backgroundColor: Int,
     val textColor: Int,
     val originalLineHeightPx: Int = 0,
+    val angleDegrees: Float = 0f,
 )
 
 data class ComicBubbleColors(

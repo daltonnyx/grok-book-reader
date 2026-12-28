@@ -26,6 +26,17 @@ class ComicOcrMergerTest {
         assertThat(answer.bounds.right).isEqualTo(292)
         assertThat(answer.bounds.bottom).isEqualTo(70)
         assertThat(merged.any { it.text == "Hello there" }).isTrue()
+        assertThat(answer.angleDegrees).isEqualTo(0f)
+    }
+
+    @Test
+    fun mergedBlocksKeepTheStrongerRotationAngle() {
+        val merged = ComicOcrMerger.merge(
+            listOf(ComicOcrBlock("SIDE BANNER TEXT", ComicRect(10, 10, 40, 400), angleDegrees = 0f)),
+            listOf(ComicOcrBlock("SIDE BANNER TEXT!!", ComicRect(8, 12, 42, 404), angleDegrees = 90f)),
+        )
+        assertThat(merged).hasSize(1)
+        assertThat(merged.single().angleDegrees).isEqualTo(90f)
     }
 
     @Test

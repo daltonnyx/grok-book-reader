@@ -1331,6 +1331,7 @@ class OverlayService : Service() {
                     backgroundColor = colors.backgroundColor,
                     textColor = colors.textColor,
                     originalLineHeightPx = bubble.originalLineHeightPx,
+                    angleDegrees = bubble.angleDegrees,
                 )
             }.toMutableList()
             var nextId = (bubbles.maxOfOrNull { it.id } ?: 0) + 1

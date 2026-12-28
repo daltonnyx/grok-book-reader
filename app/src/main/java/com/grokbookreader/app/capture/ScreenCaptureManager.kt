@@ -25,6 +25,7 @@ import com.grokbookreader.app.comic.ComicOcrBlock
 import com.grokbookreader.app.comic.ComicOcrMerger
 import com.grokbookreader.app.comic.ComicOcrTiles
 import com.grokbookreader.app.comic.ComicRect
+import com.grokbookreader.app.comic.ComicTextOrientation
 import com.grokbookreader.app.data.ComicOcrScript
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -168,17 +169,39 @@ class ScreenCaptureManager(private val context: Context) {
         return result.textBlocks.flatMap { block ->
             block.lines.mapNotNull { line ->
                 val box = line.boundingBox ?: return@mapNotNull null
+                val bounds = ComicRect(
+                    left = box.left,
+                    top = box.top,
+                    right = box.right,
+                    bottom = box.bottom,
+                )
                 ComicOcrBlock(
                     text = line.text,
-                    bounds = ComicRect(
-                        left = box.left,
-                        top = box.top,
-                        right = box.right,
-                        bottom = box.bottom,
+                    bounds = bounds,
+                    angleDegrees = ComicTextOrientation.resolvedAngle(
+                        text = line.text,
+                        bounds = bounds,
+                        angleDegrees = lineAngle(line),
                     ),
                 )
             }
         }
+    }
+
+    private fun lineAngle(line: com.google.mlkit.vision.text.Text.Line): Float {
+        val reported = ComicTextOrientation.normalizeAngle(line.angle)
+        if (kotlin.math.abs(reported) >= 1f) return reported
+        val corners = line.cornerPoints
+        if (corners != null && corners.size >= 2) {
+            val dx = (corners[1].x - corners[0].x).toFloat()
+            val dy = (corners[1].y - corners[0].y).toFloat()
+            if (dx != 0f || dy != 0f) {
+                val derived = Math.toDegrees(kotlin.math.atan2(dy.toDouble(), dx.toDouble())).toFloat()
+                val normalized = ComicTextOrientation.normalizeAngle(derived)
+                if (kotlin.math.abs(normalized) >= 8f) return normalized
+            }
+        }
+        return reported
     }
 
     fun stopProjection() {
