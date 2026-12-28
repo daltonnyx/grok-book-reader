@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -224,6 +225,24 @@ fun FloatingReaderOverlay(
                     tint = if (activeProfile != null || chrome.bookSwitcherOpen) Gold else Color(0x99F4EFE4),
                     icon = Icons.Default.MenuBook,
                 )
+                val bookLabel = OverlayChrome.bookBarLabel(activeProfile?.title)
+                val bookLabelMax = OverlayChrome.bookLabelMaxWidthDp(
+                    screenWidthDp = LocalConfiguration.current.screenWidthDp,
+                    comicMode = comicMode,
+                )
+                Text(
+                    text = bookLabel,
+                    color = if (activeProfile != null) Gold else IconIdle,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .widthIn(max = bookLabelMax.dp)
+                        .clickable { updateChrome(chrome.toggleBookSwitcher()) }
+                        .padding(horizontal = 4.dp, vertical = 8.dp)
+                        .semantics { contentDescription = "Active book $bookLabel" },
+                )
                 CompactIconButton(
                     onClick = { updateChrome(chrome.toggleTranscript()) },
                     contentDescription = "Transcript",
@@ -354,7 +373,7 @@ private fun CompactIconButton(
     IconButton(
         onClick = onClick,
         modifier = Modifier
-            .size(32.dp)
+            .size(28.dp)
             .semantics { this.contentDescription = contentDescription },
     ) {
         if (content != null) {

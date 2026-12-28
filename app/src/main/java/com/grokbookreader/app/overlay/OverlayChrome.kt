@@ -60,6 +60,17 @@ object OverlayChrome {
     fun showStatusBadge(phase: ReaderPhase): Boolean =
         isLoading(phase) || phase == ReaderPhase.ERROR || phase == ReaderPhase.WATCHING_FOR_NEXT_PAGE
 
+    fun bookBarLabel(title: String?): String {
+        val trimmed = title?.trim().orEmpty()
+        return trimmed.ifBlank { "No book" }
+    }
+
+    fun bookLabelMaxWidthDp(screenWidthDp: Int, comicMode: Boolean): Int {
+        val actionButtons = if (comicMode) 7 else 8
+        val reservedDp = 28 + actionButtons * 28 + 20
+        return (screenWidthDp - reservedDp).coerceIn(56, 104)
+    }
+
     fun clampPosition(
         x: Int,
         y: Int,

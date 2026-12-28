@@ -88,6 +88,24 @@ class OverlayChromeTest {
     }
 
     @Test
+    fun bookBarLabelShowsActiveTitleOrNoBook() {
+        assertThat(OverlayChrome.bookBarLabel(null)).isEqualTo("No book")
+        assertThat(OverlayChrome.bookBarLabel("   ")).isEqualTo("No book")
+        assertThat(OverlayChrome.bookBarLabel("Dune")).isEqualTo("Dune")
+    }
+
+    @Test
+    fun bookLabelWidthLeavesRoomForBarButtons() {
+        val audio = OverlayChrome.bookLabelMaxWidthDp(screenWidthDp = 360, comicMode = false)
+        val comic = OverlayChrome.bookLabelMaxWidthDp(screenWidthDp = 412, comicMode = true)
+        assertThat(audio).isAtLeast(84)
+        assertThat(audio).isAtMost(110)
+        assertThat(comic).isAtMost(110)
+        val audioReserved = 28 + 8 * 28 + 20
+        assertThat(audioReserved + audio).isAtMost(360)
+    }
+
+    @Test
     fun minimizedPillSnapsToNearestScreenEdge() {
         assertThat(OverlayChrome.snapToNearestEdge(x = 40, viewWidth = 38, screenWidth = 1080, edgeInsetPx = 4))
             .isEqualTo(4)
