@@ -1,0 +1,141 @@
+package com.grokbookreader.app
+
+import com.google.common.truth.Truth.assertThat
+import com.grokbookreader.app.comic.ComicBubble
+import com.grokbookreader.app.comic.ComicBubbleColorSampler
+import com.grokbookreader.app.comic.ComicBubbleGrouper
+import com.grokbookreader.app.comic.ComicOcrBlock
+import com.grokbookreader.app.comic.ComicRect
+import com.grokbookreader.app.comic.ComicStamp
+import com.grokbookreader.app.comic.ComicStampCache
+import com.grokbookreader.app.comic.ComicStampCacheKey
+import com.grokbookreader.app.comic.ComicTranslationPrompt
+import com.grokbookreader.app.data.AppSettings
+import com.grokbookreader.app.data.ComicOcrScript
+import com.grokbookreader.app.data.ReaderMode
+import org.junit.Test
+
+class ComicOverlayTest {
+    @Test
+    fun comicSettingsDefaultToAudioWithVisionContextOn() {
+        val settings = AppSettings()
+        assertThat(settings.readerMode).isEqualTo(ReaderMode.AUDIO)
+        assertThat(settings.comicUseVisionContext).isTrue()
+        assertThat(settings.comicAutoTranslateOnPageTurn).isTrue()
+        assertThat(settings.copy(sourceLanguage = "ja").resolvedComicOcrScript()).isEqualTo(ComicOcrScript.JAPANESE)
+        assertThat(settings.copy(sourceLanguage = "zh").resolvedComicOcrScript()).isEqualTo(ComicOcrScript.CHINESE)
+        assertThat(settings.copy(sourceLanguage = "ko").resolvedComicOcrScript()).isEqualTo(ComicOcrScript.KOREAN)
+        assertThat(settings.copy(sourceLanguage = "en").resolvedComicOcrScript()).isEqualTo(ComicOcrScript.LATIN)
+        assertThat(settings.copy(sourceLanguage = "ja").comicReadsRightToLeft()).isTrue()
+        assertThat(settings.copy(sourceLanguage = "en").comicReadsRightToLeft()).isFalse()
+    }
+
+    @Test
+    fun grouperMergesLinesInTheSameBubbleAndDropsNoise() {
+        val bubbles = ComicBubbleGrouper.group(
+            blocks = listOf(
+                block("Hello", 40, 40, 140, 62),
+                block("there", 42, 66, 130, 88),
+                block("* * *", 200, 40, 260, 58),
+                block("x", 10, 10, 14, 14),
+                block("Far away", 40, 400, 160, 424),
+            ),
+            rightToLeft = false,
+        )
+        assertThat(bubbles).hasSize(2)
+        assertThat(bubbles[0].sourceText).contains("Hello")
+        assertThat(bubbles[0].sourceText).contains("there")
+        assertThat(bubbles[0].boundsPx.top).isEqualTo(40)
+        assertThat(bubbles[0].boundsPx.bottom).isEqualTo(88)
+        assertThat(bubbles[1].sourceText).isEqualTo("Far away")
+    }
+
+    @Test
+    fun grouperOrdersMangaRightToLeftAndComicsLeftToRight() {
+        val blocks = listOf(
+            block("Left", 20, 30, 90, 70),
+            block("Right", 220, 34, 300, 74),
+            block("Below", 40, 200, 120, 240),
+        )
+        val ltr = ComicBubbleGrouper.group(blocks, rightToLeft = false)
+        val rtl = ComicBubbleGrouper.group(blocks, rightToLeft = true)
+        assertThat(ltr.map { it.sourceText }).containsExactly("Left", "Right", "Below").inOrder()
+        assertThat(rtl.map { it.sourceText }).containsExactly("Right", "Left", "Below").inOrder()
+        assertThat(ltr.map { it.id }).containsExactly(1, 2, 3).inOrder()
+    }
+
+    @Test
+    fun comicPromptIncludesBookMemoryGlossaryAndParsesJson() {
+        val bubbles = listOf(
+            ComicBubble(1, "こんにちは", ComicRect(10, 10, 80, 40)),
+            ComicBubble(2, "またね", ComicRect(100, 10, 160, 40)),
+        )
+        val system = ComicTranslationPrompt.systemPrompt(
+            targetLanguage = "vi",
+            bookMemory = "Translation rule: keep honorifics.\nGlossary:\n- 先生 => thầy",
+        )
+        val user = ComicTranslationPrompt.userPrompt(
+            bubbles = bubbles,
+            sourceLanguage = "ja",
+            targetLanguage = "vi",
+            previousContext = "前のページ",
+            mandatoryGlossary = "Mandatory glossary for this page (must use these exact translations):\n- 先生 => thầy",
+            hasVisionImage = true,
+        )
+        assertThat(system).contains("Translation rule: keep honorifics.")
+        assertThat(system).contains("speech bubble")
+        assertThat(user).contains("Mandatory glossary for this page")
+        assertThat(user).contains("\"id\":1")
+        assertThat(user).contains("こんにちは")
+        assertThat(user).contains("前のページ")
+        assertThat(user).contains("screenshot")
+
+        val plain = ComicTranslationPrompt.parseTranslations(
+            """{"bubbles":[{"id":1,"translation":"Xin chào"},{"id":2,"translation":"Hẹn gặp lại"}]}""",
+        )
+        assertThat(plain[1]).isEqualTo("Xin chào")
+        assertThat(plain[2]).isEqualTo("Hẹn gặp lại")
+
+        val fenced = ComicTranslationPrompt.parseTranslations(
+            """
+            Here you go:
+            ```json
+            {"bubbles":[{"id":2,"translation":"Hẹn gặp lại"}]}
+            ```
+            """.trimIndent(),
+        )
+        assertThat(fenced[2]).isEqualTo("Hẹn gặp lại")
+        assertThat(fenced.containsKey(1)).isFalse()
+    }
+
+    @Test
+    fun bubbleColorsPickContrastingInk() {
+        val light = ComicBubbleColorSampler.chooseColors(intArrayOf(0xFFF8F4EA.toInt(), 0xFFF7F1E4.toInt(), 0xFF101010.toInt()))
+        assertThat(ComicBubbleColorSampler.luminance(light.backgroundColor)).isAtLeast(150)
+        assertThat(light.textColor).isEqualTo(ComicBubbleColorSampler.DARK_INK)
+
+        val dark = ComicBubbleColorSampler.chooseColors(intArrayOf(0xFF202020.toInt(), 0xFF181818.toInt(), 0xFFEEEEEE.toInt()))
+        assertThat(ComicBubbleColorSampler.luminance(dark.backgroundColor)).isLessThan(150)
+        assertThat(dark.textColor).isEqualTo(ComicBubbleColorSampler.LIGHT_INK)
+    }
+
+    @Test
+    fun stampCacheMissesWhenGlossaryRevisionChanges() {
+        val cache = ComicStampCache(maxEntries = 2)
+        val bubbles = listOf(ComicBubble(1, "Hi", ComicRect(0, 0, 20, 20)))
+        val fingerprint = ComicStampCache.fingerprint(bubbles)
+        val key = ComicStampCacheKey("book-1", fingerprint, "vi", 3L)
+        val stamps = listOf(
+            ComicStamp(1, "Hi", "Chào", ComicRect(0, 0, 20, 20), 0xFFFFFFFF.toInt(), 0xFF111111.toInt()),
+        )
+        cache.put(key, stamps)
+        assertThat(cache.get(key)).isEqualTo(stamps)
+        assertThat(cache.get(key.copy(userGlossaryRevision = 4L))).isNull()
+        assertThat(cache.get(key.copy(targetLanguage = "en"))).isNull()
+        assertThat(ComicTranslationPrompt.isVisionFailure(400, "invalid image", "")).isTrue()
+        assertThat(ComicTranslationPrompt.isVisionFailure(401, "unauthorized", "")).isFalse()
+    }
+
+    private fun block(text: String, left: Int, top: Int, right: Int, bottom: Int) =
+        ComicOcrBlock(text, ComicRect(left, top, right, bottom))
+}

@@ -16,7 +16,14 @@ import android.util.DisplayMetrics
 import android.view.WindowManager
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
+import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.grokbookreader.app.comic.ComicOcrBlock
+import com.grokbookreader.app.comic.ComicRect
+import com.grokbookreader.app.data.ComicOcrScript
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -29,6 +36,7 @@ class ScreenCaptureManager(private val context: Context) {
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private val scriptRecognizers = mutableMapOf<ComicOcrScript, TextRecognizer>()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     val isReady: Boolean get() = mediaProjection != null
@@ -78,10 +86,60 @@ class ScreenCaptureManager(private val context: Context) {
         }
     }
 
+    suspend fun captureScreenBitmap(): Bitmap = captureBitmap()
+
+    suspend fun recognizeComicBlocks(
+        bitmap: Bitmap,
+        crop: PixelRect,
+        script: ComicOcrScript,
+    ): List<ComicOcrBlock> = withContext(Dispatchers.Default) {
+        val cropped = cropBitmap(bitmap, crop)
+        try {
+            val image = InputImage.fromBitmap(cropped, 0)
+            val result = suspendCancellableCoroutine { cont ->
+                recognizerFor(script).process(image)
+                    .addOnSuccessListener { text -> if (cont.isActive) cont.resume(text) }
+                    .addOnFailureListener { error -> if (cont.isActive) cont.resumeWithException(error) }
+            }
+            val offsetX = if (cropped === bitmap) 0 else crop.left.coerceAtLeast(0)
+            val offsetY = if (cropped === bitmap) 0 else crop.top.coerceAtLeast(0)
+            result.textBlocks.flatMap { block ->
+                block.lines.mapNotNull { line ->
+                    val box = line.boundingBox ?: return@mapNotNull null
+                    ComicOcrBlock(
+                        text = line.text,
+                        bounds = ComicRect(
+                            left = box.left + offsetX,
+                            top = box.top + offsetY,
+                            right = box.right + offsetX,
+                            bottom = box.bottom + offsetY,
+                        ),
+                    )
+                }
+            }
+        } finally {
+            if (cropped !== bitmap) cropped.recycle()
+        }
+    }
+
     fun stopProjection() {
         releaseDisplay()
         mediaProjection?.stop()
         mediaProjection = null
+        scriptRecognizers.values.forEach { runCatching { it.close() } }
+        scriptRecognizers.clear()
+    }
+
+    private fun recognizerFor(script: ComicOcrScript): TextRecognizer {
+        if (script == ComicOcrScript.LATIN || script == ComicOcrScript.AUTO) return recognizer
+        return scriptRecognizers.getOrPut(script) {
+            when (script) {
+                ComicOcrScript.JAPANESE -> TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+                ComicOcrScript.CHINESE -> TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+                ComicOcrScript.KOREAN -> TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
+                ComicOcrScript.LATIN, ComicOcrScript.AUTO -> recognizer
+            }
+        }
     }
 
     private suspend fun captureBitmap(): Bitmap {

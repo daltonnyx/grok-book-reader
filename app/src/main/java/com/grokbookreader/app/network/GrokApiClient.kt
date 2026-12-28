@@ -1,6 +1,8 @@
 package com.grokbookreader.app.network
 
 import com.grokbookreader.app.auth.AuthMode
+import com.grokbookreader.app.comic.ComicBubble
+import com.grokbookreader.app.comic.ComicTranslationPrompt
 import com.grokbookreader.app.data.VoiceInfo
 import com.grokbookreader.app.translation.ReadingContext
 import com.grokbookreader.app.translation.TranslationPrompt
@@ -199,6 +201,62 @@ class GrokApiClient(
                         readingContext = readingContext,
                         bookMemory = bookMemory,
                         mandatoryGlossary = mandatoryGlossary,
+                    )
+                }
+            } catch (fallback: GrokApiException) {
+                throw GrokApiException(
+                    "Chat Completions failed (${error.statusCode}: ${error.message}). Responses fallback failed (${fallback.statusCode}: ${fallback.message}).",
+                    fallback.statusCode ?: error.statusCode,
+                    fallback.rawBody.ifBlank { error.rawBody },
+                    fallback.endpoint.ifBlank { error.endpoint },
+                )
+            }
+        }
+    }
+
+    fun translateComicBubbles(
+        token: String,
+        model: String,
+        bubbles: List<ComicBubble>,
+        sourceLanguage: String,
+        targetLanguage: String,
+        previousContext: String?,
+        bookMemory: String,
+        mandatoryGlossary: String,
+        imageDataUri: String?,
+        allowResponsesFallback: Boolean,
+        onAttemptFailed: ((GrokApiException) -> Unit)? = null,
+    ): LlmCallResult = wrapNetwork("POST /v1/chat/completions") {
+        try {
+            comicChatCompletions(
+                token = token,
+                model = model,
+                bubbles = bubbles,
+                sourceLanguage = sourceLanguage,
+                targetLanguage = targetLanguage,
+                previousContext = previousContext,
+                bookMemory = bookMemory,
+                mandatoryGlossary = mandatoryGlossary,
+                imageDataUri = imageDataUri,
+            )
+        } catch (error: GrokApiException) {
+            val canFallback = allowResponsesFallback &&
+                error.statusCode != null &&
+                error.statusCode !in 200..299
+            if (!canFallback) throw error
+            onAttemptFailed?.invoke(error)
+            try {
+                wrapNetwork("POST /v1/responses") {
+                    comicResponses(
+                        token = token,
+                        model = model,
+                        bubbles = bubbles,
+                        sourceLanguage = sourceLanguage,
+                        targetLanguage = targetLanguage,
+                        previousContext = previousContext,
+                        bookMemory = bookMemory,
+                        mandatoryGlossary = mandatoryGlossary,
+                        imageDataUri = imageDataUri,
                     )
                 }
             } catch (fallback: GrokApiException) {
@@ -467,6 +525,144 @@ class GrokApiClient(
             return LlmCallResult(
                 text = cleaned,
                 usage = XaiUsageParser.parseResponses(body),
+                model = model,
+            )
+        }
+    }
+
+    private fun comicChatCompletions(
+        token: String,
+        model: String,
+        bubbles: List<ComicBubble>,
+        sourceLanguage: String,
+        targetLanguage: String,
+        previousContext: String?,
+        bookMemory: String,
+        mandatoryGlossary: String,
+        imageDataUri: String?,
+    ): LlmCallResult {
+        val userText = ComicTranslationPrompt.userPrompt(
+            bubbles = bubbles,
+            sourceLanguage = sourceLanguage,
+            targetLanguage = targetLanguage,
+            previousContext = previousContext,
+            mandatoryGlossary = mandatoryGlossary,
+            hasVisionImage = !imageDataUri.isNullOrBlank(),
+        )
+        val userContent: Any = if (imageDataUri.isNullOrBlank()) {
+            userText
+        } else {
+            JSONArray()
+                .put(JSONObject().put("type", "text").put("text", userText))
+                .put(
+                    JSONObject()
+                        .put("type", "image_url")
+                        .put(
+                            "image_url",
+                            JSONObject()
+                                .put("url", imageDataUri)
+                                .put("detail", "high"),
+                        ),
+                )
+        }
+        val payload = JSONObject()
+            .put("model", model)
+            .put("temperature", 0.2)
+            .put(
+                "messages",
+                JSONArray()
+                    .put(
+                        JSONObject()
+                            .put("role", "system")
+                            .put("content", ComicTranslationPrompt.systemPrompt(targetLanguage, bookMemory)),
+                    )
+                    .put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("content", userContent),
+                    ),
+            )
+        return postComic(token, "$baseUrl/chat/completions", "POST /v1/chat/completions", payload, model, chat = true)
+    }
+
+    private fun comicResponses(
+        token: String,
+        model: String,
+        bubbles: List<ComicBubble>,
+        sourceLanguage: String,
+        targetLanguage: String,
+        previousContext: String?,
+        bookMemory: String,
+        mandatoryGlossary: String,
+        imageDataUri: String?,
+    ): LlmCallResult {
+        val userText = ComicTranslationPrompt.userPrompt(
+            bubbles = bubbles,
+            sourceLanguage = sourceLanguage,
+            targetLanguage = targetLanguage,
+            previousContext = previousContext,
+            mandatoryGlossary = mandatoryGlossary,
+            hasVisionImage = !imageDataUri.isNullOrBlank(),
+        )
+        val content = JSONArray()
+            .put(JSONObject().put("type", "input_text").put("text", userText))
+        if (!imageDataUri.isNullOrBlank()) {
+            content.put(
+                JSONObject()
+                    .put("type", "input_image")
+                    .put("image_url", imageDataUri),
+            )
+        }
+        val payload = JSONObject()
+            .put("model", model)
+            .put("store", false)
+            .put("instructions", ComicTranslationPrompt.systemPrompt(targetLanguage, bookMemory))
+            .put(
+                "input",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("content", content),
+                ),
+            )
+        return postComic(token, "$baseUrl/responses", "POST /v1/responses", payload, model, chat = false)
+    }
+
+    private fun postComic(
+        token: String,
+        url: String,
+        endpoint: String,
+        payload: JSONObject,
+        model: String,
+        chat: Boolean,
+    ): LlmCallResult {
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $token")
+            .header("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody(JSON))
+            .build()
+        http.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw httpError(endpoint, body, response.code)
+            }
+            val content = try {
+                if (chat) parseChatContent(body) else parseResponsesContent(body)
+            } catch (error: Exception) {
+                throw GrokApiException(
+                    error.message ?: "Could not parse the Grok comic translation.",
+                    response.code,
+                    body,
+                    endpoint,
+                )
+            }
+            if (content.isBlank()) {
+                throw GrokApiException("Grok returned an empty comic translation.", response.code, body, endpoint)
+            }
+            return LlmCallResult(
+                text = content,
+                usage = if (chat) XaiUsageParser.parseChatCompletions(body) else XaiUsageParser.parseResponses(body),
                 model = model,
             )
         }

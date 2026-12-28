@@ -35,7 +35,10 @@ import com.grokbookreader.app.auth.AuthMode
 import com.grokbookreader.app.auth.DeviceLoginState
 import com.grokbookreader.app.data.AppSettings
 import com.grokbookreader.app.data.CaptureMode
+import com.grokbookreader.app.data.ComicOcrScript
+import com.grokbookreader.app.data.ComicReadingDirection
 import com.grokbookreader.app.data.PageTurnGesture
+import com.grokbookreader.app.data.ReaderMode
 import com.grokbookreader.app.data.ReaderSettings
 import com.grokbookreader.app.data.VoiceInfo
 import com.grokbookreader.app.util.LanguageCatalog
@@ -207,6 +210,72 @@ fun SettingsScreen(
             subtitle = "Summarize code, tables, logs, and other blocks that should not be read aloud verbatim",
         ) { checked ->
             onSettingsChange { it.copy(summarizeUnspeakableBlocks = checked) }
+        }
+
+        Text("Comic / Manga Overlay", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            "Stamp translated text over speech bubbles in comics, manga, manhwa, and manhua. Comic mode does not read the page aloud.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        DropdownField(
+            label = "Reader mode",
+            value = when (settings.readerMode) {
+                ReaderMode.AUDIO -> "Audio"
+                ReaderMode.COMIC_OVERLAY -> "Comic overlay"
+            },
+            options = listOf(
+                "Audio" to ReaderMode.AUDIO.name,
+                "Comic overlay" to ReaderMode.COMIC_OVERLAY.name,
+            ),
+            onSelect = { name -> onSettingsChange { it.copy(readerMode = ReaderMode.valueOf(name)) } },
+        )
+        ToggleRow(
+            label = "Send page screenshot to Grok Vision",
+            checked = settings.comicUseVisionContext,
+            subtitle = "On by default. Helps Grok fix OCR mistakes and see who is speaking.",
+        ) { checked ->
+            onSettingsChange { it.copy(comicUseVisionContext = checked) }
+        }
+        DropdownField(
+            label = "Comic reading direction",
+            value = when (settings.comicReadingDirection) {
+                ComicReadingDirection.AUTO -> "Auto"
+                ComicReadingDirection.RTL -> "Right to left"
+                ComicReadingDirection.LTR -> "Left to right"
+            },
+            options = listOf(
+                "Auto" to ComicReadingDirection.AUTO.name,
+                "Right to left" to ComicReadingDirection.RTL.name,
+                "Left to right" to ComicReadingDirection.LTR.name,
+            ),
+            onSelect = { name ->
+                onSettingsChange { it.copy(comicReadingDirection = ComicReadingDirection.valueOf(name)) }
+            },
+        )
+        DropdownField(
+            label = "Comic OCR script",
+            value = when (settings.comicOcrScript) {
+                ComicOcrScript.AUTO -> "Auto"
+                ComicOcrScript.LATIN -> "Latin"
+                ComicOcrScript.JAPANESE -> "Japanese"
+                ComicOcrScript.CHINESE -> "Chinese"
+                ComicOcrScript.KOREAN -> "Korean"
+            },
+            options = listOf(
+                "Auto" to ComicOcrScript.AUTO.name,
+                "Latin" to ComicOcrScript.LATIN.name,
+                "Japanese" to ComicOcrScript.JAPANESE.name,
+                "Chinese" to ComicOcrScript.CHINESE.name,
+                "Korean" to ComicOcrScript.KOREAN.name,
+            ),
+            onSelect = { name -> onSettingsChange { it.copy(comicOcrScript = ComicOcrScript.valueOf(name)) } },
+        )
+        ToggleRow(
+            label = "Translate automatically after a page turn",
+            checked = settings.comicAutoTranslateOnPageTurn,
+            subtitle = "Clear the old stamps when the page changes, then stamp the new page once it settles.",
+        ) { checked ->
+            onSettingsChange { it.copy(comicAutoTranslateOnPageTurn = checked) }
         }
 
         Text("Page Turning", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)

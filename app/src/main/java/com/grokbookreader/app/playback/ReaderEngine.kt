@@ -6,6 +6,8 @@ import com.grokbookreader.app.auth.AuthSession
 import com.grokbookreader.app.cache.BookPageCachePolicy
 import com.grokbookreader.app.cache.BookPageCacheUse
 import com.grokbookreader.app.cache.BookPageStore
+import com.grokbookreader.app.comic.ComicBubble
+import com.grokbookreader.app.comic.ComicTranslationPrompt
 import com.grokbookreader.app.data.SettingsRepository
 import com.grokbookreader.app.data.VoiceInfo
 import com.grokbookreader.app.errors.ErrorLogRepository
@@ -59,6 +61,7 @@ class ReaderEngine(
     private var sessionJobActive = false
     private var sessionOpen = false
     private var pendingEndOfBookFlush = false
+    private var lastComicSource: String = ""
 
     var onPlaybackFinished: (() -> Unit)? = null
     var onPlaybackChunkStarted: ((index: Int, total: Int, durationMs: Long) -> Unit)? = null
@@ -676,12 +679,113 @@ class ReaderEngine(
         }
     }
 
+    fun markComicCapturing() {
+        sessionJobActive = true
+        _state.update {
+            it.copy(phase = ReaderPhase.CAPTURING, status = "Reading comic bubbles…", error = null)
+        }
+    }
+
+    fun markComicTranslating() {
+        _state.update {
+            it.copy(phase = ReaderPhase.TRANSLATING, status = "Translating bubbles…", error = null)
+        }
+    }
+
+    fun finishComic(original: String, translated: String, status: String) {
+        sessionJobActive = false
+        lastComicSource = original
+        _state.update {
+            it.copy(
+                phase = ReaderPhase.IDLE,
+                status = status,
+                originalText = original,
+                translatedText = translated,
+                error = null,
+            )
+        }
+    }
+
+    fun clearComicStatus(status: String = "Ready") {
+        sessionJobActive = false
+        _state.update {
+            it.copy(phase = ReaderPhase.IDLE, status = status, error = null)
+        }
+    }
+
+    suspend fun translateComicBubbles(
+        bubbles: List<ComicBubble>,
+        imageDataUri: String?,
+    ): Map<Int, String> {
+        val settings = settingsRepository.current()
+        requireAuth(settings.authMode)
+        val pageText = bubbles.joinToString("\n") { it.sourceText }
+        val target = currentStatsTarget()
+        val bookMemory = BookMemoryPrompt.formatBookMemoryForPrompt(
+            bookMemoryRepository.activeProfile(),
+            settings.targetLanguage,
+            settings.maxMemoryPromptChars,
+        )
+        val mandatory = BookMemoryPrompt.formatMandatoryGlossary(
+            BookMemoryPrompt.matchTermsForPage(bookMemoryRepository.activeProfile(), pageText),
+        )
+        return withContext(Dispatchers.IO) {
+            val result = try {
+                api.translateComicBubbles(
+                    token = authSession.getValidAccessToken(),
+                    model = settings.translationModel,
+                    bubbles = bubbles,
+                    sourceLanguage = settings.sourceLanguage,
+                    targetLanguage = settings.targetLanguage,
+                    previousContext = lastComicSource.ifBlank { null },
+                    bookMemory = bookMemory,
+                    mandatoryGlossary = mandatory,
+                    imageDataUri = imageDataUri,
+                    allowResponsesFallback = settings.authMode == AuthMode.OAUTH,
+                    onAttemptFailed = { attempt -> recordException(ErrorLogSource.TRANSLATION, attempt) },
+                )
+            } catch (error: GrokApiException) {
+                val retryTextOnly = !imageDataUri.isNullOrBlank() &&
+                    ComicTranslationPrompt.isVisionFailure(error.statusCode, error.message.orEmpty(), error.rawBody)
+                if (!retryTextOnly) throw error
+                recordException(ErrorLogSource.TRANSLATION, error)
+                api.translateComicBubbles(
+                    token = authSession.getValidAccessToken(),
+                    model = settings.translationModel,
+                    bubbles = bubbles,
+                    sourceLanguage = settings.sourceLanguage,
+                    targetLanguage = settings.targetLanguage,
+                    previousContext = lastComicSource.ifBlank { null },
+                    bookMemory = bookMemory,
+                    mandatoryGlossary = mandatory,
+                    imageDataUri = null,
+                    allowResponsesFallback = settings.authMode == AuthMode.OAUTH,
+                    onAttemptFailed = { attempt -> recordException(ErrorLogSource.TRANSLATION, attempt) },
+                )
+            }
+            usageStatsRepository.recordTranslation(
+                bookProfileId = target.first,
+                bookTitle = target.second,
+                model = result.model,
+                usage = result.usage,
+            )
+            val parsed = ComicTranslationPrompt.parseTranslations(result.text)
+            if (parsed.isEmpty()) {
+                throw GrokApiException("Grok did not return comic bubble translations.", null, result.text, "comic")
+            }
+            val translated = bubbles.joinToString("\n") { bubble -> parsed[bubble.id] ?: bubble.sourceText }
+            scheduleBookMemoryUpdate(pageText, translated)
+            parsed
+        }
+    }
+
     fun stop() {
         player.stop()
         sessionJobActive = false
         sessionOpen = false
         pendingEndOfBookFlush = false
         resetPageMemory()
+        lastComicSource = ""
         onSessionInterrupted?.invoke()
         _state.update {
             it.copy(phase = ReaderPhase.IDLE, status = "Stopped", error = null)
