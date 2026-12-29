@@ -20,6 +20,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -93,10 +101,15 @@ fun FloatingReaderOverlay(
     onToggleComicMode: () -> Unit = {},
     onPeekOriginal: () -> Unit = {},
     onToggleTranslationPause: () -> Unit = {},
+    onReadingPlayPause: () -> Unit = {},
+    onBarSizeChanged: () -> Unit = {},
 ) {
     val state by engine.state.collectAsStateWithLifecycle()
     val activeProfile = bookMemory.activeProfile()
     var chrome by remember { mutableStateOf(OverlayChromeState()) }
+    LaunchedEffect(comicMode, activeProfile?.title) {
+        onBarSizeChanged()
+    }
     val loading = OverlayChrome.isLoading(state.phase)
     val playing = state.phase == ReaderPhase.PLAYING
     val paused = state.phase == ReaderPhase.PAUSED
@@ -120,8 +133,13 @@ fun FloatingReaderOverlay(
         return
     }
 
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val maxOverlayWidth = OverlayChrome.maxOverlayWidthDp(screenWidthDp).dp
     Column(
-        modifier = Modifier.padding(2.dp),
+        modifier = Modifier
+            .widthIn(max = maxOverlayWidth)
+            .onSizeChanged { onBarSizeChanged() }
+            .padding(2.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Surface(
@@ -129,12 +147,9 @@ fun FloatingReaderOverlay(
             color = BarColor,
             shadowElevation = 6.dp,
         ) {
-            Row(
-                modifier = Modifier
-                    .height(42.dp)
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(0.dp),
+            OverlayControlBar(
+                maxWidth = (maxOverlayWidth - 4.dp).coerceAtLeast(1.dp),
+                onSizeChanged = onBarSizeChanged,
             ) {
                 Box(
                     modifier = Modifier
@@ -160,50 +175,82 @@ fun FloatingReaderOverlay(
                     tint = if (comicMode) Gold else IconIdle,
                     icon = if (comicMode) Icons.Default.AutoStories else Icons.Default.RecordVoiceOver,
                 )
-                CompactIconButton(
-                    onClick = onToggleTranslationPause,
-                    contentDescription = if (translationPaused) "Resume translation" else "Pause translation",
-                    tint = if (translationPaused) Gold else IconIdle,
-                    icon = if (translationPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                )
-                CompactIconButton(
-                    onClick = {
-                        when {
-                            // translationPaused is the effective paused state (manual or auto-paused
-                            // because the reader app/activity was left). Resume via readPage(), which
-                            // clears both pauses and re-locks onto the current foreground app.
-                            translationPaused -> onReadPage()
-                            comicMode && OverlayChrome.playButtonReadsPage(state.phase) -> onReadPage()
-                            playing || paused -> engine.pauseOrResume()
-                            OverlayChrome.playButtonReadsPage(state.phase) -> onReadPage()
+                if (!comicMode) {
+                    val showPause = OverlayChrome.readingShowsPause(
+                        phase = state.phase,
+                        manualPaused = translationPaused,
+                        autoPausedForContext = false,
+                    )
+                    CompactIconButton(
+                        onClick = onReadingPlayPause,
+                        contentDescription = when {
+                            !translationPaused && loading -> "Pause reading"
+                            showPause -> "Pause"
+                            translationPaused || paused -> "Resume"
+                            else -> "Read"
+                        },
+                    ) {
+                        if (loading && !translationPaused) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = Gold,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (showPause) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = Gold,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
-                    },
-                    contentDescription = when {
-                        loading && comicMode -> "Translating comic page"
-                        loading -> "Reading"
-                        comicMode -> "Translate comic page"
-                        playing -> "Pause"
-                        paused -> "Resume"
-                        else -> "Read"
-                    },
-                ) {
-                    if (loading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = Gold,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = when {
-                                comicMode -> Icons.Default.Translate
-                                playing -> Icons.Default.Pause
-                                else -> Icons.Default.PlayArrow
-                            },
-                            contentDescription = null,
-                            tint = Gold,
-                            modifier = Modifier.size(20.dp),
-                        )
+                    }
+                } else {
+                    CompactIconButton(
+                        onClick = onToggleTranslationPause,
+                        contentDescription = if (translationPaused) "Resume translation" else "Pause translation",
+                        tint = if (translationPaused) Gold else IconIdle,
+                        icon = if (translationPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                    )
+                    CompactIconButton(
+                        onClick = {
+                            when {
+                                // translationPaused is the effective paused state (manual or auto-paused
+                                // because the reader app/activity was left). Resume via readPage(), which
+                                // clears both pauses and re-locks onto the current foreground app.
+                                translationPaused -> onReadPage()
+                                comicMode && OverlayChrome.playButtonReadsPage(state.phase) -> onReadPage()
+                                playing || paused -> engine.pauseOrResume()
+                                OverlayChrome.playButtonReadsPage(state.phase) -> onReadPage()
+                            }
+                        },
+                        contentDescription = when {
+                            loading && comicMode -> "Translating comic page"
+                            loading -> "Reading"
+                            comicMode -> "Translate comic page"
+                            playing -> "Pause"
+                            paused -> "Resume"
+                            else -> "Read"
+                        },
+                    ) {
+                        if (loading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = Gold,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = when {
+                                    comicMode -> Icons.Default.Translate
+                                    playing -> Icons.Default.Pause
+                                    else -> Icons.Default.PlayArrow
+                                },
+                                contentDescription = null,
+                                tint = Gold,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 }
                 if (comicMode) {
@@ -240,19 +287,16 @@ fun FloatingReaderOverlay(
                     icon = Icons.Default.MenuBook,
                 )
                 val bookLabel = OverlayChrome.bookBarLabel(activeProfile?.title)
-                val bookLabelMax = OverlayChrome.bookLabelMaxWidthDp(
-                    screenWidthDp = LocalConfiguration.current.screenWidthDp,
-                    comicMode = comicMode,
-                )
                 Text(
                     text = bookLabel,
                     color = if (activeProfile != null) Gold else IconIdle,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
-                        .widthIn(max = bookLabelMax.dp)
+                        .layoutId(BOOK_LABEL_ID)
                         .clickable { updateChrome(chrome.toggleBookSwitcher()) }
                         .padding(horizontal = 4.dp, vertical = 8.dp)
                         .semantics { contentDescription = "Active book $bookLabel" },
@@ -373,6 +417,73 @@ private fun MinimizedReaderPill(
                 .size(18.dp)
                 .alpha(if (loading || playing) alpha else 1f),
         )
+    }
+}
+
+private const val BOOK_LABEL_ID = "book-label"
+
+/**
+ * Wraps the controls to their measured content width, capped to the screen.
+ * Buttons are measured first; the book title takes whatever width remains and ellipsizes if needed.
+ */
+@Composable
+private fun OverlayControlBar(
+    maxWidth: Dp,
+    onSizeChanged: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val lastWidth = remember { intArrayOf(-1) }
+    Layout(
+        content = content,
+        modifier = Modifier
+            .wrapContentWidth(align = Alignment.Start, unbounded = true)
+            .height(42.dp)
+            .padding(horizontal = 4.dp),
+    ) { measurables, constraints ->
+        val limit = maxWidth.roundToPx().minus(8.dp.roundToPx()).coerceAtLeast(1)
+        val height = if (constraints.hasBoundedHeight) constraints.maxHeight else 42.dp.roundToPx()
+        val buttonIndices = measurables.indices.filter { measurables[it].layoutId != BOOK_LABEL_ID }
+        val desiredButtons = buttonIndices.sumOf { measurables[it].maxIntrinsicWidth(height) }
+        val placeables = arrayOfNulls<Placeable>(measurables.size)
+
+        // Only on an exceptionally narrow screen, shrink the buttons evenly so every one stays visible.
+        val shrink = desiredButtons > limit && desiredButtons > 0
+        for (i in buttonIndices) {
+            val m = measurables[i]
+            val natural = m.maxIntrinsicWidth(height)
+            val c = if (shrink) {
+                val w = (natural.toLong() * limit / desiredButtons).toInt()
+                Constraints(minWidth = w, maxWidth = w, minHeight = 0, maxHeight = height)
+            } else {
+                Constraints(minWidth = 0, maxWidth = limit, minHeight = 0, maxHeight = height)
+            }
+            placeables[i] = m.measure(c)
+        }
+        val buttonsWidth = buttonIndices.sumOf { placeables[it]!!.width }
+        for (i in measurables.indices) {
+            if (measurables[i].layoutId == BOOK_LABEL_ID) {
+                val remaining = (limit - buttonsWidth).coerceAtLeast(0)
+                val natural = measurables[i].maxIntrinsicWidth(height)
+                val w = OverlayChrome.bookLabelWidthPx(limit, buttonsWidth, natural)
+                placeables[i] = measurables[i].measure(
+                    Constraints(minWidth = 0, maxWidth = maxOf(w, 0).coerceAtMost(remaining), maxHeight = height),
+                )
+            }
+        }
+        val total = placeables.sumOf { it?.width ?: 0 }.coerceAtMost(limit)
+        if (lastWidth[0] != total) {
+            lastWidth[0] = total
+            onSizeChanged()
+        }
+        layout(total, height) {
+            var x = 0
+            placeables.forEach { pl ->
+                if (pl != null) {
+                    pl.placeRelative(x, (height - pl.height) / 2)
+                    x += pl.width
+                }
+            }
+        }
     }
 }
 

@@ -68,6 +68,50 @@ object OverlayChrome {
         return trimmed.ifBlank { "No book" }
     }
 
+    const val BAR_SCREEN_MARGIN_DP = 4
+
+    /** Maximum width of the whole floating window: screen width minus a small margin on each side. */
+    fun maxOverlayWidthPx(screenWidthPx: Int, marginPx: Int): Int =
+        (screenWidthPx - 2 * marginPx).coerceAtLeast(1)
+
+    fun maxOverlayWidthDp(screenWidthDp: Int): Int =
+        (screenWidthDp - 2 * BAR_SCREEN_MARGIN_DP).coerceAtLeast(1)
+
+    enum class ReadingPlaybackAction { PAUSE, RESUME_PLAYBACK, READ_PAGE }
+
+    /** Single play/pause button in Reading Mode. */
+    fun readingPlaybackAction(
+        phase: ReaderPhase,
+        manualPaused: Boolean,
+        autoPausedForContext: Boolean,
+    ): ReadingPlaybackAction {
+        if (!manualPaused && !autoPausedForContext &&
+            (phase == ReaderPhase.PLAYING || isLoading(phase))
+        ) {
+            return ReadingPlaybackAction.PAUSE
+        }
+        if (phase == ReaderPhase.PAUSED) return ReadingPlaybackAction.RESUME_PLAYBACK
+        return ReadingPlaybackAction.READ_PAGE
+    }
+
+    fun readingShowsPause(phase: ReaderPhase, manualPaused: Boolean, autoPausedForContext: Boolean): Boolean =
+        phase == ReaderPhase.PLAYING && !manualPaused && !autoPausedForContext
+
+    /** Remaining width for the book title after every button has been measured. */
+    fun bookLabelWidthPx(availablePx: Int, buttonsWidthPx: Int, naturalLabelPx: Int): Int =
+        minOf(naturalLabelPx.coerceAtLeast(0), (availablePx - buttonsWidthPx).coerceAtLeast(0))
+
+    fun clampBarPosition(
+        x: Int,
+        viewWidth: Int,
+        screenWidth: Int,
+        marginPx: Int,
+    ): Int {
+        val maxX = screenWidth - viewWidth - marginPx
+        if (maxX < marginPx) return ((screenWidth - viewWidth) / 2).coerceAtLeast(0)
+        return x.coerceIn(marginPx, maxX)
+    }
+
     fun bookLabelMaxWidthDp(screenWidthDp: Int, comicMode: Boolean): Int {
         val actionButtons = if (comicMode) 8 else 9
         val reservedDp = 28 + actionButtons * 28 + 20

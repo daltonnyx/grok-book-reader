@@ -292,6 +292,8 @@ class OverlayService : Service() {
                         onToggleComicMode = { toggleComicMode() },
                         onPeekOriginal = { toggleComicPeek() },
                         onToggleTranslationPause = { toggleTranslationPause() },
+                        onReadingPlayPause = { toggleReadingPlayback() },
+                        onBarSizeChanged = { scheduleOverlayWindowRefresh() },
                         onSelectBookProfile = { id ->
                             app.bookMemoryRepository.setActive(id)
                             engine.clearReadingBuffers()
@@ -319,8 +321,53 @@ class OverlayService : Service() {
                 }
             }
         }
+        view.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if ((right - left) != (oldRight - oldLeft)) scheduleOverlayWindowRefresh()
+        }
         overlayView = view
         windowManager.addView(view, params)
+        scheduleOverlayWindowRefresh()
+    }
+
+    private var overlayRefreshPending = false
+
+    private fun scheduleOverlayWindowRefresh() {
+        val view = overlayView ?: return
+        if (overlayRefreshPending) return
+        overlayRefreshPending = true
+        // Run after Compose has applied the mode/content change.
+        view.post {
+            view.post {
+                overlayRefreshPending = false
+                if (overlayView === view && view.isAttachedToWindow) refreshOverlayWindow(view)
+            }
+        }
+    }
+
+    private fun refreshOverlayWindow(view: android.view.View) {
+        val params = layoutParams ?: return
+        val metrics = resources.displayMetrics
+        params.width = WindowManager.LayoutParams.WRAP_CONTENT
+        params.height = WindowManager.LayoutParams.WRAP_CONTENT
+        val margin = (OverlayChrome.BAR_SCREEN_MARGIN_DP * metrics.density).toInt()
+        val width = (if (view.measuredWidth > 0) view.measuredWidth else view.width).coerceAtLeast(1)
+        params.x = OverlayChrome.clampBarPosition(params.x, width, metrics.widthPixels, margin)
+        val (_, y) = OverlayChrome.clampPosition(
+            x = params.x,
+            y = params.y,
+            viewWidth = width,
+            viewHeight = view.height.coerceAtLeast(1),
+            screenWidth = metrics.widthPixels,
+            screenHeight = metrics.heightPixels,
+        )
+        params.y = y
+        view.requestLayout()
+        runCatching { windowManager.updateViewLayout(view, params) }
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        scheduleOverlayWindowRefresh()
     }
 
     private fun hideOverlay() {
@@ -1115,6 +1162,7 @@ class OverlayService : Service() {
             clearComicOverlay()
             engine.clearComicStatus()
         }
+        scheduleOverlayWindowRefresh()
     }
 
     private fun toggleComicPeek() {
@@ -1444,6 +1492,56 @@ class OverlayService : Service() {
         readJob = scope.launch {
             if (watching) readWatchedPage() else readCurrentPage(continuation = false)
         }
+    }
+
+    /** Reading Mode: the single play/pause control for both speech and page-turn tracking. */
+    private fun toggleReadingPlayback() {
+        if (comicMode()) {
+            toggleTranslationPause()
+            return
+        }
+        val phase = engine.state.value.phase
+        val action = OverlayChrome.readingPlaybackAction(
+            phase = phase,
+            manualPaused = translationPaused.value,
+            autoPausedForContext = autoPausedForContext,
+        )
+        if (action == OverlayChrome.ReadingPlaybackAction.PAUSE) {
+            pauseTranslation()
+            updateNotification()
+            return
+        }
+
+        translationPaused.value = false
+        autoPausedForContext = false
+        clearStuckScreenOff()
+        relockToCurrentForeground(comic = false)
+        lastComicStampMutationMs = 0L
+        autoLoop = engine.state.value.autoNext
+
+        if (engine.isPlaybackPaused() || phase == ReaderPhase.PLAYING) {
+            // Resume speech without changing its phase to "watching"; finishing playback
+            // starts the manual page watcher or turns to the next page automatically.
+            if (engine.isPlaybackPaused()) engine.resume()
+            if (prefetchedPage == null && prefetchJob?.isActive != true && monitorJob?.isActive != true) {
+                startPrefetchMonitor()
+            }
+            updateNotification()
+            return
+        }
+
+        // An interrupted job must not prevent an explicit Play tap from reading again.
+        if (readJob?.isActive == true) {
+            readJob?.cancel()
+            readJob = null
+        }
+        val watching = engine.isWatchingForNextPage()
+        cancelPrefetch()
+        cancelManualPageWatch(resetEngine = false)
+        readJob = scope.launch {
+            if (watching) readWatchedPage() else readCurrentPage(continuation = false)
+        }
+        updateNotification()
     }
 
     private fun pauseTranslation() {
