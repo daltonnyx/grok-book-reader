@@ -1,5 +1,6 @@
 package com.grokbookreader.app.comic
 
+import com.grokbookreader.app.memory.BookMemoryLimits
 import com.grokbookreader.app.util.LanguageCatalog
 import org.json.JSONArray
 import org.json.JSONObject
@@ -20,6 +21,8 @@ object ComicTranslationPrompt {
             append("Keep character names, honorifics, and glossary translations consistent. ")
             append(pronounGuidance())
             append(' ')
+            append(speakerInstructions(hasVisionImage))
+            append(' ')
             if (bookMemory.isNotBlank()) {
                 append("Follow the locked glossary terms, character names, forms of address, register, tone, and any translation rule in the book memory strictly. ")
                 append("Locked and mandatory glossary translations always take precedence over general phrasing. ")
@@ -29,16 +32,16 @@ object ComicTranslationPrompt {
             }
             if (hasVisionImage) {
                 append("Return only strict JSON of the form ")
-                append("{\"bubbles\":[{\"id\":1,\"translation\":\"...\"}],\"extra\":[{\"box\":[left,top,right,bottom],\"source\":\"...\",\"translation\":\"...\"}]}. ")
+                append("{\"bubbles\":[{\"id\":1,\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\",\"confidence\":0.0}],\"extra\":[{\"box\":[left,top,right,bottom],\"source\":\"...\",\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\"}],\"appearanceUpdates\":[{\"name\":\"...\",\"appearance\":\"...\"}]}. ")
                 append("Translate every OCR bubble id in \"bubbles\" exactly once. ")
                 append("Use \"extra\" only for readable dialogue, narration, or unboxed/outlined text over artwork that is visible in the screenshot and is not already covered by any item in \"bubbles\". ")
                 append("If nothing was missed, return \"extra\" as an empty array []. ")
                 append("Ignore watermarks, site logos, and page numbers such as \"11-10/11\" or \"Mangazone\". ")
                 append("If the screenshot is not a comic or manga page — for example a chapter-transition screen (\"Next Chapter\", \"Previous Chapter\", \"End of Chapter\"), a comment or rating section, an advertisement, a blank or loading screen, or an app library, chapter list, menu, or settings screen — do not translate UI buttons, chapter-end notices, comments, or ads; return exactly {\"bubbles\":[],\"extra\":[],\"non_comic_screen\":true}. ")
                 append("Each extra \"box\" must be [left, top, right, bottom] normalized integers in 0..1000 relative to the attached image, where 0 is the top/left edge and 1000 is the bottom/right edge. ")
-                append("Do not add markdown, commentary, or extra keys other than \"non_comic_screen\".")
+                append("Do not add markdown, commentary, or extra keys other than \"non_comic_screen\", \"speaker\", \"listener\", \"confidence\", and \"appearanceUpdates\".")
             } else {
-                append("Return only strict JSON of the form {\"bubbles\":[{\"id\":1,\"translation\":\"...\"}]}. ")
+                append("Return only strict JSON of the form {\"bubbles\":[{\"id\":1,\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\"}]}. ")
                 append("Include every bubble id exactly once. Do not add markdown, commentary, or extra keys.")
             }
         }
@@ -82,11 +85,25 @@ object ComicTranslationPrompt {
             append("Bubbles JSON:\n")
             append(bubblesJson(bubbles))
             if (hasVisionImage) {
-                append("\n\nOutput only JSON: {\"bubbles\":[{\"id\":1,\"translation\":\"...\"}],\"extra\":[{\"box\":[left,top,right,bottom],\"source\":\"...\",\"translation\":\"...\"}]}")
+                append("\n\nOutput only JSON: {\"bubbles\":[{\"id\":1,\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\",\"confidence\":0.0}],\"extra\":[{\"box\":[left,top,right,bottom],\"source\":\"...\",\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\"}],\"appearanceUpdates\":[{\"name\":\"...\",\"appearance\":\"...\"}]}")
             } else {
-                append("\n\nOutput only JSON: {\"bubbles\":[{\"id\":1,\"translation\":\"...\"}]}")
+                append("\n\nOutput only JSON: {\"bubbles\":[{\"id\":1,\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\"}]}")
             }
         }
+    }
+
+    fun speakerInstructions(hasVisionImage: Boolean): String = if (hasVisionImage) {
+        "SPEAKER TRACKING: before translating, decide for every bubble and extra entry who is speaking (\"speaker\") and who is being spoken to (\"listener\"). " +
+            "Use the cast names given below; otherwise write \"unknown\", or \"narration\" for narration boxes and \"sfx\" for sound effects. " +
+            "Decide from visual cues: the bubble tail direction and which character it points to; which character the bubble is closest to or shares a panel with; " +
+            "reading order and turn-taking between characters; facial expressions and open mouths; speech versus thought bubble shape (thought bubbles belong to the character thinking); " +
+            "the previous page's speakers; and the character appearance notes. " +
+            "Add \"confidence\" from 0 to 1. " +
+            "Then pick the forms of address from the relationship pair speaker→listener listed in book memory and apply them in that bubble's translation. " +
+            "Also return \"appearanceUpdates\": short appearance notes (under 80 characters, e.g. hair, clothing, distinctive marks) for cast characters you can see on this page."
+    } else {
+        "SPEAKER TRACKING: no image is available, so give your best guess of \"speaker\" and \"listener\" for every bubble from the dialogue, turn-taking, the previous page excerpt, and book memory, using cast names or \"unknown\", \"narration\", or \"sfx\". " +
+            "Then pick the forms of address from the relationship pair speaker→listener listed in book memory and apply them in that bubble's translation."
     }
 
     fun pronounGuidance(): String =
@@ -118,6 +135,7 @@ object ComicTranslationPrompt {
         val jsonText = extractJsonObject(raw) ?: return ComicTranslationResult(emptyMap())
         val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return ComicTranslationResult(emptyMap())
         val translations = LinkedHashMap<Int, String>()
+        val speakers = LinkedHashMap<Int, ComicBubbleSpeaker>()
         val array = root.optJSONArray("bubbles") ?: root.optJSONArray("translations")
         if (array != null) {
             for (i in 0 until array.length()) {
@@ -126,6 +144,22 @@ object ComicTranslationPrompt {
                 if (id == Int.MIN_VALUE) continue
                 val translation = item.optString("translation").trim()
                 if (translation.isNotEmpty()) translations[id] = translation
+                if (item.has("speaker") || item.has("listener")) {
+                    speakers[id] = ComicBubbleSpeaker(
+                        speaker = ComicSpeakers.clean(item.optString("speaker")).ifBlank { ComicSpeakers.UNKNOWN },
+                        listener = ComicSpeakers.clean(item.optString("listener")).ifBlank { ComicSpeakers.UNKNOWN },
+                        confidence = ComicSpeakers.parseConfidence(if (item.has("confidence")) item.opt("confidence") else null),
+                    )
+                }
+            }
+        }
+        val appearances = buildList {
+            val arr = root.optJSONArray("appearanceUpdates") ?: return@buildList
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val name = item.optString("name").trim()
+                val appearance = item.optString("appearance").trim().take(BookMemoryLimits.MAX_APPEARANCE_CHARS)
+                if (name.isNotEmpty() && appearance.isNotEmpty()) add(ComicAppearanceUpdate(name, appearance))
             }
         }
         val nonComic = root.optBoolean("non_comic_screen", false) ||
@@ -134,6 +168,8 @@ object ComicTranslationPrompt {
             translations = if (nonComic) emptyMap() else translations,
             extraBubbles = if (nonComic) emptyList() else parseExtras(root.optJSONArray("extra")),
             nonComicScreen = nonComic,
+            speakers = if (nonComic) emptyMap() else speakers,
+            appearanceUpdates = if (nonComic) emptyList() else appearances,
         )
     }
 
@@ -162,6 +198,9 @@ object ComicTranslationPrompt {
                 ),
                 source = source,
                 translation = translation,
+                speaker = ComicSpeakers.clean(item.optString("speaker")),
+                listener = ComicSpeakers.clean(item.optString("listener")),
+                speakerConfidence = ComicSpeakers.parseConfidence(if (item.has("confidence")) item.opt("confidence") else null),
             )
         }
         return extras

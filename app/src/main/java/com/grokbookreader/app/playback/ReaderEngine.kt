@@ -7,6 +7,7 @@ import com.grokbookreader.app.cache.BookPageCachePolicy
 import com.grokbookreader.app.cache.BookPageCacheUse
 import com.grokbookreader.app.cache.BookPageStore
 import com.grokbookreader.app.comic.ComicBubble
+import com.grokbookreader.app.comic.ComicSpeakers
 import com.grokbookreader.app.comic.ComicTranslationPrompt
 import com.grokbookreader.app.comic.ComicTranslationResult
 import com.grokbookreader.app.data.SettingsRepository
@@ -754,10 +755,41 @@ class ReaderEngine(
         }
     }
 
+    /**
+     * v54: comic memory prompt. Relationship pairs are chosen among the recent cast (speakers and
+     * listeners of the last few pages, plus names in the OCR text) instead of names on the page,
+     * and a cast list with appearance notes is added so Vision can name speakers.
+     */
+    internal fun comicBookMemory(
+        profile: com.grokbookreader.app.memory.BookProfile?,
+        pageText: String,
+        comicContext: String?,
+        recentCastPages: List<List<String>>,
+        targetLanguage: String,
+        maxMemoryPromptChars: Int,
+    ): String {
+        val recent = ComicSpeakers.recentCast(profile, recentCastPages, pageText)
+        val relationships = if (recent.isEmpty()) {
+            // Nothing identified yet (first pages): fall back to the v53 page/previous-context selection.
+            RelationshipRules.selectForPage(profile, pageText, comicContext)
+        } else {
+            ComicSpeakers.selectComicRelationships(profile, recent)
+        }
+        val memory = BookMemoryPrompt.formatBookMemoryForPrompt(
+            profile,
+            targetLanguage,
+            maxMemoryPromptChars,
+            relationships = relationships,
+        )
+        val cast = ComicSpeakers.formatCast(profile, recent)
+        return listOf(memory, cast.trim()).filter { it.isNotBlank() }.joinToString("\n")
+    }
+
     suspend fun translateComicBubbles(
         bubbles: List<ComicBubble>,
         imageDataUri: String?,
         previousContext: String? = null,
+        recentCastPages: List<List<String>> = emptyList(),
     ): ComicTranslationResult {
         val settings = settingsRepository.current()
         val bookIdAtStart = bookMemoryRepository.activeProfile()?.id
@@ -765,13 +797,7 @@ class ReaderEngine(
         val pageText = bubbles.joinToString("\n") { it.sourceText }
         val target = currentStatsTarget()
         val comicContext = previousContext?.trim()?.ifBlank { null } ?: lastComicSource.ifBlank { null }
-        // v53: relationship pairs for characters on this page or speaking on the previous page.
-        val bookMemory = BookMemoryPrompt.formatBookMemoryForPrompt(
-            bookMemoryRepository.activeProfile(),
-            settings.targetLanguage,
-            settings.maxMemoryPromptChars,
-            relationships = RelationshipRules.selectForPage(bookMemoryRepository.activeProfile(), pageText, comicContext),
-        )
+        val bookMemory = comicBookMemory(bookMemoryRepository.activeProfile(), pageText, comicContext, recentCastPages, settings.targetLanguage, settings.maxMemoryPromptChars)
         val mandatory = BookMemoryPrompt.formatMandatoryGlossary(
             BookMemoryPrompt.matchTermsForPage(bookMemoryRepository.activeProfile(), pageText),
         )
@@ -833,7 +859,24 @@ class ReaderEngine(
             val translated = listOf(translatedBubbles, translatedExtras).filter { it.isNotBlank() }.joinToString("\n")
             val source = listOf(pageText, extras.joinToString("\n") { it.source }).filter { it.isNotBlank() }.joinToString("\n")
             scheduleBookMemoryUpdate(source.ifBlank { pageText }, translated, bookIdAtStart)
-            parsed.copy(extraBubbles = extras)
+            val out = parsed.copy(extraBubbles = extras)
+            if (bookIdAtStart != null) {
+                runCatching {
+                    val appearances = out.appearanceUpdates.map {
+                        CharacterNote(name = it.name, targetName = it.name, addressStyle = "", appearance = it.appearance)
+                    }
+                    val pairs = buildList {
+                        out.speakers.values.forEach { s ->
+                            if (ComicSpeakers.decentConfidence(s.confidence)) add(s.speaker to s.listener)
+                        }
+                        extras.forEach { e ->
+                            if (ComicSpeakers.decentConfidence(e.speakerConfidence)) add(e.speaker to e.listener)
+                        }
+                    }.filter { ComicSpeakers.isCharacter(it.first) && ComicSpeakers.isCharacter(it.second) }
+                    bookMemoryRepository.applyComicObservations(bookIdAtStart, appearances, pairs)
+                }
+            }
+            out
         }
     }
 

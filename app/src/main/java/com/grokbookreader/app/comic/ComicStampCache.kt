@@ -36,6 +36,8 @@ class ComicStampCache(
     /** Per-book disk entries in LRU order (eldest first). Only used when [storageDir] != null. */
     private val diskBooks = HashMap<String, LinkedHashMap<DiskKey, List<ComicStamp>>>()
     private val diskContexts = HashMap<String, String>()
+    /** v54: per book, speakers/listeners per recent page (oldest first). */
+    private val diskRecentCast = HashMap<String, List<List<String>>>()
 
     private data class DiskKey(
         val ocrFingerprint: String,
@@ -90,10 +92,51 @@ class ComicStampCache(
     @Synchronized
     fun setLastContext(bookId: String, context: String) {
         diskContexts[bookId] = context
+        writeContextFile(bookId)
+    }
+
+    /** Speakers/listeners per recent comic page for [bookId], oldest first. */
+    @Synchronized
+    fun getRecentCast(bookId: String): List<List<String>> {
+        diskRecentCast[bookId]?.let { return it }
+        var pages: List<List<String>> = emptyList()
+        if (storageDir != null) {
+            val file = File(bookDir(bookId), CONTEXT_FILE)
+            pages = try {
+                if (!file.isFile) emptyList() else {
+                    val array = JSONObject(file.readText(Charsets.UTF_8)).optJSONArray("recentCast") ?: JSONArray()
+                    buildList {
+                        for (i in 0 until array.length()) {
+                            val page = array.optJSONArray(i) ?: continue
+                            add(buildList { for (j in 0 until page.length()) page.optString(j).trim().takeIf { it.isNotEmpty() }?.let { add(it) } })
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+        diskRecentCast[bookId] = pages
+        return pages
+    }
+
+    /** Records the speakers/listeners of the page just translated, keeping the last [ComicSpeakers.RECENT_CAST_PAGES] pages. */
+    @Synchronized
+    fun addRecentCastPage(bookId: String, names: List<String>) {
+        getRecentCast(bookId)
+        val clean = names.map { it.trim() }.filter { ComicSpeakers.isCharacter(it) }.distinct()
+        val pages = (getRecentCast(bookId) + listOf(clean)).takeLast(ComicSpeakers.RECENT_CAST_PAGES)
+        diskRecentCast[bookId] = pages
+        writeContextFile(bookId)
+    }
+
+    private fun writeContextFile(bookId: String) {
         if (storageDir == null) return
+        val context = diskContexts[bookId] ?: getLastContext(bookId)
+        val cast = getRecentCast(bookId)
         try {
             val bookDir = bookDir(bookId)
-            if (context.isBlank()) {
+            if (context.isBlank() && cast.all { it.isEmpty() }) {
                 File(bookDir, CONTEXT_FILE).delete()
                 return
             }
@@ -101,6 +144,9 @@ class ComicStampCache(
             val json = JSONObject()
                 .put("context", context)
                 .put("updatedAt", clock())
+            if (cast.isNotEmpty()) {
+                json.put("recentCast", JSONArray().also { out -> cast.forEach { page -> out.put(JSONArray(page)) } })
+            }
             writeAtomic(File(bookDir, CONTEXT_FILE), json.toString())
         } catch (_: Exception) {
             // Persistence is best-effort; the in-memory value is still updated.
@@ -113,6 +159,7 @@ class ComicStampCache(
         entries.keys.filter { it.bookId == bookId }.toList().forEach { entries.remove(it) }
         diskBooks.remove(bookId)
         diskContexts.remove(bookId)
+        diskRecentCast.remove(bookId)
         if (storageDir == null) return
         bookDir(bookId).deleteRecursively()
     }
@@ -185,6 +232,11 @@ class ComicStampCache(
         .put("textColor", stamp.textColor)
         .put("originalLineHeightPx", stamp.originalLineHeightPx)
         .put("angleDegrees", stamp.angleDegrees.toDouble())
+        .also { json ->
+            if (stamp.speaker.isNotBlank()) json.put("speaker", stamp.speaker)
+            if (stamp.listener.isNotBlank()) json.put("listener", stamp.listener)
+            stamp.speakerConfidence?.let { json.put("speakerConfidence", it) }
+        }
 
     private fun stampFromJson(item: JSONObject): ComicStamp = ComicStamp(
         id = item.optInt("id"),
@@ -200,6 +252,9 @@ class ComicStampCache(
         textColor = item.optInt("textColor"),
         originalLineHeightPx = item.optInt("originalLineHeightPx", 0),
         angleDegrees = item.optDouble("angleDegrees", 0.0).toFloat(),
+        speaker = item.optString("speaker").trim(),
+        listener = item.optString("listener").trim(),
+        speakerConfidence = if (item.has("speakerConfidence")) item.optDouble("speakerConfidence") else null,
     )
 
     private fun bookDir(bookId: String): File = File(storageDir, safeBookId(bookId))

@@ -116,6 +116,31 @@ class BookMemoryRepository(
         }
     }
 
+    /**
+     * v54: applies appearance notes proposed by the comic Vision request and bumps seenCount of
+     * relationship pairs that were used with decent speaker confidence. No network request.
+     */
+    @Synchronized
+    fun applyComicObservations(
+        profileId: String,
+        appearances: List<CharacterNote>,
+        usedPairs: List<Pair<String, String>>,
+    ) {
+        if (appearances.isEmpty() && usedPairs.isEmpty()) return
+        val current = _snapshot.value.profiles.firstOrNull { it.id == profileId } ?: return
+        val characters = BookMemoryMerger.mergeAppearances(current.charactersAndAddress, appearances)
+        val keys = usedPairs.mapNotNull { (from, to) ->
+            val f = RelationshipRules.resolveCharacter(from, characters) ?: return@mapNotNull null
+            val t = RelationshipRules.resolveCharacter(to, characters) ?: return@mapNotNull null
+            if (f == t) null else RelationshipRules.pairKey(f, t)
+        }.toSet()
+        val relationships = if (keys.isEmpty()) current.relationships else current.relationships.map { rel ->
+            if (rel.key() in keys) rel.copy(seenCount = rel.seenCount.coerceAtLeast(1) + 1) else rel
+        }
+        if (characters == current.charactersAndAddress && relationships == current.relationships) return
+        updateProfile(profileId) { it.copy(charactersAndAddress = characters, relationships = relationships) }
+    }
+
     @Synchronized
     fun enforceGlossaryCaps() {
         val snapshot = _snapshot.value

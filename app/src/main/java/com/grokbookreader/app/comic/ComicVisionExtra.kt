@@ -6,6 +6,20 @@ data class ComicVisionExtra(
     val boxNorm: ComicRect,
     val source: String,
     val translation: String,
+    val speaker: String = "",
+    val listener: String = "",
+    val speakerConfidence: Double? = null,
+)
+
+data class ComicBubbleSpeaker(
+    val speaker: String = "",
+    val listener: String = "",
+    val confidence: Double? = null,
+)
+
+data class ComicAppearanceUpdate(
+    val name: String,
+    val appearance: String,
 )
 
 data class ComicTranslationResult(
@@ -13,6 +27,10 @@ data class ComicTranslationResult(
     val extraBubbles: List<ComicVisionExtra> = emptyList(),
     /** True when the model reported the screenshot is not a comic/manga page. */
     val nonComicScreen: Boolean = false,
+    /** v54: speaker/listener per bubble id. */
+    val speakers: Map<Int, ComicBubbleSpeaker> = emptyMap(),
+    /** v54: appearance notes proposed by the Vision request. */
+    val appearanceUpdates: List<ComicAppearanceUpdate> = emptyList(),
 )
 
 object ComicVisionExtraMapper {

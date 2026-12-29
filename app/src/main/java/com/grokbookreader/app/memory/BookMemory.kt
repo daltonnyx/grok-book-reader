@@ -21,6 +21,8 @@ data class CharacterNote(
     val addressStyle: String,
     val userEdited: Boolean = false,
     val updatedAtMs: Long = 0L,
+    /** v54: short visual description, e.g. "spiky blond hair, orange jacket". */
+    val appearance: String = "",
 )
 
 data class BookProfile(
@@ -75,12 +77,14 @@ data class BookMemoryUpdate(
     val toneAndStyle: String = "",
     val rollingSummary: String = "",
     val relationshipUpdates: List<RelationshipEntry> = emptyList(),
+    val appearanceUpdates: List<CharacterNote> = emptyList(),
 )
 
 object BookMemoryLimits {
     const val MAX_GLOSSARY = 100
     const val DEFAULT_MAX_GLOSSARY = 100
     const val MAX_CHARACTERS = 25
+    const val MAX_APPEARANCE_CHARS = 80
     const val MAX_PROMPT_CHARS = 5000
     const val DEFAULT_TITLE = "Book 1"
     const val GRACE_WINDOW_PAGES = 15
@@ -133,6 +137,7 @@ object BookMemoryJson {
                 toneAndStyle = root.optString("toneAndStyle").trim(),
                 rollingSummary = root.optString("rollingSummary").trim(),
                 relationshipUpdates = readRelationships(root.optJSONArray("relationshipUpdates")),
+                appearanceUpdates = readAppearances(root.optJSONArray("appearanceUpdates")),
             )
         }.getOrNull()
     }
@@ -160,7 +165,8 @@ object BookMemoryJson {
                     .put("targetName", note.targetName)
                     .put("addressStyle", note.addressStyle)
                     .put("userEdited", note.userEdited)
-                    .put("updatedAtMs", note.updatedAtMs.coerceAtLeast(0L)),
+                    .put("updatedAtMs", note.updatedAtMs.coerceAtLeast(0L))
+                    .put("appearance", note.appearance),
             )
         }
         val relationships = JSONArray()
@@ -254,6 +260,7 @@ object BookMemoryJson {
                         addressStyle = item.optString("addressStyle").trim(),
                         userEdited = item.optBoolean("userEdited", false),
                         updatedAtMs = item.optLong("updatedAtMs", 0L).coerceAtLeast(0L),
+                        appearance = item.optString("appearance").trim().take(BookMemoryLimits.MAX_APPEARANCE_CHARS),
                     ),
                 )
             }
@@ -286,6 +293,19 @@ object BookMemoryJson {
         return out.values.toList()
     }
 
+    private fun readAppearances(array: JSONArray?): List<CharacterNote> {
+        if (array == null) return emptyList()
+        return buildList {
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                val name = item.optString("name").trim()
+                val appearance = item.optString("appearance").trim().take(BookMemoryLimits.MAX_APPEARANCE_CHARS)
+                if (name.isBlank() || appearance.isBlank()) continue
+                add(CharacterNote(name = name, targetName = name, addressStyle = "", appearance = appearance))
+            }
+        }
+    }
+
     private fun stripFence(raw: String): String {
         var text = raw.trim()
         if (text.startsWith("```")) {
@@ -315,7 +335,10 @@ object BookMemoryMerger {
             nextPage = nextPage,
             sourceText = sourceText,
         )
-        val characters = mergeCharacters(profile.charactersAndAddress, update.characterUpdates)
+        val characters = mergeAppearances(
+            mergeCharacters(profile.charactersAndAddress, update.characterUpdates),
+            update.appearanceUpdates,
+        )
         val relationships = RelationshipRules.merge(
             existing = profile.relationships,
             updates = update.relationshipUpdates,
@@ -406,6 +429,22 @@ object BookMemoryMerger {
         return capGlossary(merged, maxGlossaryTerms, currentPage = page)
     }
 
+    /** v54: applies appearance notes to known characters (by name or target name). Never changes user-edited characters. */
+    fun mergeAppearances(existing: List<CharacterNote>, updates: List<CharacterNote>): List<CharacterNote> {
+        if (updates.isEmpty()) return existing
+        val merged = existing.toMutableList()
+        updates.forEach { incoming ->
+            val appearance = incoming.appearance.trim().take(BookMemoryLimits.MAX_APPEARANCE_CHARS)
+            if (appearance.isBlank()) return@forEach
+            val canonical = RelationshipRules.resolveCharacter(incoming.name, merged) ?: return@forEach
+            val index = merged.indexOfFirst { it.name == canonical }
+            val current = merged[index]
+            if (current.userEdited) return@forEach
+            merged[index] = current.copy(appearance = appearance)
+        }
+        return merged
+    }
+
     fun mergeCharacters(existing: List<CharacterNote>, updates: List<CharacterNote>): List<CharacterNote> {
         val merged = existing.toMutableList()
         updates.forEach { incoming ->
@@ -418,6 +457,7 @@ object BookMemoryMerger {
                     targetName = incoming.targetName.trim().ifBlank { name },
                     addressStyle = incoming.addressStyle.trim(),
                     userEdited = false,
+                    appearance = incoming.appearance.trim().take(BookMemoryLimits.MAX_APPEARANCE_CHARS),
                 )
             } else {
                 val current = merged[index]
@@ -427,6 +467,8 @@ object BookMemoryMerger {
                     current.copy(
                         targetName = incoming.targetName.trim().ifBlank { current.targetName },
                         addressStyle = incoming.addressStyle.trim().ifBlank { current.addressStyle },
+                        appearance = incoming.appearance.trim().take(BookMemoryLimits.MAX_APPEARANCE_CHARS)
+                            .ifBlank { current.appearance },
                     )
                 }
             }
@@ -731,6 +773,10 @@ object BookMemoryPrompt {
                 append("; ")
                 append(note.addressStyle)
             }
+            if (note.appearance.isNotBlank()) {
+                append("; looks: ")
+                append(note.appearance.trim())
+            }
             append('\n')
         }
     }
@@ -808,6 +854,7 @@ object BookMemoryExtractorPrompt {
             append(" translation or dialogue, and optional since (brief note when the relationship or forms changed). ")
             append("Record both directions when both speak. Use only clearly named characters; skip unknown or generic speakers. ")
             append("When a pair's relationship or forms of address change in the story (for example strangers become friends, or a confession), return the new forms with a short since note instead of the old ones. ")
+            append("characterUpdates items may also include appearance: a short visual description under 80 characters (hair, clothing, distinctive marks) that helps identify the character in comic panels. ")
             append("toneAndStyle is one or two concise sentences about genre, register, narrator voice, and translation style, and should change only if clearer. ")
             append("rollingSummary is three to five concise sentences of key context. ")
             append("Do not add markdown or commentary.")

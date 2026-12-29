@@ -56,6 +56,7 @@ import com.grokbookreader.app.memory.BookMemoryPrompt
 import com.grokbookreader.app.memory.BookMemoryRepository
 import com.grokbookreader.app.memory.BookMemoryUpdate
 import com.grokbookreader.app.memory.BookProfile
+import com.grokbookreader.app.memory.BookMemoryLimits
 import com.grokbookreader.app.memory.CharacterNote
 import com.grokbookreader.app.memory.GlossaryEntry
 import com.grokbookreader.app.memory.RelationshipEntry
@@ -1077,6 +1078,7 @@ private fun CharacterEditor(
 ) {
     var targetName by remember(note.name, note.targetName) { mutableStateOf(note.targetName) }
     var address by remember(note.name, note.addressStyle) { mutableStateOf(note.addressStyle) }
+    var appearance by remember(note.name, note.appearance) { mutableStateOf(note.appearance) }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1084,7 +1086,8 @@ private fun CharacterEditor(
                 Column(Modifier.weight(1f)) {
                     Text(note.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        listOf(note.targetName, note.addressStyle).filter { it.isNotBlank() }.joinToString(" · "),
+                        listOf(note.targetName, note.addressStyle, note.appearance.takeIf { it.isNotBlank() }?.let { "looks: " + it }.orEmpty())
+                            .filter { it.isNotBlank() }.joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1101,6 +1104,14 @@ private fun CharacterEditor(
             if (expanded) {
                 OutlinedTextField(targetName, { targetName = it }, label = { Text("Target-language name") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(address, { address = it }, label = { Text("Address style") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    appearance,
+                    { appearance = it.take(BookMemoryLimits.MAX_APPEARANCE_CHARS) },
+                    label = { Text("Appearance (comic)") },
+                    placeholder = { Text("e.g. spiky blond hair, orange jacket") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {
@@ -1108,6 +1119,7 @@ private fun CharacterEditor(
                                 note.copy(
                                     targetName = targetName.trim().ifBlank { note.name },
                                     addressStyle = address.trim(),
+                                    appearance = appearance.trim().take(BookMemoryLimits.MAX_APPEARANCE_CHARS),
                                     userEdited = true,
                                 ),
                             )

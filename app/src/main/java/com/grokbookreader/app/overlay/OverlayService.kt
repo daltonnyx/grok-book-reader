@@ -40,6 +40,7 @@ import com.grokbookreader.app.comic.ComicBoundaryDetector
 import com.grokbookreader.app.comic.ComicBubbleGrouper
 import com.grokbookreader.app.comic.ComicPageContext
 import com.grokbookreader.app.comic.ComicStamp
+import com.grokbookreader.app.comic.ComicSpeakers
 import com.grokbookreader.app.comic.ComicStampCache
 import com.grokbookreader.app.comic.ComicStampCacheKey
 import com.grokbookreader.app.comic.ComicVisionExtraMapper
@@ -1873,6 +1874,7 @@ class OverlayService : Service() {
                 bubbles = bubbles,
                 imageDataUri = visionUri,
                 previousContext = lastComicContext.ifBlank { null },
+                recentCastPages = app.comicStampCache.getRecentCast(cacheKey.bookId),
             )
             if (generation != comicGeneration) return
             if (translation.nonComicScreen) {
@@ -1900,6 +1902,9 @@ class OverlayService : Service() {
                     textColor = colors.textColor,
                     originalLineHeightPx = bubble.originalLineHeightPx,
                     angleDegrees = bubble.angleDegrees,
+                    speaker = translation.speakers[bubble.id]?.speaker.orEmpty(),
+                    listener = translation.speakers[bubble.id]?.listener.orEmpty(),
+                    speakerConfidence = translation.speakers[bubble.id]?.confidence,
                 )
             }.toMutableList()
             var nextId = (bubbles.maxOfOrNull { it.id } ?: 0) + 1
@@ -1920,6 +1925,9 @@ class OverlayService : Service() {
                     backgroundColor = colors.backgroundColor,
                     textColor = colors.textColor,
                     originalLineHeightPx = ComicVisionExtraMapper.estimateLineHeightPx(bounds, extra.source),
+                    speaker = extra.speaker,
+                    listener = extra.listener,
+                    speakerConfidence = extra.speakerConfidence,
                 )
             }
             if (stamps.isEmpty()) {
@@ -1945,6 +1953,7 @@ class OverlayService : Service() {
                 .joinToString("\n")
             rememberComicPage(pageFingerprint, rememberedText.ifBlank { pageText }, stamps)
             rememberComicContext(rememberedText.ifBlank { pageText }, stamps, cacheKey.bookId)
+            app.comicStampCache.addRecentCastPage(cacheKey.bookId, stamps.flatMap { listOf(it.speaker, it.listener) })
             showComicStamps(stamps)
             engine.finishComic(
                 original = rememberedText.ifBlank { pageText },
@@ -2082,9 +2091,10 @@ class OverlayService : Service() {
         val app = application as GrokBookReaderApp
         val context = ComicPageContext.format(
             source = source,
-            translated = stamps.joinToString("\n") { it.translatedText },
+            translated = stamps.joinToString("\n") { ComicSpeakers.annotateContextLine(it.speaker, it.listener, it.translatedText) },
         )
         app.comicStampCache.setLastContext(bookId, context)
+
         if (activeComicBookId(app) == bookId) lastComicContext = context
     }
 

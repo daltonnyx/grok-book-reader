@@ -79,6 +79,10 @@ data class ComicStamp(
     val textColor: Int,
     val originalLineHeightPx: Int = 0,
     val angleDegrees: Float = 0f,
+    /** v54: who speaks this bubble and who is addressed ("" when not returned). */
+    val speaker: String = "",
+    val listener: String = "",
+    val speakerConfidence: Double? = null,
 )
 
 data class ComicBubbleColors(
