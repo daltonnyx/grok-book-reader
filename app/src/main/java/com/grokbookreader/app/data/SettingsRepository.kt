@@ -76,6 +76,7 @@ class SettingsRepository(context: Context) {
                 KEY_MAX_MEMORY_PROMPT_CHARS,
                 ReaderSettings.DEFAULT_MAX_MEMORY_PROMPT_CHARS,
             ),
+            maxRelationships = prefs.getInt(KEY_MAX_RELATIONSHIPS, ReaderSettings.DEFAULT_MAX_RELATIONSHIPS),
             readerMode = enumOrDefault(prefs.getString(KEY_READER_MODE, null), ReaderMode.AUDIO),
             comicUseVisionContext = if (prefs.contains(KEY_COMIC_VISION)) {
                 prefs.getBoolean(KEY_COMIC_VISION, true)
@@ -132,6 +133,7 @@ class SettingsRepository(context: Context) {
             .putInt(KEY_EARLY_TURN_LEAD, safe.earlyTurnLeadSeconds)
             .putInt(KEY_MAX_GLOSSARY_TERMS, safe.maxGlossaryTerms)
             .putInt(KEY_MAX_MEMORY_PROMPT_CHARS, safe.maxMemoryPromptChars)
+            .putInt(KEY_MAX_RELATIONSHIPS, safe.maxRelationships)
             .putString(KEY_READER_MODE, safe.readerMode.name)
             .putBoolean(KEY_COMIC_VISION, safe.comicUseVisionContext)
             .putString(KEY_COMIC_DIRECTION, safe.comicReadingDirection.name)
@@ -177,6 +179,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_EARLY_TURN_LEAD = "early_turn_lead_seconds"
         private const val KEY_MAX_GLOSSARY_TERMS = "max_glossary_terms"
         private const val KEY_MAX_MEMORY_PROMPT_CHARS = "max_memory_prompt_chars"
+        private const val KEY_MAX_RELATIONSHIPS = "max_relationships"
         private const val KEY_READER_MODE = "reader_mode"
         private const val KEY_COMIC_VISION = "comic_use_vision_context"
         private const val KEY_COMIC_DIRECTION = "comic_reading_direction"

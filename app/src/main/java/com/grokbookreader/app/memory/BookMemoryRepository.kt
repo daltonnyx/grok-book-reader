@@ -45,6 +45,7 @@ class BookMemoryRepository(
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val idFactory: () -> String = { UUID.randomUUID().toString() },
     private val maxGlossaryTerms: () -> Int = { BookMemoryLimits.DEFAULT_MAX_GLOSSARY },
+    private val maxRelationships: () -> Int = { RelationshipRules.DEFAULT_MAX_RELATIONSHIPS },
     private val onProfileDeleted: (String) -> Unit = {},
 ) {
     private val mutex = Mutex()
@@ -111,7 +112,7 @@ class BookMemoryRepository(
     @Synchronized
     fun mutate(profileId: String, transform: (BookProfile) -> BookProfile) {
         updateProfile(profileId) { current ->
-            BookMemoryMerger.enforceCaps(transform(current), maxGlossaryTerms()).copy(updatedAtMs = clock())
+            BookMemoryMerger.enforceCaps(transform(current), maxGlossaryTerms(), maxRelationships()).copy(updatedAtMs = clock())
         }
     }
 
@@ -119,7 +120,7 @@ class BookMemoryRepository(
     fun enforceGlossaryCaps() {
         val snapshot = _snapshot.value
         val capped = snapshot.profiles.map { profile ->
-            BookMemoryMerger.enforceCaps(profile, maxGlossaryTerms())
+            BookMemoryMerger.enforceCaps(profile, maxGlossaryTerms(), maxRelationships())
         }
         if (capped != snapshot.profiles) {
             publish(snapshot.copy(profiles = capped))
@@ -143,6 +144,7 @@ class BookMemoryRepository(
                     clock(),
                     maxGlossaryTerms(),
                     sourceText,
+                    maxRelationships(),
                 )
                 updateProfile(profileId) { merged }
                 merged

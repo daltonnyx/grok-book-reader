@@ -26,6 +26,7 @@ import com.grokbookreader.app.memory.GlossaryRewritePrompt
 import com.grokbookreader.app.network.GrokApiClient
 import com.grokbookreader.app.translation.ReadingContext
 import com.grokbookreader.app.translation.TextChunker
+import com.grokbookreader.app.memory.RelationshipRules
 import com.grokbookreader.app.translation.CodeSpeechGuard
 import com.grokbookreader.app.translation.InlineCode
 import com.grokbookreader.app.translation.UnspeakableBlockDetector
@@ -763,15 +764,17 @@ class ReaderEngine(
         requireAuth(settings.authMode)
         val pageText = bubbles.joinToString("\n") { it.sourceText }
         val target = currentStatsTarget()
+        val comicContext = previousContext?.trim()?.ifBlank { null } ?: lastComicSource.ifBlank { null }
+        // v53: relationship pairs for characters on this page or speaking on the previous page.
         val bookMemory = BookMemoryPrompt.formatBookMemoryForPrompt(
             bookMemoryRepository.activeProfile(),
             settings.targetLanguage,
             settings.maxMemoryPromptChars,
+            relationships = RelationshipRules.selectForPage(bookMemoryRepository.activeProfile(), pageText, comicContext),
         )
         val mandatory = BookMemoryPrompt.formatMandatoryGlossary(
             BookMemoryPrompt.matchTermsForPage(bookMemoryRepository.activeProfile(), pageText),
         )
-        val comicContext = previousContext?.trim()?.ifBlank { null } ?: lastComicSource.ifBlank { null }
         return withContext(Dispatchers.IO) {
             var usedVision = !imageDataUri.isNullOrBlank()
             val result = try {
@@ -947,6 +950,12 @@ class ReaderEngine(
                     bookMemoryRepository.activeProfile(),
                     settings.targetLanguage,
                     settings.maxMemoryPromptChars,
+                    relationships = RelationshipRules.selectForPage(
+                        bookMemoryRepository.activeProfile(),
+                        pageText,
+                        listOf(readingContext.previousOriginalTail, readingContext.previousTranslatedTail)
+                            .filter { it.isNotBlank() }.joinToString("\n").ifBlank { null },
+                    ),
                 ),
                 mandatoryGlossary = BookMemoryPrompt.formatMandatoryGlossary(
                     BookMemoryPrompt.matchTermsForPage(bookMemoryRepository.activeProfile(), pageText),

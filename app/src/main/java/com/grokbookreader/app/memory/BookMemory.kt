@@ -36,10 +36,12 @@ data class BookProfile(
     val summaryLocked: Boolean = false,
     val customTranslationRule: String = "",
     val userGlossaryRevision: Long = 0L,
+    val relationships: List<RelationshipEntry> = emptyList(),
 ) {
     val hasMemory: Boolean
         get() = glossary.isNotEmpty() ||
             charactersAndAddress.isNotEmpty() ||
+            relationships.isNotEmpty() ||
             toneAndStyle.isNotBlank() ||
             rollingSummary.isNotBlank() ||
             customTranslationRule.isNotBlank()
@@ -47,6 +49,7 @@ data class BookProfile(
     fun cleared(nowMs: Long = System.currentTimeMillis()): BookProfile = copy(
         glossary = emptyList(),
         charactersAndAddress = emptyList(),
+        relationships = emptyList(),
         toneAndStyle = "",
         rollingSummary = "",
         pagesProcessed = 0,
@@ -71,6 +74,7 @@ data class BookMemoryUpdate(
     val characterUpdates: List<CharacterNote> = emptyList(),
     val toneAndStyle: String = "",
     val rollingSummary: String = "",
+    val relationshipUpdates: List<RelationshipEntry> = emptyList(),
 )
 
 object BookMemoryLimits {
@@ -128,6 +132,7 @@ object BookMemoryJson {
                 characterUpdates = readCharacters(root.optJSONArray("characterUpdates")),
                 toneAndStyle = root.optString("toneAndStyle").trim(),
                 rollingSummary = root.optString("rollingSummary").trim(),
+                relationshipUpdates = readRelationships(root.optJSONArray("relationshipUpdates")),
             )
         }.getOrNull()
     }
@@ -158,11 +163,28 @@ object BookMemoryJson {
                     .put("updatedAtMs", note.updatedAtMs.coerceAtLeast(0L)),
             )
         }
+        val relationships = JSONArray()
+        profile.relationships.forEach { rel ->
+            relationships.put(
+                JSONObject()
+                    .put("from", rel.from)
+                    .put("to", rel.to)
+                    .put("relation", rel.relation)
+                    .put("ageOrStatus", rel.ageOrStatus)
+                    .put("fromSelf", rel.fromSelf)
+                    .put("fromCallsTo", rel.fromCallsTo)
+                    .put("userEdited", rel.userEdited)
+                    .put("seenCount", rel.seenCount.coerceAtLeast(1))
+                    .put("updatedAtMs", rel.updatedAtMs.coerceAtLeast(0L))
+                    .put("since", rel.since),
+            )
+        }
         return JSONObject()
             .put("id", profile.id)
             .put("title", profile.title)
             .put("glossary", glossary)
             .put("charactersAndAddress", characters)
+            .put("relationships", relationships)
             .put("toneAndStyle", profile.toneAndStyle)
             .put("rollingSummary", profile.rollingSummary)
             .put("pagesProcessed", profile.pagesProcessed)
@@ -182,6 +204,7 @@ object BookMemoryJson {
             title = title,
             glossary = readGlossary(json.optJSONArray("glossary")),
             charactersAndAddress = readCharacters(json.optJSONArray("charactersAndAddress")),
+            relationships = readRelationships(json.optJSONArray("relationships")),
             toneAndStyle = json.optString("toneAndStyle"),
             rollingSummary = json.optString("rollingSummary"),
             pagesProcessed = json.optInt("pagesProcessed", 0).coerceAtLeast(0),
@@ -237,6 +260,32 @@ object BookMemoryJson {
         }
     }
 
+    private fun readRelationships(array: JSONArray?): List<RelationshipEntry> {
+        if (array == null) return emptyList()
+        val out = LinkedHashMap<String, RelationshipEntry>()
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val from = item.optString("from").trim()
+            val to = item.optString("to").trim()
+            if (from.isBlank() || to.isBlank()) continue
+            val rel = RelationshipEntry(
+                from = from,
+                to = to,
+                relation = item.optString("relation").trim(),
+                ageOrStatus = item.optString("ageOrStatus").trim(),
+                fromSelf = item.optString("fromSelf").trim(),
+                fromCallsTo = item.optString("fromCallsTo").trim(),
+                userEdited = item.optBoolean("userEdited", false),
+                seenCount = item.optInt("seenCount", 1).coerceAtLeast(1),
+                updatedAtMs = item.optLong("updatedAtMs", 0L).coerceAtLeast(0L),
+                since = item.optString("since").trim(),
+            )
+            val old = out[rel.key()]
+            if (old == null || (!old.userEdited && rel.userEdited)) out[rel.key()] = rel
+        }
+        return out.values.toList()
+    }
+
     private fun stripFence(raw: String): String {
         var text = raw.trim()
         if (text.startsWith("```")) {
@@ -256,6 +305,7 @@ object BookMemoryMerger {
         nowMs: Long,
         maxGlossaryTerms: Int = BookMemoryLimits.DEFAULT_MAX_GLOSSARY,
         sourceText: String = "",
+        maxRelationships: Int = RelationshipRules.DEFAULT_MAX_RELATIONSHIPS,
     ): BookProfile {
         val nextPage = profile.pagesProcessed + 1
         val glossary = mergeGlossary(
@@ -266,6 +316,14 @@ object BookMemoryMerger {
             sourceText = sourceText,
         )
         val characters = mergeCharacters(profile.charactersAndAddress, update.characterUpdates)
+        val relationships = RelationshipRules.merge(
+            existing = profile.relationships,
+            updates = update.relationshipUpdates,
+            characters = characters,
+            maxRelationships = maxRelationships,
+            nowMs = nowMs,
+            page = nextPage,
+        )
         val tone = when {
             profile.toneLocked -> profile.toneAndStyle
             update.toneAndStyle.isNotBlank() -> update.toneAndStyle.trim()
@@ -279,6 +337,7 @@ object BookMemoryMerger {
         return profile.copy(
             glossary = glossary,
             charactersAndAddress = characters,
+            relationships = relationships,
             toneAndStyle = tone,
             rollingSummary = summary,
             pagesProcessed = profile.pagesProcessed + 1,
@@ -378,9 +437,11 @@ object BookMemoryMerger {
     fun enforceCaps(
         profile: BookProfile,
         maxGlossaryTerms: Int = BookMemoryLimits.DEFAULT_MAX_GLOSSARY,
+        maxRelationships: Int = RelationshipRules.DEFAULT_MAX_RELATIONSHIPS,
     ): BookProfile = profile.copy(
         glossary = capGlossary(profile.glossary, maxGlossaryTerms, currentPage = profile.pagesProcessed),
         charactersAndAddress = capCharacters(profile.charactersAndAddress),
+        relationships = RelationshipRules.cap(profile.relationships, maxRelationships),
     )
 
     fun capGlossary(
@@ -514,10 +575,15 @@ object BookMemoryPrompt {
         profile: BookProfile?,
         targetLanguage: String,
         maxPromptChars: Int = BookMemoryLimits.MAX_PROMPT_CHARS,
+        relationships: List<RelationshipEntry> = emptyList(),
     ): String {
         if (profile == null || !profile.hasMemory) return ""
         val targetName = LanguageCatalog.languageName(targetLanguage)
         val cap = maxPromptChars.coerceAtLeast(1)
+        val relationshipBlock = RelationshipRules.formatBlock(
+            relationships,
+            (cap * RelationshipRules.PROMPT_SHARE).toInt(),
+        )
         val glossary = prioritizeGlossary(profile.glossary)
         val characters = prioritizeCharacters(profile.charactersAndAddress)
         val header = buildString {
@@ -555,11 +621,13 @@ object BookMemoryPrompt {
                 append('\n')
             }
         }
-        val combined = (required + optional).trim()
+        // Relationships are already bounded to their share; optional memory yields space to them.
+        val combined = (required + relationshipBlock + optional).trim()
         if (combined.length <= cap) return combined
-        if (required.trim().length >= cap) return required.trim().take(cap).trimEnd()
-        val room = cap - required.length
-        return (required + optional.take(room)).trim().take(cap).trimEnd()
+        val kept = (required + relationshipBlock).trim()
+        if (kept.length >= cap) return kept.take(cap).trimEnd()
+        val room = cap - (required + relationshipBlock).length
+        return (required + relationshipBlock + optional.take(room)).trim().take(cap).trimEnd()
     }
 
     fun prioritizeGlossary(entries: List<GlossaryEntry>): List<GlossaryEntry> {
@@ -722,7 +790,7 @@ object BookMemoryExtractorPrompt {
             append(sourceName)
             append(" into ")
             append(targetName)
-            append(". Return ONLY a JSON object with keys glossaryUpdates, characterUpdates, toneAndStyle, and rollingSummary. ")
+            append(". Return ONLY a JSON object with keys glossaryUpdates, characterUpdates, relationshipUpdates, toneAndStyle, and rollingSummary. ")
             append("Include only new or refined entries. ")
             append("Add a glossary term or character ONLY when it is genuinely recurring, domain-specific, a proper noun, or ambiguous, and locking its translation is necessary for consistency across the book. ")
             append("Do NOT extract common everyday vocabulary, ordinary verbs or adjectives, or one-off words that appear only once and need no locked translation. ")
@@ -735,6 +803,11 @@ object BookMemoryExtractorPrompt {
             append(". ")
             append("When the dialogue, narration, or translation makes it clear, record each character's apparent or relative age or peer group in addressStyle, for example \"same-age peer of X\" or \"elder/teacher\", together with the character-to-character forms of address and register used between those speakers. ")
             append("Do not invent an older, younger, or higher-status relationship without evidence; same-age classmates, friends, and rivals should be recorded as peers. ")
+            append("relationshipUpdates is an array of directed pairs actually shown on this page, each with from and to (character names as in characterUpdates), relation (short, e.g. rivals, older brother, teacher, lovers), optional ageOrStatus (e.g. same age, from is older, from is subordinate), fromSelf (how from refers to themself when talking to to) and fromCallsTo (how from addresses or refers to to), both exactly as used in the ")
+            append(targetName)
+            append(" translation or dialogue, and optional since (brief note when the relationship or forms changed). ")
+            append("Record both directions when both speak. Use only clearly named characters; skip unknown or generic speakers. ")
+            append("When a pair's relationship or forms of address change in the story (for example strangers become friends, or a confession), return the new forms with a short since note instead of the old ones. ")
             append("toneAndStyle is one or two concise sentences about genre, register, narrator voice, and translation style, and should change only if clearer. ")
             append("rollingSummary is three to five concise sentences of key context. ")
             append("Do not add markdown or commentary.")
@@ -763,6 +836,12 @@ object BookMemoryExtractorPrompt {
             append(targetName)
             append("\n\nCurrent book memory:\n")
             append(memory)
+            if (profile.relationships.isNotEmpty()) {
+                append("\nKnown relationships:\n")
+                RelationshipRules.prioritize(profile.relationships).take(40).forEach {
+                    append("- ").append(RelationshipRules.formatLine(it)).append('\n')
+                }
+            }
             append("\n\nNewly translated page source (")
             append(sourceName)
             append("):\n")

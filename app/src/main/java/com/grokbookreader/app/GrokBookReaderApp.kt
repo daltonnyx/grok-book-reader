@@ -58,6 +58,7 @@ class GrokBookReaderApp : Application() {
         bookMemoryRepository = BookMemoryRepository(
             persistence = SharedPreferencesBookMemoryPersistence(this),
             maxGlossaryTerms = { settingsRepository.current().maxGlossaryTerms },
+            maxRelationships = { settingsRepository.current().maxRelationships },
             onProfileDeleted = { profileId ->
                 bookPageStore.clearBookPages(profileId)
                 comicStampCache.clearBook(profileId)

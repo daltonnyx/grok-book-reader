@@ -17,6 +17,10 @@ object ReaderSettings {
     const val MAX_MAX_MEMORY_PROMPT_CHARS = 5000
     const val MAX_MEMORY_PROMPT_CHARS_STEP = 500
     const val DEFAULT_MAX_MEMORY_PROMPT_CHARS = 5000
+    const val MIN_MAX_RELATIONSHIPS = 10
+    const val MAX_MAX_RELATIONSHIPS = 60
+    const val MAX_RELATIONSHIPS_STEP = 5
+    const val DEFAULT_MAX_RELATIONSHIPS = 60
     const val MIN_COMIC_BUBBLE_OPACITY = 0.30f
     const val MAX_COMIC_BUBBLE_OPACITY = 1.0f
     const val DEFAULT_COMIC_BUBBLE_OPACITY = 1.0f
@@ -37,6 +41,12 @@ object ReaderSettings {
         val clamped = value.coerceIn(MIN_MAX_GLOSSARY_TERMS, MAX_MAX_GLOSSARY_TERMS)
         val stepped = ((clamped + MAX_GLOSSARY_TERMS_STEP / 2) / MAX_GLOSSARY_TERMS_STEP) * MAX_GLOSSARY_TERMS_STEP
         return stepped.coerceIn(MIN_MAX_GLOSSARY_TERMS, MAX_MAX_GLOSSARY_TERMS)
+    }
+
+    fun sanitizeMaxRelationships(value: Int): Int {
+        val clamped = value.coerceIn(MIN_MAX_RELATIONSHIPS, MAX_MAX_RELATIONSHIPS)
+        val stepped = ((clamped + MAX_RELATIONSHIPS_STEP / 2) / MAX_RELATIONSHIPS_STEP) * MAX_RELATIONSHIPS_STEP
+        return stepped.coerceIn(MIN_MAX_RELATIONSHIPS, MAX_MAX_RELATIONSHIPS)
     }
 
     fun sanitizeMaxMemoryPromptChars(value: Int): Int {
@@ -62,6 +72,7 @@ object ReaderSettings {
         speechSpeed = settings.speechSpeed.coerceIn(0.7f, 1.5f),
         maxGlossaryTerms = sanitizeMaxGlossaryTerms(settings.maxGlossaryTerms),
         maxMemoryPromptChars = sanitizeMaxMemoryPromptChars(settings.maxMemoryPromptChars),
+        maxRelationships = sanitizeMaxRelationships(settings.maxRelationships),
         comicBubbleOpacity = sanitizeComicBubbleOpacity(settings.comicBubbleOpacity),
     )
 }

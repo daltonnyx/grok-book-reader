@@ -392,6 +392,22 @@ fun SettingsScreen(
             steps = 17,
         )
         Text(
+            "Max relationships per book: " + settings.maxRelationships,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            "Character pairs with their forms of address. User-edited pairs are kept first when the cap is reached.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Slider(
+            value = settings.maxRelationships.toFloat(),
+            onValueChange = { value ->
+                onSettingsChange { it.copy(maxRelationships = ReaderSettings.sanitizeMaxRelationships(value.toInt())) }
+            },
+            valueRange = ReaderSettings.MIN_MAX_RELATIONSHIPS.toFloat()..ReaderSettings.MAX_MAX_RELATIONSHIPS.toFloat(),
+            steps = 9,
+        )
+        Text(
             "Max Book Memory prompt length: ${settings.maxMemoryPromptChars} characters",
             fontWeight = FontWeight.SemiBold,
         )

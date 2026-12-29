@@ -58,6 +58,8 @@ import com.grokbookreader.app.memory.BookMemoryUpdate
 import com.grokbookreader.app.memory.BookProfile
 import com.grokbookreader.app.memory.CharacterNote
 import com.grokbookreader.app.memory.GlossaryEntry
+import com.grokbookreader.app.memory.RelationshipEntry
+import com.grokbookreader.app.memory.RelationshipRules
 import com.grokbookreader.app.memory.GlossaryRewriteApplier
 import com.grokbookreader.app.memory.RewritePreviewItem
 import kotlinx.coroutines.launch
@@ -256,6 +258,28 @@ fun BookMemoryScreen(
                                     charactersAndAddress = current.charactersAndAddress.filterNot {
                                         it.name.equals(name, ignoreCase = true)
                                     },
+                                    userGlossaryRevision = current.userGlossaryRevision + 1,
+                                )
+                            }
+                        },
+                        onSaveRelationship = { original, updated ->
+                            repository.mutate(selected.id) { current ->
+                                val now = System.currentTimeMillis()
+                                val stamped = updated.copy(userEdited = true, updatedAtMs = now)
+                                val key = RelationshipRules.pairKey(original.from, original.to)
+                                val without = current.relationships.filterNot {
+                                    it.key() == key || it.key() == stamped.key()
+                                }
+                                current.copy(
+                                    relationships = without + stamped,
+                                    userGlossaryRevision = current.userGlossaryRevision + 1,
+                                )
+                            }
+                        },
+                        onDeleteRelationship = { rel ->
+                            repository.mutate(selected.id) { current ->
+                                current.copy(
+                                    relationships = current.relationships.filterNot { it.key() == rel.key() },
                                     userGlossaryRevision = current.userGlossaryRevision + 1,
                                 )
                             }
@@ -619,6 +643,8 @@ private fun GlossaryCastPane(
     onSaveCharacter: (CharacterNote) -> Unit,
     onDeleteCharacter: (String) -> Unit,
     onAddCharacter: (CharacterNote) -> Unit,
+    onSaveRelationship: (RelationshipEntry, RelationshipEntry) -> Unit = { _, _ -> },
+    onDeleteRelationship: (RelationshipEntry) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     var sourceTerm by remember(profile.id) { mutableStateOf("") }
@@ -631,6 +657,8 @@ private fun GlossaryCastPane(
     var selectedCharacters by remember(profile.id) { mutableStateOf(setOf<String>()) }
     var editingGlossary by remember(profile.id) { mutableStateOf<String?>(null) }
     var editingCharacter by remember(profile.id) { mutableStateOf<String?>(null) }
+    var editingRelationship by remember(profile.id) { mutableStateOf<String?>(null) }
+    var addingRelationship by remember(profile.id) { mutableStateOf(false) }
     var rewriteOpen by remember(profile.id) { mutableStateOf(false) }
     var instruction by remember(profile.id) { mutableStateOf("") }
     var saveRule by remember(profile.id) { mutableStateOf(false) }
@@ -746,6 +774,56 @@ private fun GlossaryCastPane(
                     onExpandedChange = { open -> editingCharacter = if (open) note.name else null },
                     onSave = onSaveCharacter,
                     onDelete = { onDeleteCharacter(note.name) },
+                )
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Relationships (" + profile.relationships.size + ")",
+                        modifier = Modifier.weight(1f),
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(
+                        onClick = { addingRelationship = !addingRelationship },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) { Text(if (addingRelationship) "Close" else "+ Add", maxLines = 1) }
+                }
+            }
+            if (addingRelationship) {
+                item {
+                    RelationshipEditor(
+                        entry = RelationshipEntry(from = "", to = ""),
+                        characters = profile.charactersAndAddress.map { it.name },
+                        isNew = true,
+                        onSave = { updated ->
+                            onSaveRelationship(updated, updated)
+                            addingRelationship = false
+                        },
+                        onDelete = null,
+                    )
+                }
+            }
+            items(RelationshipRules.alphabetical(profile.relationships), key = { "r-" + it.key() }) { rel ->
+                RelationshipRow(
+                    entry = rel,
+                    characters = profile.charactersAndAddress.map { it.name },
+                    expanded = editingRelationship == rel.key(),
+                    onExpandedChange = { open -> editingRelationship = if (open) rel.key() else null },
+                    onSave = { updated ->
+                        onSaveRelationship(rel, updated)
+                        editingRelationship = null
+                    },
+                    onDelete = {
+                        onDeleteRelationship(rel)
+                        editingRelationship = null
+                    },
                 )
             }
         }
@@ -1038,6 +1116,137 @@ private fun CharacterEditor(
                     ) { Text("Save") }
                     OutlinedButton(onClick = onDelete) { Text("Delete") }
                 }
+            }
+        }
+    }
+}
+
+
+@Composable
+internal fun RelationshipRow(
+    entry: RelationshipEntry,
+    characters: List<String>,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    onSave: (RelationshipEntry) -> Unit,
+    onDelete: () -> Unit,
+) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        entry.from + " → " + entry.to + if (entry.relation.isNotBlank()) " · " + entry.relation else "",
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val forms = listOfNotNull(
+                        entry.ageOrStatus.takeIf { it.isNotBlank() },
+                        entry.fromSelf.takeIf { it.isNotBlank() }?.let { "self “" + it + "”" },
+                        entry.fromCallsTo.takeIf { it.isNotBlank() }?.let { "calls “" + it + "”" },
+                        entry.since.takeIf { it.isNotBlank() },
+                    ).joinToString(" · ")
+                    if (forms.isNotBlank()) {
+                        Text(forms, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (entry.userEdited) {
+                        Text("Locked", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                TextButton(
+                    onClick = { onExpandedChange(!expanded) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) { Text(if (expanded) "Close" else "Edit") }
+            }
+            if (expanded) {
+                RelationshipEditor(entry, characters, isNew = false, onSave = onSave, onDelete = onDelete)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun RelationshipEditor(
+    entry: RelationshipEntry,
+    characters: List<String>,
+    isNew: Boolean,
+    onSave: (RelationshipEntry) -> Unit,
+    onDelete: (() -> Unit)?,
+) {
+    var from by remember(entry.key(), isNew) { mutableStateOf(entry.from) }
+    var to by remember(entry.key(), isNew) { mutableStateOf(entry.to) }
+    var relation by remember(entry.key(), isNew) { mutableStateOf(entry.relation) }
+    var age by remember(entry.key(), isNew) { mutableStateOf(entry.ageOrStatus) }
+    var self by remember(entry.key(), isNew) { mutableStateOf(entry.fromSelf) }
+    var calls by remember(entry.key(), isNew) { mutableStateOf(entry.fromCallsTo) }
+    val content: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                CharacterPicker("From", from, characters, Modifier.weight(1f)) { from = it }
+                Text("→")
+                CharacterPicker("To", to, characters, Modifier.weight(1f)) { to = it }
+            }
+            OutlinedTextField(relation, { relation = it }, label = { Text("Relation") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            OutlinedTextField(age, { age = it }, label = { Text("Age / status") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(self, { self = it }, label = { Text("Self term") }, modifier = Modifier.weight(1f), singleLine = true)
+                OutlinedTextField(calls, { calls = it }, label = { Text("Calls them") }, modifier = Modifier.weight(1f), singleLine = true)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    enabled = from.isNotBlank() && to.isNotBlank() && !from.trim().equals(to.trim(), ignoreCase = true),
+                    onClick = {
+                        onSave(
+                            entry.copy(
+                                from = from.trim(),
+                                to = to.trim(),
+                                relation = relation.trim(),
+                                ageOrStatus = age.trim(),
+                                fromSelf = self.trim(),
+                                fromCallsTo = calls.trim(),
+                                userEdited = true,
+                            ),
+                        )
+                    },
+                ) { Text(if (isNew) "Add" else "Save") }
+                if (onDelete != null) OutlinedButton(onClick = onDelete) { Text("Delete") }
+            }
+        }
+    }
+    if (isNew) Card(Modifier.fillMaxWidth()) { Box(Modifier.padding(10.dp)) { content() } } else content()
+}
+
+@Composable
+private fun CharacterPicker(
+    label: String,
+    value: String,
+    characters: List<String>,
+    modifier: Modifier = Modifier,
+    onChange: (String) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onChange,
+            label = { Text(label) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            trailingIcon = {
+                if (characters.isNotEmpty()) {
+                    IconButton(onClick = { open = true }) {
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = "Pick " + label)
+                    }
+                }
+            },
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            characters.sortedBy { it.lowercase() }.forEach { name ->
+                DropdownMenuItem(text = { Text(name) }, onClick = {
+                    onChange(name)
+                    open = false
+                })
             }
         }
     }

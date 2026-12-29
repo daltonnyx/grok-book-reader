@@ -57,6 +57,7 @@ data class AppSettings(
     val earlyTurnLeadSeconds: Int = ReaderSettings.DEFAULT_EARLY_TURN_LEAD_SECONDS,
     val maxGlossaryTerms: Int = ReaderSettings.DEFAULT_MAX_GLOSSARY_TERMS,
     val maxMemoryPromptChars: Int = ReaderSettings.DEFAULT_MAX_MEMORY_PROMPT_CHARS,
+    val maxRelationships: Int = ReaderSettings.DEFAULT_MAX_RELATIONSHIPS,
     val readerMode: ReaderMode = ReaderMode.AUDIO,
     val comicUseVisionContext: Boolean = true,
     val comicReadingDirection: ComicReadingDirection = ComicReadingDirection.AUTO,
