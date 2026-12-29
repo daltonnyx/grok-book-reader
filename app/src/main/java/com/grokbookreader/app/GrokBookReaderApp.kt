@@ -70,6 +70,16 @@ class GrokBookReaderApp : Application() {
         errorLogRepository = ErrorLogRepository(
             FileErrorLogPersistence(java.io.File(filesDir, ErrorLogRepository.FILE_NAME)),
         )
+        grokApiClient.reasoningEfforts = { settingsRepository.current().reasoningEfforts }
+        grokApiClient.onReasoningRetry = { model, endpoint, errorBody ->
+            errorLogRepository.record(
+                source = com.grokbookreader.app.errors.ErrorLogSource.TRANSLATION,
+                message = model + " rejected the reasoning effort; retried once without it.",
+                endpoint = endpoint,
+                httpStatus = 400,
+                rawBody = errorBody,
+            )
+        }
         readerEngine = ReaderEngine(
             this,
             settingsRepository,

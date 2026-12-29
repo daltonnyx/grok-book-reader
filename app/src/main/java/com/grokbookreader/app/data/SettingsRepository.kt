@@ -35,6 +35,7 @@ class SettingsRepository(context: Context) {
             sourceLanguage = prefs.getString(KEY_SOURCE, "en") ?: "en",
             targetLanguage = prefs.getString(KEY_TARGET, "vi") ?: "vi",
             translationModel = prefs.getString(KEY_MODEL, "grok-4.20-non-reasoning") ?: "grok-4.20-non-reasoning",
+            reasoningEfforts = com.grokbookreader.app.network.ReasoningEffort.decode(prefs.getString(KEY_REASONING_EFFORTS, null)),
             voiceId = prefs.getString(KEY_VOICE, "eve") ?: "eve",
             speechSpeed = prefs.getFloat(KEY_SPEED, 1.0f).coerceIn(0.7f, 1.5f),
             captureMode = mode,
@@ -109,6 +110,7 @@ class SettingsRepository(context: Context) {
             .putString(KEY_SOURCE, safe.sourceLanguage)
             .putString(KEY_TARGET, safe.targetLanguage)
             .putString(KEY_MODEL, safe.translationModel)
+            .putString(KEY_REASONING_EFFORTS, com.grokbookreader.app.network.ReasoningEffort.encode(safe.reasoningEfforts))
             .putString(KEY_VOICE, safe.voiceId)
             .putFloat(KEY_SPEED, safe.speechSpeed)
             .putString(KEY_CAPTURE, safe.captureMode.name)
@@ -155,6 +157,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_SOURCE = "source_language"
         private const val KEY_TARGET = "target_language"
         private const val KEY_MODEL = "translation_model"
+        private const val KEY_REASONING_EFFORTS = "reasoning_efforts_by_model"
         private const val KEY_VOICE = "voice_id"
         private const val KEY_SPEED = "speech_speed"
         private const val KEY_CAPTURE = "capture_mode"

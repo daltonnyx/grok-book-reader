@@ -54,6 +54,7 @@ object LanguageCatalog {
     val translationModels: List<String> = listOf(
         "grok-4.20-non-reasoning",
         "grok-4.20-0309-non-reasoning",
+        "grok-4.3",
         "grok-4.5",
         "grok-4.6",
         "grok-4.7",

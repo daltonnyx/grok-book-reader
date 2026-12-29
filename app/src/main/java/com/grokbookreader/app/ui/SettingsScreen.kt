@@ -166,6 +166,20 @@ fun SettingsScreen(
             label = { Text("Custom model id") },
             singleLine = true,
         )
+        val reasoningLevels = com.grokbookreader.app.network.ReasoningEffort.supportedLevels(settings.translationModel)
+        if (reasoningLevels.isNotEmpty()) {
+            val selectedModel = settings.translationModel
+            DropdownField(
+                label = "Reasoning effort",
+                value = com.grokbookreader.app.network.ReasoningEffort.effective(selectedModel, settings.reasoningEfforts).orEmpty(),
+                options = reasoningLevels.map { it to it },
+                onSelect = { effort ->
+                    onSettingsChange {
+                        it.copy(reasoningEfforts = com.grokbookreader.app.network.ReasoningEffort.withChoice(it.reasoningEfforts, selectedModel, effort))
+                    }
+                },
+            )
+        }
         DropdownField(
             label = "Grok voice",
             value = voices.firstOrNull { it.voiceId == settings.voiceId }?.let { "${it.name} (${it.voiceId})" }

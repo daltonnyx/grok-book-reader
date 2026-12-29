@@ -11,6 +11,7 @@ import com.grokbookreader.app.usage.XaiUsageParser
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
@@ -69,6 +70,43 @@ class GrokApiClient(
     private val http: OkHttpClient = defaultClient(),
     private val baseUrl: String = BASE_URL,
 ) {
+    /** Supplies the user's per-model reasoning effort choices. */
+    @Volatile
+    var reasoningEfforts: () -> Map<String, String> = { emptyMap() }
+    /** Called when a request had to be retried without its reasoning effort. */
+    @Volatile
+    var onReasoningRetry: ((model: String, endpoint: String, errorBody: String) -> Unit)? = null
+
+    private fun executeTranslation(original: Request, payload: JSONObject, endpoint: String, responses: Boolean): Response {
+        val model = payload.optString("model")
+        val effort = ReasoningEffort.effective(model, reasoningEfforts())
+        val bodyPayload = JSONObject(payload.toString())
+        if (effort != null) {
+            if (responses) {
+                bodyPayload.put("reasoning", JSONObject().put("effort", effort))
+            } else {
+                bodyPayload.put("reasoning_effort", effort)
+            }
+        }
+        val client = if (effort != null && http.readTimeoutMillis in 1 until REASONING_READ_TIMEOUT_MS) {
+            http.newBuilder().readTimeout(REASONING_READ_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS).build()
+        } else {
+            http
+        }
+        val request = original.newBuilder().post(bodyPayload.toString().toRequestBody(JSON)).build()
+        val response = client.newCall(request).execute()
+        if (effort == null || response.code != 400) return response
+        val errorBody = response.peekBody(64 * 1024L).string()
+        if (!ReasoningEffort.isReasoningError(response.code, errorBody)) return response
+        response.close()
+        runCatching { onReasoningRetry?.invoke(model, endpoint, errorBody) }
+        payload.remove("reasoning")
+        payload.remove("reasoning_effort")
+        val retry = original.newBuilder().post(payload.toString().toRequestBody(JSON)).build()
+        return client.newCall(retry).execute()
+    }
+
+
     fun testConnection(
         token: String,
         authMode: AuthMode,
@@ -300,7 +338,7 @@ class GrokApiClient(
             .header("Content-Type", "application/json")
             .post(payload.toString().toRequestBody(JSON))
             .build()
-        http.newCall(request).execute().use { response ->
+        executeTranslation(request, payload, "POST /v1/chat/completions", responses = false).use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 throw httpError("POST /v1/chat/completions", body, response.code)
@@ -437,7 +475,7 @@ class GrokApiClient(
             .post(payload.toString().toRequestBody(JSON))
             .build()
 
-        http.newCall(request).execute().use { response ->
+        executeTranslation(request, payload, "POST /v1/chat/completions", responses = false).use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 throw httpError("POST /v1/chat/completions", body, response.code)
@@ -498,7 +536,7 @@ class GrokApiClient(
             .post(payload.toString().toRequestBody(JSON))
             .build()
 
-        http.newCall(request).execute().use { response ->
+        executeTranslation(request, payload, "POST /v1/responses", responses = true).use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 throw httpError("POST /v1/responses", body, response.code)
@@ -656,7 +694,7 @@ class GrokApiClient(
             .header("Content-Type", "application/json")
             .post(payload.toString().toRequestBody(JSON))
             .build()
-        http.newCall(request).execute().use { response ->
+        executeTranslation(request, payload, endpoint, responses = !chat).use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 throw httpError(endpoint, body, response.code)
@@ -765,6 +803,7 @@ class GrokApiClient(
 
     companion object {
         const val BASE_URL = "https://api.x.ai/v1"
+        private const val REASONING_READ_TIMEOUT_MS = 180_000
         private val JSON = "application/json; charset=utf-8".toMediaType()
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()

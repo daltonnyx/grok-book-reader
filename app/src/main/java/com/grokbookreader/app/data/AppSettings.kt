@@ -66,6 +66,7 @@ data class AppSettings(
     val comicBubbleOpacity: Float = ReaderSettings.DEFAULT_COMIC_BUBBLE_OPACITY,
     val detectBookChanges: Boolean = true,
     val autoSwitchRememberedBooks: Boolean = true,
+    val reasoningEfforts: Map<String, String> = emptyMap(),
 ) {
     fun resolvedComicOcrScript(): ComicOcrScript {
         if (comicOcrScript != ComicOcrScript.AUTO) return comicOcrScript
