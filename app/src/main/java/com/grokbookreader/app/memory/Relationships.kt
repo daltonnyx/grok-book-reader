@@ -17,8 +17,25 @@ data class RelationshipEntry(
     val seenCount: Int = 1,
     val updatedAtMs: Long = 0L,
     val since: String = "",
+    /** v55: direct-dialogue sightings per self-term candidate. */
+    val selfCandidates: Map<String, Int> = emptyMap(),
+    /** v55: direct-dialogue sightings per "calls them" candidate. */
+    val callsCandidates: Map<String, Int> = emptyMap(),
+    /** v55: forms were seen at least twice in direct dialogue. */
+    val formsConfirmed: Boolean = false,
+    /** v55: short direct-address line supporting the forms. */
+    val evidence: String = "",
+    /** v55: extraction said the forms come from direct address (not persisted meaning for stored pairs). */
+    val direct: Boolean = false,
 ) {
     fun key(): String = RelationshipRules.pairKey(from, to)
+
+    fun selfConfirmed(): Boolean = userEdited || (fromSelf.isNotBlank() && (selfCandidates[RelationshipRules.norm(fromSelf)] ?: 0) >= RelationshipRules.CONFIRM_SIGHTINGS)
+    fun callsConfirmed(): Boolean = userEdited || (fromCallsTo.isNotBlank() && (callsCandidates[RelationshipRules.norm(fromCallsTo)] ?: 0) >= RelationshipRules.CONFIRM_SIGHTINGS)
+
+    /** Forms exist but are not confirmed (and not user-edited). */
+    fun hasUnconfirmedForms(): Boolean =
+        !userEdited && ((fromSelf.isNotBlank() && !selfConfirmed()) || (fromCallsTo.isNotBlank() && !callsConfirmed()))
 }
 
 object RelationshipRules {
@@ -27,6 +44,9 @@ object RelationshipRules {
 
     /** Share of the book-memory prompt cap that relationships may use. */
     const val PROMPT_SHARE = 0.25
+
+    /** Direct-dialogue sightings needed before a form is used in prompts. */
+    const val CONFIRM_SIGHTINGS = 2
 
     const val PROMPT_RULE =
         "Follow the listed forms of address exactly for these pairs; keep them consistent; " +
@@ -105,17 +125,21 @@ object RelationshipRules {
     fun alphabetical(entries: List<RelationshipEntry>): List<RelationshipEntry> =
         entries.sortedWith(compareBy({ norm(it.from) }, { norm(it.to) }))
 
-    fun formatLine(rel: RelationshipEntry): String = buildString {
+    fun formatLine(rel: RelationshipEntry, targetLanguage: String = ""): String = buildString {
         append(rel.from.trim()).append("→").append(rel.to.trim()).append(": ")
         val facts = listOf(rel.relation.trim(), rel.ageOrStatus.trim()).filter { it.isNotEmpty() }
         append(facts.joinToString(", ").ifBlank { "related" })
-        if (rel.fromSelf.isNotBlank()) append("; self \"").append(rel.fromSelf.trim()).append("\"")
-        if (rel.fromCallsTo.isNotBlank()) append(", calls \"").append(rel.fromCallsTo.trim()).append("\"")
+        val blocked = targetLanguage.isNotBlank() && AddressFormCheck.blocksPrompt(rel, targetLanguage)
+        val showSelf = rel.fromSelf.isNotBlank() && rel.selfConfirmed() && !blocked
+        val showCalls = rel.fromCallsTo.isNotBlank() && rel.callsConfirmed() && !blocked
+        if (showSelf) append("; self \"").append(rel.fromSelf.trim()).append("\"")
+        if (showCalls) append(if (showSelf) ", calls \"" else "; calls \"").append(rel.fromCallsTo.trim()).append("\"")
+        if (!showSelf && !showCalls) append("; infer forms from relation/age")
         if (rel.since.isNotBlank()) append(" (").append(rel.since.trim()).append(")")
     }
 
     /** Compact block, trimmed line by line to [maxChars]. Empty when nothing fits. */
-    fun formatBlock(entries: List<RelationshipEntry>, maxChars: Int): String {
+    fun formatBlock(entries: List<RelationshipEntry>, maxChars: Int, targetLanguage: String = ""): String {
         if (entries.isEmpty() || maxChars <= 0) return ""
         val head = "Relationships and forms of address (speaker→listener):\n"
         val tail = PROMPT_RULE + "\n"
@@ -123,7 +147,7 @@ object RelationshipRules {
         val sb = StringBuilder(head)
         var any = false
         for (rel in entries) {
-            val line = "- " + formatLine(rel) + "\n"
+            val line = "- " + formatLine(rel, targetLanguage) + "\n"
             if (sb.length + line.length + tail.length > maxChars) continue
             sb.append(line)
             any = true
@@ -131,6 +155,28 @@ object RelationshipRules {
         if (!any) return ""
         sb.append(tail)
         return sb.toString()
+    }
+
+    private fun bump(map: Map<String, Int>, form: String): Map<String, Int> {
+        if (form.isBlank()) return map
+        val key = norm(form)
+        val out = LinkedHashMap<String, Int>()
+        map.forEach { (k, v) -> out[norm(k)] = v }
+        out[key] = (out[key] ?: 0) + 1
+        return out
+    }
+
+    private fun count(map: Map<String, Int>, form: String): Int =
+        if (form.isBlank()) 0 else map[norm(form)] ?: 0
+
+    /** Candidate with the most sightings, preferring [preferred] on ties. */
+    private fun best(map: Map<String, Int>, preferred: String): Pair<String, Int>? {
+        if (map.isEmpty()) return null
+        val top = map.maxOf { it.value }
+        val pref = norm(preferred)
+        if (preferred.isNotBlank() && (map[pref] ?: 0) == top) return preferred to top
+        val key = map.entries.first { it.value == top }.key
+        return key to top
     }
 
     fun merge(
@@ -148,7 +194,10 @@ object RelationshipRules {
             // Clearly named but not yet in the cast: keep the name as written.
             return name.takeIf { !isGenericSpeaker(it) && it.length <= 60 }
         }
-        updates.forEach { incoming ->
+        updates.forEach { raw ->
+            // v55: forms count only when the model marked direct address and quoted the line.
+            val directOk = raw.direct && raw.evidence.isNotBlank()
+            val incoming = if (directOk) raw else raw.copy(fromSelf = "", fromCallsTo = "")
             val from = canonical(incoming.from) ?: return@forEach
             val to = canonical(incoming.to) ?: return@forEach
             if (norm(from) == norm(to)) return@forEach
@@ -158,6 +207,8 @@ object RelationshipRules {
                 if (incoming.relation.isBlank() && incoming.fromSelf.isBlank() && incoming.fromCallsTo.isBlank() &&
                     incoming.ageOrStatus.isBlank()
                 ) return@forEach
+                val selfC = bump(emptyMap(), incoming.fromSelf)
+                val callsC = bump(emptyMap(), incoming.fromCallsTo)
                 merged += RelationshipEntry(
                     from = from,
                     to = to,
@@ -169,6 +220,10 @@ object RelationshipRules {
                     seenCount = 1,
                     updatedAtMs = nowMs,
                     since = incoming.since.trim(),
+                    selfCandidates = selfC,
+                    callsCandidates = callsC,
+                    formsConfirmed = false,
+                    evidence = if (directOk) incoming.evidence.trim().take(160) else "",
                 )
                 return@forEach
             }
@@ -178,23 +233,54 @@ object RelationshipRules {
                 merged[index] = bumped
                 return@forEach
             }
+            val selfC = bump(current.selfCandidates, incoming.fromSelf)
+            val callsC = bump(current.callsCandidates, incoming.fromCallsTo)
+            var newSelf = current.fromSelf
+            var newCalls = current.fromCallsTo
+            var switched = false
+            fun pick(cur: String, cands: Map<String, Int>, incomingForm: String): String {
+                val curCount = count(cands, cur)
+                if (cands.isEmpty()) return cur
+                if (cur.isBlank()) {
+                    val b = best(cands, cur) ?: return cur
+                    return if (b.second >= 1) incomingForm.trim().ifBlank { b.first } else cur
+                }
+                // Strongest candidate other than the current form.
+                val others = cands.filterKeys { it != norm(cur) }
+                val b = best(others, "") ?: return cur
+                // A different form takes over only once it has been seen enough times and more often than the current one.
+                if (b.second >= CONFIRM_SIGHTINGS && b.second >= curCount) {
+                    switched = true
+                    // Keep the stored spelling if the candidate key is the normalized form.
+                    return if (norm(incomingForm) == b.first && incomingForm.isNotBlank()) incomingForm.trim() else b.first
+                }
+                return cur
+            }
+            newSelf = pick(current.fromSelf, selfC, incoming.fromSelf)
+            newCalls = pick(current.fromCallsTo, callsC, incoming.fromCallsTo)
+            fun confirmed(self: String, calls: String) =
+                (self.isNotBlank() && count(selfC, self) >= CONFIRM_SIGHTINGS) ||
+                    (calls.isNotBlank() && count(callsC, calls) >= CONFIRM_SIGHTINGS)
             fun changed(old: String, new: String) = new.isNotBlank() && norm(old) != norm(new)
-            val formsChanged = changed(current.fromSelf, incoming.fromSelf) || changed(current.fromCallsTo, incoming.fromCallsTo)
             val relationChanged = changed(current.relation, incoming.relation)
             merged[index] = bumped.copy(
                 relation = incoming.relation.trim().ifBlank { current.relation },
                 ageOrStatus = incoming.ageOrStatus.trim().ifBlank { current.ageOrStatus },
-                fromSelf = incoming.fromSelf.trim().ifBlank { current.fromSelf },
-                fromCallsTo = incoming.fromCallsTo.trim().ifBlank { current.fromCallsTo },
-                updatedAtMs = if (formsChanged || relationChanged) nowMs else current.updatedAtMs,
+                fromSelf = newSelf,
+                fromCallsTo = newCalls,
+                updatedAtMs = if (switched || relationChanged) nowMs else current.updatedAtMs,
                 since = when {
-                    incoming.since.isNotBlank() -> incoming.since.trim()
-                    formsChanged -> {
+                    incoming.since.isNotBlank() && directOk -> incoming.since.trim()
+                    switched -> {
                         val oldForms = listOf(current.fromSelf, current.fromCallsTo).filter { it.isNotBlank() }.joinToString("/")
                         if (oldForms.isBlank()) current.since else "changed from $oldForms on page $page"
                     }
                     else -> current.since
                 },
+                selfCandidates = selfC,
+                callsCandidates = callsC,
+                formsConfirmed = confirmed(newSelf, newCalls),
+                evidence = if (directOk) incoming.evidence.trim().take(160) else current.evidence,
             )
         }
         return cap(merged, maxRelationships)

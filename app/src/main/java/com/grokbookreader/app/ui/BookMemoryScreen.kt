@@ -57,6 +57,7 @@ import com.grokbookreader.app.memory.BookMemoryRepository
 import com.grokbookreader.app.memory.BookMemoryUpdate
 import com.grokbookreader.app.memory.BookProfile
 import com.grokbookreader.app.memory.BookMemoryLimits
+import com.grokbookreader.app.memory.AddressFormCheck
 import com.grokbookreader.app.memory.CharacterNote
 import com.grokbookreader.app.memory.GlossaryEntry
 import com.grokbookreader.app.memory.RelationshipEntry
@@ -76,6 +77,7 @@ fun BookMemoryScreen(
     repository: BookMemoryRepository,
     store: BookPageStore,
     glossaryCap: Int,
+    targetLanguage: String = "vi",
     onRewrite: suspend (
         profile: BookProfile,
         glossary: List<GlossaryEntry>,
@@ -183,6 +185,7 @@ fun BookMemoryScreen(
                     GlossaryCastPane(
                         profile = selected,
                         glossaryCap = glossaryCap,
+                        targetLanguage = targetLanguage,
                         onRewrite = onRewrite,
                         onApplyRewrite = { items, instruction, saveRule ->
                             repository.mutate(selected.id) { current ->
@@ -631,6 +634,7 @@ private fun OverviewPane(
 private fun GlossaryCastPane(
     profile: BookProfile,
     glossaryCap: Int,
+    targetLanguage: String = "vi",
     onRewrite: suspend (
         profile: BookProfile,
         glossary: List<GlossaryEntry>,
@@ -815,6 +819,7 @@ private fun GlossaryCastPane(
                 RelationshipRow(
                     entry = rel,
                     characters = profile.charactersAndAddress.map { it.name },
+                    targetLanguage = targetLanguage,
                     expanded = editingRelationship == rel.key(),
                     onExpandedChange = { open -> editingRelationship = if (open) rel.key() else null },
                     onSave = { updated ->
@@ -1138,6 +1143,7 @@ private fun CharacterEditor(
 internal fun RelationshipRow(
     entry: RelationshipEntry,
     characters: List<String>,
+    targetLanguage: String = "vi",
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     onSave: (RelationshipEntry) -> Unit,
@@ -1162,8 +1168,21 @@ internal fun RelationshipRow(
                     if (forms.isNotBlank()) {
                         Text(forms, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
-                    if (entry.userEdited) {
-                        Text("Locked", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    val conflict = AddressFormCheck.conflict(entry, targetLanguage)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (entry.userEdited) {
+                            Text("Locked", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                        if (conflict != null) {
+                            Text(
+                                conflict + " — tap to fix",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.clickable { onExpandedChange(true) },
+                            )
+                        } else if (entry.hasUnconfirmedForms()) {
+                            Text("unconfirmed", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
                 TextButton(
@@ -1202,9 +1221,14 @@ internal fun RelationshipEditor(
             OutlinedTextField(relation, { relation = it }, label = { Text("Relation") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             OutlinedTextField(age, { age = it }, label = { Text("Age / status") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(self, { self = it }, label = { Text("Self term") }, modifier = Modifier.weight(1f), singleLine = true)
-                OutlinedTextField(calls, { calls = it }, label = { Text("Calls them") }, modifier = Modifier.weight(1f), singleLine = true)
+                OutlinedTextField(self, { self = it }, label = { Text("Self (I/me)") }, modifier = Modifier.weight(1f), singleLine = true)
+                OutlinedTextField(calls, { calls = it }, label = { Text("Calls them (you)") }, modifier = Modifier.weight(1f), singleLine = true)
             }
+            Text(
+                "Self = I/me when talking to them · Calls them = you. Only from direct dialogue.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     enabled = from.isNotBlank() && to.isNotBlank() && !from.trim().equals(to.trim(), ignoreCase = true),
@@ -1218,6 +1242,7 @@ internal fun RelationshipEditor(
                                 fromSelf = self.trim(),
                                 fromCallsTo = calls.trim(),
                                 userEdited = true,
+                                formsConfirmed = true,
                             ),
                         )
                     },

@@ -546,7 +546,7 @@ class BookMemoryTest {
         assertThat(extraction.system).contains("relative age or peer group")
         assertThat(extraction.system).contains("same-age peer of X")
         assertThat(extraction.system).contains("elder/teacher")
-        assertThat(extraction.system).contains("character-to-character forms of address")
+        assertThat(extraction.system).contains("ONLY from lines where from speaks directly to to")
         assertThat(extraction.system).contains("same-age classmates, friends, and rivals should be recorded as peers")
         assertThat(extraction.user).contains("relative ages, peer status, or forms of address")
     }

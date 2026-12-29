@@ -62,18 +62,22 @@ class RelationshipMemoryTest {
     }
 
     @Test fun changedFormsUpdatePairWithSinceNote() {
-        val first = merge(emptyList(), RelationshipEntry("Naruto", "Sasuke", "strangers", fromSelf = "tôi", fromCallsTo = "anh"), page = 1)
+        val first = merge(emptyList(), RelationshipEntry("Naruto", "Sasuke", "strangers", fromSelf = "tôi", fromCallsTo = "anh", direct = true, evidence = "Tôi chào anh"), page = 1)
         assertEquals(1, first.single().seenCount)
-        val second = merge(first, RelationshipEntry("Naruto", "Sasuke", "friends", fromSelf = "tao", fromCallsTo = "mày"), page = 7)
+        // v55: a different form switches only after it is seen twice in direct dialogue.
+        val once = merge(first, RelationshipEntry("Naruto", "Sasuke", "friends", fromSelf = "tao", fromCallsTo = "mày", direct = true, evidence = "Tao thắng mày"), page = 6)
+        assertEquals("tôi", once.single().fromSelf)
+        val second = merge(once, RelationshipEntry("Naruto", "Sasuke", "friends", fromSelf = "tao", fromCallsTo = "mày", direct = true, evidence = "Tao đây, mày"), page = 7)
         val rel = second.single()
         assertEquals("friends", rel.relation)
         assertEquals("tao", rel.fromSelf)
         assertEquals("mày", rel.fromCallsTo)
-        assertEquals(2, rel.seenCount)
+        assertEquals(3, rel.seenCount)
         assertTrue(rel.since, rel.since.contains("tôi/anh") && rel.since.contains("page 7"))
-        val third = merge(second, RelationshipEntry("Naruto", "Sasuke", fromCallsTo = "cậu", since = "after the confession"), page = 9)
+        val third = merge(second, RelationshipEntry("Naruto", "Sasuke", fromCallsTo = "cậu", since = "after the confession", direct = true, evidence = "Cậu ổn chứ"), page = 9)
         assertEquals("after the confession", third.single().since)
-        assertEquals("cậu", third.single().fromCallsTo)
+        // One sighting of "cậu" does not replace the confirmed "mày"; the since note is kept.
+        assertEquals("mày", third.single().fromCallsTo)
     }
 
     @Test fun userEditedPairIsNeverOverwrittenOrEvicted() {
@@ -127,8 +131,10 @@ class RelationshipMemoryTest {
     }
 
     @Test fun formatsCompactlyAndTrimsUnderShare() {
-        val rel = RelationshipEntry("Naruto", "Sasuke", "rivals", "same age", "tao", "mày")
+        val rel = RelationshipEntry("Naruto", "Sasuke", "rivals", "same age", "tao", "mày", userEdited = true)
         assertEquals("Naruto→Sasuke: rivals, same age; self \"tao\", calls \"mày\"", RelationshipRules.formatLine(rel))
+        val unconfirmed = rel.copy(userEdited = false)
+        assertEquals("Naruto→Sasuke: rivals, same age; infer forms from relation/age", RelationshipRules.formatLine(unconfirmed))
         val many = (1..40).map { RelationshipEntry("A" + it, "B" + it, "friends", fromSelf = "tôi", fromCallsTo = "cậu", userEdited = it == 40) }
         val block = RelationshipRules.formatBlock(RelationshipRules.prioritize(many), 400)
         assertTrue(block.length <= 400)

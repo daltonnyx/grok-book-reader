@@ -125,6 +125,7 @@ fun AppNav(
                     repository = bookMemoryRepository,
                     store = bookPageStore,
                     glossaryCap = settings.maxGlossaryTerms,
+                    targetLanguage = settings.targetLanguage,
                     onRewrite = { profile, glossary, characters, instruction ->
                         engine.rewriteSelected(profile, glossary, characters, instruction)
                     },

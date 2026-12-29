@@ -47,6 +47,7 @@ class BookMemoryRepository(
     private val maxGlossaryTerms: () -> Int = { BookMemoryLimits.DEFAULT_MAX_GLOSSARY },
     private val maxRelationships: () -> Int = { RelationshipRules.DEFAULT_MAX_RELATIONSHIPS },
     private val onProfileDeleted: (String) -> Unit = {},
+    private val targetLanguage: () -> String = { "vi" },
 ) {
     private val mutex = Mutex()
     private val profileMutexes = mutableMapOf<String, Mutex>()
@@ -188,7 +189,9 @@ class BookMemoryRepository(
     private fun loadOrCreate(): BookMemorySnapshot {
         val decoded = BookMemoryJson.decode(persistence.read())
         if (decoded != null && decoded.profiles.isNotEmpty()) {
-            return decoded
+            val migrated = RelationshipFormsMigration.migrate(decoded, targetLanguage())
+            if (migrated !== decoded) persistence.write(BookMemoryJson.encode(migrated))
+            return migrated
         }
         val profile = BookProfile(
             id = idFactory(),

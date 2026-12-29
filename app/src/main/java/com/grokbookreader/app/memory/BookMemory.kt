@@ -66,6 +66,8 @@ data class BookProfile(
 data class BookMemorySnapshot(
     val profiles: List<BookProfile> = emptyList(),
     val activeBookProfileId: String? = null,
+    /** v55: version of the one-time relationship forms cleanup already applied. */
+    val relationshipFormsVersion: Int = 0,
 ) {
     fun activeProfile(): BookProfile? =
         activeBookProfileId?.let { id -> profiles.firstOrNull { it.id == id } }
@@ -102,6 +104,7 @@ object BookMemoryJson {
         val profiles = JSONArray()
         snapshot.profiles.forEach { profiles.put(encodeProfile(it)) }
         root.put("profiles", profiles)
+        root.put("relationshipFormsVersion", snapshot.relationshipFormsVersion)
         return root.toString()
     }
 
@@ -122,7 +125,8 @@ object BookMemoryJson {
                 }
             }
             val safeActive = active?.takeIf { id -> profiles.any { it.id == id } }
-            BookMemorySnapshot(profiles = profiles, activeBookProfileId = safeActive)
+            val formsVersion = root.optInt("relationshipFormsVersion", 0)
+            BookMemorySnapshot(profiles = profiles, activeBookProfileId = safeActive, relationshipFormsVersion = formsVersion)
         }.getOrNull()
     }
 
@@ -136,7 +140,7 @@ object BookMemoryJson {
                 characterUpdates = readCharacters(root.optJSONArray("characterUpdates")),
                 toneAndStyle = root.optString("toneAndStyle").trim(),
                 rollingSummary = root.optString("rollingSummary").trim(),
-                relationshipUpdates = readRelationships(root.optJSONArray("relationshipUpdates")),
+                relationshipUpdates = readRelationships(root.optJSONArray("relationshipUpdates"), extraction = true),
                 appearanceUpdates = readAppearances(root.optJSONArray("appearanceUpdates")),
             )
         }.getOrNull()
@@ -182,7 +186,11 @@ object BookMemoryJson {
                     .put("userEdited", rel.userEdited)
                     .put("seenCount", rel.seenCount.coerceAtLeast(1))
                     .put("updatedAtMs", rel.updatedAtMs.coerceAtLeast(0L))
-                    .put("since", rel.since),
+                    .put("since", rel.since)
+                    .put("selfCandidates", JSONObject().also { o -> rel.selfCandidates.forEach { (k, v) -> o.put(k, v) } })
+                    .put("callsCandidates", JSONObject().also { o -> rel.callsCandidates.forEach { (k, v) -> o.put(k, v) } })
+                    .put("formsConfirmed", rel.formsConfirmed)
+                    .put("evidence", rel.evidence),
             )
         }
         return JSONObject()
@@ -267,7 +275,24 @@ object BookMemoryJson {
         }
     }
 
-    private fun readRelationships(array: JSONArray?): List<RelationshipEntry> {
+    private fun readCandidates(obj: JSONObject?): Map<String, Int> {
+        if (obj == null) return emptyMap()
+        val out = LinkedHashMap<String, Int>()
+        obj.keys().forEach { k ->
+            val key = RelationshipRules.norm(k)
+            val v = obj.optInt(k, 0)
+            if (key.isNotEmpty() && v > 0) out[key] = v
+        }
+        return out
+    }
+
+    private fun readDirect(item: JSONObject): Boolean {
+        if (!item.has("direct") || item.isNull("direct")) return false
+        val v = item.opt("direct")
+        return v == true || (v is String && v.trim().equals("true", ignoreCase = true))
+    }
+
+    private fun readRelationships(array: JSONArray?, extraction: Boolean = false): List<RelationshipEntry> {
         if (array == null) return emptyList()
         val out = LinkedHashMap<String, RelationshipEntry>()
         for (index in 0 until array.length()) {
@@ -286,6 +311,11 @@ object BookMemoryJson {
                 seenCount = item.optInt("seenCount", 1).coerceAtLeast(1),
                 updatedAtMs = item.optLong("updatedAtMs", 0L).coerceAtLeast(0L),
                 since = item.optString("since").trim(),
+                selfCandidates = readCandidates(item.optJSONObject("selfCandidates")),
+                callsCandidates = readCandidates(item.optJSONObject("callsCandidates")),
+                formsConfirmed = item.optBoolean("formsConfirmed", false),
+                evidence = item.optString("evidence").trim().take(160),
+                direct = extraction && readDirect(item),
             )
             val old = out[rel.key()]
             if (old == null || (!old.userEdited && rel.userEdited)) out[rel.key()] = rel
@@ -625,6 +655,7 @@ object BookMemoryPrompt {
         val relationshipBlock = RelationshipRules.formatBlock(
             relationships,
             (cap * RelationshipRules.PROMPT_SHARE).toInt(),
+            targetLanguage,
         )
         val glossary = prioritizeGlossary(profile.glossary)
         val characters = prioritizeCharacters(profile.charactersAndAddress)
@@ -847,11 +878,12 @@ object BookMemoryExtractorPrompt {
             append(" names, and pronouns, honorifics, formality, or relationships in ")
             append(targetName)
             append(". ")
-            append("When the dialogue, narration, or translation makes it clear, record each character's apparent or relative age or peer group in addressStyle, for example \"same-age peer of X\" or \"elder/teacher\", together with the character-to-character forms of address and register used between those speakers. ")
+            append("When the dialogue, narration, or translation makes it clear, record each character's apparent or relative age or peer group in addressStyle, for example \"same-age peer of X\" or \"elder/teacher\". ")
             append("Do not invent an older, younger, or higher-status relationship without evidence; same-age classmates, friends, and rivals should be recorded as peers. ")
-            append("relationshipUpdates is an array of directed pairs actually shown on this page, each with from and to (character names as in characterUpdates), relation (short, e.g. rivals, older brother, teacher, lovers), optional ageOrStatus (e.g. same age, from is older, from is subordinate), fromSelf (how from refers to themself when talking to to) and fromCallsTo (how from addresses or refers to to), both exactly as used in the ")
+            append("relationshipUpdates is an array of directed pairs actually shown on this page, each with from and to (character names as in characterUpdates), relation (short, e.g. rivals, older brother, teacher, lovers), optional ageOrStatus (e.g. same age, from is older, from is subordinate), fromSelf = the word from uses for \"I/me\" when talking directly to to, and fromCallsTo = the word from uses for \"you\" when talking directly to to, both exactly as used in the ")
             append(targetName)
-            append(" translation or dialogue, and optional since (brief note when the relationship or forms changed). ")
+            append(" dialogue, plus evidence (the short direct-address line) and direct (true only when from speaks directly to to in that line), and optional since (brief note when the relationship or forms changed). ")
+            append("Record forms of address ONLY from lines where from speaks directly to to: the second-person address and the self-reference used in that same exchange. Third-person references, gossip, narration, inner monologue, and lines spoken to someone else must not produce address forms; set direct to false and leave the forms empty. Counter-example: gossip about Raika saying \"chị ấy\" is a third-person reference, not how the speaker addresses Raika, so it is not recorded. ")
             append("Record both directions when both speak. Use only clearly named characters; skip unknown or generic speakers. ")
             append("When a pair's relationship or forms of address change in the story (for example strangers become friends, or a confession), return the new forms with a short since note instead of the old ones. ")
             append("characterUpdates items may also include appearance: a short visual description under 80 characters (hair, clothing, distinctive marks) that helps identify the character in comic panels. ")
@@ -886,7 +918,7 @@ object BookMemoryExtractorPrompt {
             if (profile.relationships.isNotEmpty()) {
                 append("\nKnown relationships:\n")
                 RelationshipRules.prioritize(profile.relationships).take(40).forEach {
-                    append("- ").append(RelationshipRules.formatLine(it)).append('\n')
+                    append("- ").append(RelationshipRules.formatLine(it, targetLanguage)).append('\n')
                 }
             }
             append("\n\nNewly translated page source (")
