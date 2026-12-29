@@ -92,10 +92,13 @@ object UnspeakableBlockDetector {
     fun segment(text: String): PageSegmentation {
         val cleaned = TextChunker.normalize(text)
         if (cleaned.isBlank()) return PageSegmentation(emptyList())
-        val lines = cleaned.split('\n').flatMap { CodeSpeechGuard.splitMixedLine(it) }
+        val lines = cleaned.split('\n').flatMap { line ->
+            if (line.isBlank()) listOf(line) else InlineCode.splitSpans(line)
+        }
         val kinds = lines.map { classifyLine(it) }.toMutableList()
         absorbCodeContinuations(lines, kinds)
         demoteWeakSingletons(lines, kinds)
+        demoteRunsWithoutBlockEvidence(lines, kinds)
         return PageSegmentation(groupSegments(lines, kinds))
     }
 
@@ -153,7 +156,9 @@ object UnspeakableBlockDetector {
     private fun classifyLine(line: String): PageSegmentKind {
         val trimmed = line.trim()
         if (trimmed.isEmpty()) return PageSegmentKind.PROSE
-        if (CodeSpeechGuard.looksLikeCode(trimmed)) return PageSegmentKind.UNSPEAKABLE
+        // v51: a natural sentence that merely mentions inline code stays prose.
+        if (InlineCode.isNaturalSentence(trimmed)) return PageSegmentKind.PROSE
+        if (InlineCode.isCodeBlock(trimmed) || CodeSpeechGuard.looksLikeCode(trimmed)) return PageSegmentKind.UNSPEAKABLE
         if (stackFrame.containsMatchIn(trimmed) ||
             logLine.containsMatchIn(trimmed) ||
             cliLine.containsMatchIn(trimmed) ||
@@ -229,7 +234,11 @@ object UnspeakableBlockDetector {
             val next = (index + 1 until lines.size).firstOrNull { lines[it].isNotBlank() }
             val besideCode = (previous != null && kinds[previous] == PageSegmentKind.UNSPEAKABLE) ||
                 (next != null && kinds[next] == PageSegmentKind.UNSPEAKABLE)
-            if (besideCode && proseWord.findAll(lines[index]).count() <= 5) {
+            // v51: a finished natural sentence next to code is prose, not a continuation.
+            val t = lines[index].trim()
+            val finishedSentence = t.last() in ".!?" && proseWord.findAll(t).count() >= 2 &&
+                InlineCode.proseWordRatio(t) >= 0.6 && !InlineCode.isCodeBlock(t)
+            if (besideCode && !finishedSentence && proseWord.findAll(lines[index]).count() <= 5) {
                 kinds[index] = PageSegmentKind.UNSPEAKABLE
             }
         }
@@ -251,6 +260,34 @@ object UnspeakableBlockDetector {
             val blockLines = (index..end).filter { lines[it].isNotBlank() }
             val strong = blockLines.size >= 2 || blockLines.any { unspeakableScore(lines[it].trim()) >= 4 || lines[it].trim().length >= 36 }
             if (!strong) {
+                for (cursor in index..end) {
+                    if (kinds[cursor] == PageSegmentKind.UNSPEAKABLE) kinds[cursor] = PageSegmentKind.PROSE
+                }
+            }
+            index = end + 1
+        }
+    }
+
+    /** v51: a run marked as code must have block-level evidence as a whole, otherwise it is prose. */
+    private fun demoteRunsWithoutBlockEvidence(lines: List<String>, kinds: MutableList<PageSegmentKind>) {
+        var index = 0
+        while (index < kinds.size) {
+            if (kinds[index] != PageSegmentKind.UNSPEAKABLE || lines[index].isBlank()) {
+                index++
+                continue
+            }
+            var end = index
+            while (end + 1 < kinds.size &&
+                (lines[end + 1].isBlank() || kinds[end + 1] == PageSegmentKind.UNSPEAKABLE)
+            ) {
+                end++
+            }
+            val run = (index..end).joinToString("\n") { lines[it] }.trim()
+            val legacyTableOrDiagram = (index..end).any { i ->
+                val t = lines[i].trim()
+                t.isNotEmpty() && (t.count { it == '|' } >= 2 || (t.count { it == ',' } >= 2 && InlineCode.proseWordRatio(t) < 0.5))
+            }
+            if (!InlineCode.runIsCodeBlock(run) && !legacyTableOrDiagram) {
                 for (cursor in index..end) {
                     if (kinds[cursor] == PageSegmentKind.UNSPEAKABLE) kinds[cursor] = PageSegmentKind.PROSE
                 }

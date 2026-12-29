@@ -125,10 +125,37 @@ object CodeSpeechGuard {
         return listOf(code)
     }
 
-    private fun parts(text: String): List<String> =
-        TextChunker.normalize(text).split('\n').flatMap { splitMixedLine(it) }
+    /** v51: a part is replaceable only when it is code-heavy and has block-level evidence. */
+    fun isReplaceableCode(part: String): Boolean {
+        val t = part.trim()
+        if (t.isEmpty()) return false
+        if (InlineCode.isNaturalSentence(t)) return false
+        if (!(looksLikeCode(t) || InlineCode.isCodeBlock(t))) return false
+        return InlineCode.runIsCodeBlock(t) || legacyTableOrDiagram(t)
+    }
 
-    fun containsRawCode(text: String): Boolean = parts(text).any { looksLikeCode(it) }
+    private fun legacyTableOrDiagram(t: String): Boolean =
+        t.split('\n').any { line ->
+            val l = line.trim()
+            l.isNotEmpty() && (l.count { it == '|' } >= 2 || (l.count { it == ',' } >= 2 && InlineCode.proseWordRatio(l) < 0.5))
+        }
+
+    private fun spanParts(line: String): List<String> =
+        InlineCode.splitSpans(line).flatMap { span ->
+            // Keep the older mixed-line splitter for code that follows prose without a density jump.
+            if (InlineCode.isNaturalSentence(span)) listOf(span) else splitMixedLine(span)
+        }
+
+    private fun parts(text: String): List<String> =
+        TextChunker.normalize(text).split('\n').flatMap { spanParts(it) }
+
+    fun containsRawCode(text: String): Boolean {
+        val ps = parts(text).map { it.trim() }.filter { it.isNotEmpty() }
+        if (ps.any { isReplaceableCode(it) }) return true
+        // A run of code-looking lines that only has block evidence together.
+        val codey = ps.filter { looksLikeCode(it) && !InlineCode.isNaturalSentence(it) }
+        return codey.size >= 2 && InlineCode.runIsCodeBlock(codey.joinToString("\n"))
+    }
 
     /** Short spoken replacement in the target language. */
     fun skippedCodePhrase(targetLanguage: String): String = when (targetLanguage.lowercase().substringBefore('-')) {
@@ -212,10 +239,7 @@ object CodeSpeechGuard {
                     }
                     addPlain(pieces, segment.substring(cursor))
                 } else {
-                    for (part in splitMixedLine(segment)) {
-                        if (looksLikeCode(part)) pieces += Piece("", Kind.CODE)
-                        else if (part.trim().isNotEmpty()) pieces += Piece(part.trim(), Kind.PROSE)
-                    }
+                    addPlain(pieces, segment)
                 }
             }
         }
@@ -230,6 +254,7 @@ object CodeSpeechGuard {
             }
         }
 
+        demoteRunsWithoutBlockEvidence(pieces)
         val replaced = pieces.any { it.kind == Kind.CODE }
         if (!replaced) {
             val clean = restoreText(text)
@@ -265,9 +290,36 @@ object CodeSpeechGuard {
     private fun addPlain(pieces: MutableList<Piece>, value: String) {
         val v = value.trim()
         if (v.isEmpty()) return
-        for (part in splitMixedLine(v)) {
-            if (looksLikeCode(part)) pieces += Piece("", Kind.CODE)
-            else if (part.trim().isNotEmpty()) pieces += Piece(part.trim(), Kind.PROSE)
+        for (part in spanParts(v)) {
+            val t = part.trim()
+            if (t.isEmpty()) continue
+            if (!InlineCode.isNaturalSentence(t) && (looksLikeCode(t) || InlineCode.isCodeBlock(t))) {
+                pieces += Piece(t, Kind.CODE)
+            } else {
+                pieces += Piece(t, Kind.PROSE)
+            }
+        }
+    }
+
+    /** v51: demote candidate code runs that lack block-level evidence, so inline code in prose is kept. */
+    private fun demoteRunsWithoutBlockEvidence(pieces: MutableList<Piece>) {
+        var i = 0
+        while (i < pieces.size) {
+            if (pieces[i].kind != Kind.CODE) { i++; continue }
+            var end = i
+            var j = i + 1
+            while (j < pieces.size && (pieces[j].kind == Kind.CODE || pieces[j].kind == Kind.BLANK)) {
+                if (pieces[j].kind == Kind.CODE) end = j
+                j++
+            }
+            val codePieces = (i..end).filter { pieces[it].kind == Kind.CODE }
+            // Empty code pieces are sentinels for removed delimited/fenced blocks: already decided.
+            if (codePieces.any { pieces[it].text.isBlank() }) { i = end + 1; continue }
+            val run = codePieces.joinToString("\n") { pieces[it].text }
+            if (!InlineCode.runIsCodeBlock(run) && !legacyTableOrDiagram(run)) {
+                for (k in i..end) if (pieces[k].kind == Kind.CODE) pieces[k] = Piece(pieces[k].text, Kind.PROSE)
+            }
+            i = end + 1
         }
     }
 

@@ -27,6 +27,7 @@ import com.grokbookreader.app.network.GrokApiClient
 import com.grokbookreader.app.translation.ReadingContext
 import com.grokbookreader.app.translation.TextChunker
 import com.grokbookreader.app.translation.CodeSpeechGuard
+import com.grokbookreader.app.translation.InlineCode
 import com.grokbookreader.app.translation.UnspeakableBlockDetector
 import com.grokbookreader.app.usage.UsageStatsRepository
 import com.grokbookreader.app.util.LanguageCatalog
@@ -1135,10 +1136,23 @@ class ReaderEngine(
         when (BookPageCachePolicy.classify(settings.useBookPageCache, match)) {
             BookPageCacheUse.FULL_HIT -> {
                 val page = match!!.page
-                val chunks = speakableChunks(
+                val plainChunks = speakableChunks(
                     TextChunker.chunkTranslatedTextForPlayback(page.translatedText, isolateFirstSentence),
                 )
-                val audio = bookPageStore.readAudioChunks(bookId, page)
+                val chunks = plainChunks.map(InlineCode::normalizeForSpeech)
+                // Audio saved before inline-code normalization would still speak symbols; redo it.
+                val audio = if (chunks == plainChunks) bookPageStore.readAudioChunks(bookId, page) else null
+                if (audio == null && chunks != plainChunks && chunks.isNotEmpty()) {
+                    val synthesized = synthesizeChunks(chunks)
+                    maybeSavePage(incoming, page.translatedText, synthesized.chunks, synthesized.audio, carryOverSplitRatio)
+                    return ResolvedSpeech(
+                        translated = page.translatedText,
+                        chunks = synthesized.chunks,
+                        audio = synthesized.audio,
+                        fromCache = false,
+                        translatedFromCache = true,
+                    )
+                }
                 if (audio != null && chunks.size == audio.size && chunks.isNotEmpty() && audio.all { it.isNotEmpty() }) {
                     return ResolvedSpeech(
                         translated = page.translatedText,
@@ -1152,7 +1166,7 @@ class ReaderEngine(
             BookPageCacheUse.TRANSLATION_ONLY -> {
                 requireAuth(settings.authMode)
                 val translated = match!!.page.translatedText
-                val chunks = speakableChunks(TextChunker.chunkTranslatedTextForPlayback(translated, isolateFirstSentence))
+                val chunks = speakableChunks(TextChunker.chunkTranslatedTextForPlayback(translated, isolateFirstSentence)).map(InlineCode::normalizeForSpeech)
                 if (chunks.isEmpty()) throw IllegalStateException("The translation was empty.")
                 val synthesized = synthesizeChunks(chunks)
                 maybeSavePage(incoming, translated, synthesized.chunks, synthesized.audio, carryOverSplitRatio)
@@ -1170,7 +1184,7 @@ class ReaderEngine(
         val translated = CodeSpeechGuard.translateOnce(settings.targetLanguage, settings.summarizeUnspeakableBlocks) {
             translatePage(incoming)
         }
-        val chunks = speakableChunks(TextChunker.chunkTranslatedTextForPlayback(translated, isolateFirstSentence))
+        val chunks = speakableChunks(TextChunker.chunkTranslatedTextForPlayback(translated, isolateFirstSentence)).map(InlineCode::normalizeForSpeech)
         if (chunks.isEmpty()) throw IllegalStateException("The translation was empty.")
         val synthesized = synthesizeChunks(chunks)
         maybeSavePage(incoming, translated, synthesized.chunks, synthesized.audio, carryOverSplitRatio)

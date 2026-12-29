@@ -95,7 +95,9 @@ object TranslationPrompt {
             "One sentence per block, at most 20 words: say what it does and name the language if obvious. " +
             "Mark each summary as [[CS]]summary[[/CS]]. " +
             "NEVER output any of the original code, identifiers, symbols, or a line-by-line paraphrase. " +
-            "Inline code words inside a prose sentence (e.g. call the `print` function) stay as natural spoken words." +
+            "Inline code words inside a prose sentence (e.g. call the `print` function) stay as natural spoken words.\n" +
+            "EQUALLY FIRM RULE: inline code inside a normal sentence (getUser(), user_id, /etc/hosts, --verbose) is NOT a code block; " +
+            "keep and translate the whole sentence, never summarize or drop it. Example: The method getUser() returns the user_id. -> translated in full." +
             "\n" + "Examples (write yours in $targetName):\n" +
             "def count(p): text = open(p).read() return len(text.split()) -> [[CS]]Code example in Python: a function that reads a file and counts the words.[[/CS]]\n" +
             "$ git add . $ git commit -m \"fix\" [main 1a2b] fix -> [[CS]]Shell session: staging changes and saving them as a Git commit.[[/CS]]\n" +
