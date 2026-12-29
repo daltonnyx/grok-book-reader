@@ -15,19 +15,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.Placeable
-import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -103,11 +102,14 @@ fun FloatingReaderOverlay(
     onToggleTranslationPause: () -> Unit = {},
     onReadingPlayPause: () -> Unit = {},
     onBarSizeChanged: () -> Unit = {},
+    onContentWidthChanged: (Int) -> Unit = {},
 ) {
     val state by engine.state.collectAsStateWithLifecycle()
     val activeProfile = bookMemory.activeProfile()
     var chrome by remember { mutableStateOf(OverlayChromeState()) }
-    LaunchedEffect(comicMode, activeProfile?.title) {
+    val measuredContentWidth = remember { intArrayOf(0) }
+    LaunchedEffect(comicMode, activeProfile?.title, translationPaused) {
+        if (measuredContentWidth[0] > 0) onContentWidthChanged(measuredContentWidth[0])
         onBarSizeChanged()
     }
     val loading = OverlayChrome.isLoading(state.phase)
@@ -122,21 +124,45 @@ fun FloatingReaderOverlay(
         engine.setShowCard(next.transcriptOpen)
     }
 
-    if (chrome.minimized) {
-        MinimizedReaderPill(
-            loading = loading,
-            playing = playing,
-            error = state.phase == ReaderPhase.ERROR,
-            onDrag = onDrag,
-            onExpand = { updateChrome(chrome.expand()) },
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val maxOverlayWidth = OverlayChrome.maxOverlayWidthDp(screenWidthDp).dp
+    val currentWidthCallback by rememberUpdatedState(onContentWidthChanged)
+    val measureWindow = Modifier
+        // Also publish after placement, including the very first composition/layout.
+        .onGloballyPositioned {
+            val desired = measuredContentWidth[0]
+            if (desired > 0) currentWidthCallback(desired)
+        }
+        .layout { measurable, constraints ->
+        // Measure independently of the current Android window, which starts at an initial width.
+        val placeable = measurable.measure(
+            constraints.copy(minWidth = 0, maxWidth = maxOverlayWidth.roundToPx().coerceAtLeast(1)),
         )
+        val desired = placeable.width
+        if (measuredContentWidth[0] != desired) {
+            measuredContentWidth[0] = desired
+            currentWidthCallback(desired)
+        }
+        val width = desired.coerceIn(constraints.minWidth, constraints.maxWidth)
+        val height = placeable.height.coerceIn(constraints.minHeight, constraints.maxHeight)
+        layout(width, height) { placeable.placeRelative(0, 0) }
+    }
+
+    if (chrome.minimized) {
+        Box(modifier = measureWindow) {
+            MinimizedReaderPill(
+                loading = loading,
+                playing = playing,
+                error = state.phase == ReaderPhase.ERROR,
+                onDrag = onDrag,
+                onExpand = { updateChrome(chrome.expand()) },
+            )
+        }
         return
     }
 
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val maxOverlayWidth = OverlayChrome.maxOverlayWidthDp(screenWidthDp).dp
     Column(
-        modifier = Modifier
+        modifier = measureWindow
             .widthIn(max = maxOverlayWidth)
             .onSizeChanged { onBarSizeChanged() }
             .padding(2.dp),
@@ -147,13 +173,23 @@ fun FloatingReaderOverlay(
             color = BarColor,
             shadowElevation = 6.dp,
         ) {
-            OverlayControlBar(
-                maxWidth = (maxOverlayWidth - 4.dp).coerceAtLeast(1.dp),
-                onSizeChanged = onBarSizeChanged,
+            val scrollControls = OverlayChrome.barNeedsHorizontalScroll(screenWidthDp, comicMode)
+            Row(
+                modifier = Modifier
+                    .widthIn(max = (maxOverlayWidth - 4.dp).coerceAtLeast(1.dp))
+                    .height(42.dp)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+              Row(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .then(if (scrollControls) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .requiredSize(28.dp)
                         .pointerInput(Unit) {
                             detectDragGestures { change, dragAmount ->
                                 change.consume()
@@ -296,7 +332,13 @@ fun FloatingReaderOverlay(
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
-                        .layoutId(BOOK_LABEL_ID)
+                        .then(
+                            if (scrollControls) {
+                                Modifier.widthIn(max = OverlayChrome.BAR_MIN_TITLE_DP.dp)
+                            } else {
+                                Modifier.weight(1f, fill = false)
+                            },
+                        )
                         .clickable { updateChrome(chrome.toggleBookSwitcher()) }
                         .padding(horizontal = 4.dp, vertical = 8.dp)
                         .semantics { contentDescription = "Active book $bookLabel" },
@@ -312,6 +354,7 @@ fun FloatingReaderOverlay(
                     contentDescription = "Minimize reader bar",
                     icon = Icons.Default.ChevronRight,
                 )
+              }
                 CompactIconButton(
                     onClick = {
                         updateChrome(chrome.dismiss())
@@ -420,73 +463,6 @@ private fun MinimizedReaderPill(
     }
 }
 
-private const val BOOK_LABEL_ID = "book-label"
-
-/**
- * Wraps the controls to their measured content width, capped to the screen.
- * Buttons are measured first; the book title takes whatever width remains and ellipsizes if needed.
- */
-@Composable
-private fun OverlayControlBar(
-    maxWidth: Dp,
-    onSizeChanged: () -> Unit,
-    content: @Composable () -> Unit,
-) {
-    val lastWidth = remember { intArrayOf(-1) }
-    Layout(
-        content = content,
-        modifier = Modifier
-            .wrapContentWidth(align = Alignment.Start, unbounded = true)
-            .height(42.dp)
-            .padding(horizontal = 4.dp),
-    ) { measurables, constraints ->
-        val limit = maxWidth.roundToPx().minus(8.dp.roundToPx()).coerceAtLeast(1)
-        val height = if (constraints.hasBoundedHeight) constraints.maxHeight else 42.dp.roundToPx()
-        val buttonIndices = measurables.indices.filter { measurables[it].layoutId != BOOK_LABEL_ID }
-        val desiredButtons = buttonIndices.sumOf { measurables[it].maxIntrinsicWidth(height) }
-        val placeables = arrayOfNulls<Placeable>(measurables.size)
-
-        // Only on an exceptionally narrow screen, shrink the buttons evenly so every one stays visible.
-        val shrink = desiredButtons > limit && desiredButtons > 0
-        for (i in buttonIndices) {
-            val m = measurables[i]
-            val natural = m.maxIntrinsicWidth(height)
-            val c = if (shrink) {
-                val w = (natural.toLong() * limit / desiredButtons).toInt()
-                Constraints(minWidth = w, maxWidth = w, minHeight = 0, maxHeight = height)
-            } else {
-                Constraints(minWidth = 0, maxWidth = limit, minHeight = 0, maxHeight = height)
-            }
-            placeables[i] = m.measure(c)
-        }
-        val buttonsWidth = buttonIndices.sumOf { placeables[it]!!.width }
-        for (i in measurables.indices) {
-            if (measurables[i].layoutId == BOOK_LABEL_ID) {
-                val remaining = (limit - buttonsWidth).coerceAtLeast(0)
-                val natural = measurables[i].maxIntrinsicWidth(height)
-                val w = OverlayChrome.bookLabelWidthPx(limit, buttonsWidth, natural)
-                placeables[i] = measurables[i].measure(
-                    Constraints(minWidth = 0, maxWidth = maxOf(w, 0).coerceAtMost(remaining), maxHeight = height),
-                )
-            }
-        }
-        val total = placeables.sumOf { it?.width ?: 0 }.coerceAtMost(limit)
-        if (lastWidth[0] != total) {
-            lastWidth[0] = total
-            onSizeChanged()
-        }
-        layout(total, height) {
-            var x = 0
-            placeables.forEach { pl ->
-                if (pl != null) {
-                    pl.placeRelative(x, (height - pl.height) / 2)
-                    x += pl.width
-                }
-            }
-        }
-    }
-}
-
 @Composable
 private fun CompactIconButton(
     onClick: () -> Unit,
@@ -498,7 +474,7 @@ private fun CompactIconButton(
     IconButton(
         onClick = onClick,
         modifier = Modifier
-            .size(28.dp)
+            .requiredSize(28.dp)
             .semantics { this.contentDescription = contentDescription },
     ) {
         if (content != null) {

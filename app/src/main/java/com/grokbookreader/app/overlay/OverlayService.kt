@@ -254,8 +254,13 @@ class OverlayService : Service() {
         if (overlayView != null) return
         val owner = OverlayLifecycleOwner().also { it.onCreate() }
         overlayOwner = owner
+        val metrics = resources.displayMetrics
+        val initialWidth = OverlayChrome.initialBarWidthPx(metrics.widthPixels, metrics.density, comicMode())
+        measuredOverlayWidth = 0
+        // Explicit width bypasses ViewRootImpl's 320dp trial measurement for WRAP_CONTENT windows,
+        // which Compose does not report as too small, so the last buttons would be clipped.
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            initialWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -264,7 +269,12 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 24
+            x = OverlayChrome.clampBarPosition(
+                x = 24,
+                viewWidth = initialWidth,
+                screenWidth = metrics.widthPixels,
+                marginPx = (OverlayChrome.BAR_SCREEN_MARGIN_DP * metrics.density).toInt(),
+            )
             y = 180
         }
         layoutParams = params
@@ -294,6 +304,19 @@ class OverlayService : Service() {
                         onToggleTranslationPause = { toggleTranslationPause() },
                         onReadingPlayPause = { toggleReadingPlayback() },
                         onBarSizeChanged = { scheduleOverlayWindowRefresh() },
+                        onContentWidthChanged = { width ->
+                            if (width > 0) {
+                                measuredOverlayWidth = width
+                                val m = resources.displayMetrics
+                                val target = width.coerceAtMost(
+                                    OverlayChrome.maxOverlayWidthPx(
+                                        m.widthPixels,
+                                        (OverlayChrome.BAR_SCREEN_MARGIN_DP * m.density).toInt(),
+                                    ),
+                                )
+                                if (layoutParams?.width != target) scheduleOverlayWindowRefresh()
+                            }
+                        },
                         onSelectBookProfile = { id ->
                             app.bookMemoryRepository.setActive(id)
                             engine.clearReadingBuffers()
@@ -324,20 +347,52 @@ class OverlayService : Service() {
         view.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             if ((right - left) != (oldRight - oldLeft)) scheduleOverlayWindowRefresh()
         }
+        // Guarantee a window update after the first attachment and first composition.
+        view.addOnAttachStateChangeListener(object : android.view.View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: android.view.View) {
+                scheduleOverlayWindowRefresh()
+            }
+            override fun onViewDetachedFromWindow(v: android.view.View) = Unit
+        })
+        var skippedInitialDraw = false
+        view.viewTreeObserver.addOnPreDrawListener {
+            val desired = measuredOverlayWidth
+            val current = layoutParams
+            if (overlayView === view && view.isAttachedToWindow && desired > 0 && current != null) {
+                val m = resources.displayMetrics
+                val target = desired.coerceAtMost(
+                    OverlayChrome.maxOverlayWidthPx(
+                        m.widthPixels,
+                        (OverlayChrome.BAR_SCREEN_MARGIN_DP * m.density).toInt(),
+                    ),
+                )
+                if (current.width != target) {
+                    refreshOverlayWindow(view)
+                    // Do not show a stale first frame with a clipped Close button.
+                    if (!skippedInitialDraw) {
+                        skippedInitialDraw = true
+                        return@addOnPreDrawListener false
+                    }
+                }
+            }
+            true
+        }
         overlayView = view
         windowManager.addView(view, params)
         scheduleOverlayWindowRefresh()
     }
 
     private var overlayRefreshPending = false
+    private var measuredOverlayWidth = 0
 
     private fun scheduleOverlayWindowRefresh() {
         val view = overlayView ?: return
         if (overlayRefreshPending) return
         overlayRefreshPending = true
-        // Run after Compose has applied the mode/content change.
-        view.post {
-            view.post {
+        // Use the main queue so the first refresh cannot be lost before the view is attached.
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        handler.post {
+            handler.post {
                 overlayRefreshPending = false
                 if (overlayView === view && view.isAttachedToWindow) refreshOverlayWindow(view)
             }
@@ -347,10 +402,16 @@ class OverlayService : Service() {
     private fun refreshOverlayWindow(view: android.view.View) {
         val params = layoutParams ?: return
         val metrics = resources.displayMetrics
-        params.width = WindowManager.LayoutParams.WRAP_CONTENT
-        params.height = WindowManager.LayoutParams.WRAP_CONTENT
         val margin = (OverlayChrome.BAR_SCREEN_MARGIN_DP * metrics.density).toInt()
-        val width = (if (view.measuredWidth > 0) view.measuredWidth else view.width).coerceAtLeast(1)
+        val maxWidth = OverlayChrome.maxOverlayWidthPx(metrics.widthPixels, margin)
+        val width = if (measuredOverlayWidth > 0) {
+            measuredOverlayWidth.coerceAtMost(maxWidth)
+        } else {
+            params.width.takeIf { it > 0 }?.coerceAtMost(maxWidth)
+                ?: OverlayChrome.initialBarWidthPx(metrics.widthPixels, metrics.density, comicMode())
+        }
+        params.width = width
+        params.height = WindowManager.LayoutParams.WRAP_CONTENT
         params.x = OverlayChrome.clampBarPosition(params.x, width, metrics.widthPixels, margin)
         val (_, y) = OverlayChrome.clampPosition(
             x = params.x,
@@ -444,15 +505,21 @@ class OverlayService : Service() {
         val params = layoutParams ?: return
         val view = overlayView ?: return
         val metrics = resources.displayMetrics
-        val (x, y) = OverlayChrome.clampPosition(
+        val width = params.width.takeIf { it > 0 } ?: view.width.coerceAtLeast(1)
+        val (_, y) = OverlayChrome.clampPosition(
             x = params.x,
             y = params.y,
-            viewWidth = view.width.coerceAtLeast(1),
+            viewWidth = width,
             viewHeight = view.height.coerceAtLeast(1),
             screenWidth = metrics.widthPixels,
             screenHeight = metrics.heightPixels,
         )
-        params.x = x
+        params.x = OverlayChrome.clampBarPosition(
+            x = params.x,
+            viewWidth = width,
+            screenWidth = metrics.widthPixels,
+            marginPx = (OverlayChrome.BAR_SCREEN_MARGIN_DP * metrics.density).toInt(),
+        )
         params.y = y
         runCatching { windowManager.updateViewLayout(view, params) }
     }

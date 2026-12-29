@@ -70,6 +70,58 @@ object OverlayChrome {
 
     const val BAR_SCREEN_MARGIN_DP = 4
 
+    const val BAR_CONTROL_SIZE_DP = 28
+    const val BAR_OUTER_PADDING_DP = 2
+    const val BAR_INNER_PADDING_DP = 4
+    const val BAR_MIN_TITLE_DP = 48
+
+    /** Drag handle plus every action button, including the pinned Close button. */
+    fun barControlCount(comicMode: Boolean): Int {
+        // Common: drag handle, mode switch, region, books, transcript, minimize, close.
+        val common = 7
+        // Comic: pause/resume translation, translate, peek. Reading: play/pause, stop, auto-next.
+        val modeSpecific = if (comicMode) 3 else 3
+        return common + modeSpecific
+    }
+
+    /**
+     * Explicit Android window width. All values are pixels.
+     * Includes the drag handle, every button (Close included), spacing, outer and inner padding,
+     * and the title. The result never exceeds the screen minus margins.
+     */
+    fun requiredBarWidthPx(
+        controlWidthsPx: List<Int>,
+        paddingPx: Int,
+        spacingPx: Int,
+        titleWidthPx: Int,
+        screenWidthPx: Int,
+        marginPx: Int,
+    ): Int {
+        val controls = controlWidthsPx.sumOf { it.coerceAtLeast(0) }
+        val gaps = spacingPx.coerceAtLeast(0) * controlWidthsPx.size
+        val required = controls + paddingPx.coerceAtLeast(0) + gaps + titleWidthPx.coerceAtLeast(0)
+        return required.coerceIn(1, maxOverlayWidthPx(screenWidthPx, marginPx))
+    }
+
+    fun initialBarWidthPx(screenWidthPx: Int, density: Float, comicMode: Boolean): Int {
+        fun dp(value: Int): Int = kotlin.math.round(value * density).toInt()
+        return requiredBarWidthPx(
+            controlWidthsPx = List(barControlCount(comicMode)) { dp(BAR_CONTROL_SIZE_DP) },
+            paddingPx = 2 * dp(BAR_OUTER_PADDING_DP) + 2 * dp(BAR_INNER_PADDING_DP),
+            spacingPx = 0,
+            titleWidthPx = dp(BAR_MIN_TITLE_DP),
+            screenWidthPx = screenWidthPx,
+            marginPx = dp(BAR_SCREEN_MARGIN_DP),
+        )
+    }
+
+    /** Only an extremely narrow screen needs the controls other than Close to scroll. */
+    fun barNeedsHorizontalScroll(screenWidthDp: Int, comicMode: Boolean): Boolean {
+        val minimum = barControlCount(comicMode) * BAR_CONTROL_SIZE_DP +
+            2 * BAR_OUTER_PADDING_DP + 2 * BAR_INNER_PADDING_DP
+        return maxOverlayWidthDp(screenWidthDp) < minimum
+    }
+
     /** Maximum width of the whole floating window: screen width minus a small margin on each side. */
     fun maxOverlayWidthPx(screenWidthPx: Int, marginPx: Int): Int =
         (screenWidthPx - 2 * marginPx).coerceAtLeast(1)
