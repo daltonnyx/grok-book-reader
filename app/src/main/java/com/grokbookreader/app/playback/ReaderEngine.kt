@@ -1167,7 +1167,9 @@ class ReaderEngine(
             BookPageCacheUse.MISS -> Unit
         }
         requireAuth(settings.authMode)
-        val translated = ensureSpeakableTranslation(incoming, translatePage(incoming), settings)
+        val translated = CodeSpeechGuard.translateOnce(settings.targetLanguage, settings.summarizeUnspeakableBlocks) {
+            translatePage(incoming)
+        }
         val chunks = speakableChunks(TextChunker.chunkTranslatedTextForPlayback(translated, isolateFirstSentence))
         if (chunks.isEmpty()) throw IllegalStateException("The translation was empty.")
         val synthesized = synthesizeChunks(chunks)
@@ -1179,38 +1181,6 @@ class ReaderEngine(
             fromCache = false,
             translatedFromCache = false,
         )
-    }
-
-    /**
-     * Last line of defense before TTS: if the model still returned raw code, ask once for a spoken
-     * summary of those parts, then locally replace anything that is still code-like.
-     */
-    private suspend fun ensureSpeakableTranslation(
-        source: String,
-        translated: String,
-        settings: com.grokbookreader.app.data.AppSettings,
-    ): String {
-        if (!settings.summarizeUnspeakableBlocks) return translated
-        if (!CodeSpeechGuard.containsRawCode(translated)) return translated
-        val retried = runCatching {
-            withContext(Dispatchers.IO) {
-                api.translate(
-                    token = authSession.getValidAccessToken(),
-                    model = settings.translationModel,
-                    onAttemptFailed = { attempt -> recordException(ErrorLogSource.TRANSLATION, attempt) },
-                    pageText = source,
-                    sourceLanguage = settings.sourceLanguage,
-                    targetLanguage = settings.targetLanguage,
-                    previousContext = null,
-                    allowResponsesFallback = settings.authMode == AuthMode.OAUTH,
-                    readingContext = null,
-                    bookMemory = "",
-                    mandatoryGlossary = "",
-                ).text
-            }
-        }.getOrNull()
-        val candidate = retried ?: translated
-        return CodeSpeechGuard.sanitizeTranslation(candidate, settings.targetLanguage).first
     }
 
     private fun speakableChunks(chunks: List<String>): List<String> =

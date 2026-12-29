@@ -281,7 +281,7 @@ class UnspeakableBlockTest {
         )
         assertThat(prompt).contains("summarized")
         assertThat(prompt).contains("French")
-        assertThat(prompt).contains(UnspeakableBlockDetector.OPEN_MARKER)
+        assertThat(prompt).contains("<code_block>")
         assertThat(prompt).contains("not read verbatim")
     }
 }

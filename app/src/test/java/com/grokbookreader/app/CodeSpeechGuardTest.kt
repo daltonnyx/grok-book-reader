@@ -139,10 +139,10 @@ class CodeSpeechGuardTest {
     fun everyPromptPathCarriesTheCodeSummaryRule() {
         val system = TranslationPrompt.systemPrompt("vi")
         val user = TranslationPrompt.userPrompt("Some page text.", "en", "vi", null)
-        listOf(system, user).forEach {
-            assertTrue(it.contains("NEVER translate or reproduce it line by line"))
-            assertTrue(it.contains("Vietnamese"))
-        }
+        assertTrue(system.contains("HARD, NON-NEGOTIABLE RULE"))
+        assertTrue(system.contains("NEVER output any of the original code"))
+        assertTrue(user.endsWith(TranslationPrompt.codeSummaryReminder("vi")))
+        listOf(system, user).forEach { assertTrue(it.contains("Vietnamese")) }
     }
 
     @Test

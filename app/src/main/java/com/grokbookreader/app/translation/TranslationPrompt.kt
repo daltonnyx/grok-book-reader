@@ -13,6 +13,9 @@ object TranslationPrompt {
         return buildString {
             append("You are a literary translator for spoken audiobook narration. ")
             append("Translate the book page into $targetName.")
+            append("\n\n")
+            append(codeSummaryRule(targetLanguage))
+            append("\n\n")
             append(styleHint)
             append(" Preserve the author's tone, writing style, character names, and paragraph breaks. ")
             append("Keep pronouns, honorifics, and forms of address consistent in ")
@@ -32,8 +35,6 @@ object TranslationPrompt {
             }
             append("Locked and mandatory glossary translations always take precedence over general literary phrasing. ")
             append("Do not add markdown symbols, footnotes, titles, labels, or commentary. ")
-            append(codeSummaryRule(targetLanguage))
-            append(' ')
             append("Output only the translation.")
         }
     }
@@ -66,33 +67,45 @@ object TranslationPrompt {
             append("Translate ONLY the new page text below. Never repeat or re-translate the previous page excerpt.\n")
             append(pronounGuidance())
             append("\n\n")
-            append(codeSummaryRule(targetLanguage))
-            append("\n\n")
-            if (UnspeakableBlockDetector.containsMarkedBlock(pageText)) {
-                append("Passages between [UNSPEAKABLE_BLOCK] and [/UNSPEAKABLE_BLOCK] must be summarized in ")
-                append(targetName)
-                append(" in one to three natural spoken sentences, not read verbatim. ")
-                append("Translate the surrounding prose normally and do not include the marker tags.\n\n")
-            }
             if (mandatoryGlossary.isNotBlank()) {
                 append(mandatoryGlossary.trim())
                 append("\n\n")
             }
             append("Page text:\n")
-            append(pageText.trim())
+            append(delimitCodeBlocks(pageText.trim()))
+            append("\n\n")
+            append(codeSummaryReminder(targetLanguage))
         }
     }
 
-    /** Firm rule applied to every translation request, with or without local code markers. */
+    /** Converts internal code markers to the delimiters shown to the model. */
+    fun delimitCodeBlocks(text: String): String = text
+        .replace(UnspeakableBlockDetector.OPEN_MARKER, CodeSpeechGuard.CODE_OPEN)
+        .replace(UnspeakableBlockDetector.CLOSE_MARKER, CodeSpeechGuard.CODE_CLOSE)
+
+    /** Hard rule applied to every translation request, with or without local code markers. */
     fun codeSummaryRule(targetLanguage: String): String {
         val targetName = LanguageCatalog.languageName(targetLanguage)
-        return "IMPORTANT rule for code and other unspeakable content: if the page contains source code, " +
-            "a code listing, terminal or shell commands or output, stack traces, logs, JSON, YAML, XML, SQL, " +
-            "configuration, or tables of raw data, NEVER translate or reproduce it line by line or symbol by symbol, " +
-            "even when it is not marked. Replace each such block with one short spoken summary sentence in " +
-            targetName + ", for example: Code example: a Python function that reads a file and counts words. " +
-            "Translate the surrounding prose normally. The output is read aloud, so it must never contain raw code."
+        return "HARD, NON-NEGOTIABLE RULE — code is never read aloud. " +
+            "Replace every non-prose block, marked or not, with exactly one spoken summary sentence in $targetName. " +
+            "This includes source code in any language; pseudocode; terminal/shell sessions and output; logs; stack traces; " +
+            "JSON, YAML, XML, HTML; SQL; regexes; file paths; lists of identifiers; config files; and data tables. " +
+            "The capture may have joined code lines into one paragraph with no indentation: that is still code. " +
+            "Replace each <code_block>…</code_block> with one summary. " +
+            "One sentence per block, at most 20 words: say what it does and name the language if obvious. " +
+            "Mark each summary as [[CS]]summary[[/CS]]. " +
+            "NEVER output any of the original code, identifiers, symbols, or a line-by-line paraphrase. " +
+            "Inline code words inside a prose sentence (e.g. call the `print` function) stay as natural spoken words." +
+            "\n" + "Examples (write yours in $targetName):\n" +
+            "def count(p): text = open(p).read() return len(text.split()) -> [[CS]]Code example in Python: a function that reads a file and counts the words.[[/CS]]\n" +
+            "$ git add . $ git commit -m \"fix\" [main 1a2b] fix -> [[CS]]Shell session: staging changes and saving them as a Git commit.[[/CS]]\n" +
+            "{\"name\":\"Mara\",\"age\":30,\"city\":\"Lisbon\"} -> [[CS]]JSON data describing a person's name, age, and city.[[/CS]]"
     }
+
+    fun codeSummaryReminder(targetLanguage: String): String =
+        "Reminder: every code, terminal, or data block above, delimited or joined into a paragraph, must become exactly one " +
+            "[[CS]]summary sentence[[/CS]] in " + LanguageCatalog.languageName(targetLanguage) +
+            ", summarized and not read verbatim; never output the code itself."
 
     fun pronounGuidance(): String =
         "Choose first-person and second-person pronouns and forms of address from the speaker-listener relationship in the text, previous-page context, and book memory. " +

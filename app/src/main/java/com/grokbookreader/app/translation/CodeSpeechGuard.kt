@@ -145,35 +145,151 @@ object CodeSpeechGuard {
         else -> "Code block skipped."
     }
 
+    const val CODE_OPEN = "<code_block>"
+    const val CODE_CLOSE = "</code_block>"
+    const val SUMMARY_OPEN = "[[CS]]"
+    const val SUMMARY_CLOSE = "[[/CS]]"
+
+    private val markedSummary = Regex(Regex.escape(SUMMARY_OPEN) + "(.*?)" + Regex.escape(SUMMARY_CLOSE), RegexOption.DOT_MATCHES_ALL)
+    private val delimitedCode = Regex("<code_block>.*?</code_block>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val fencedCode = Regex("```.*?```", RegexOption.DOT_MATCHES_ALL)
+    private val strongCodeSyntax = Regex("[{};=]|=>|->|::|\\b[A-Za-z_]\\w*_[\\w]+\\b|\\b[A-Za-z_]\\w*\\([^)]*\\)")
+
+    private enum class Kind { PROSE, CODE, BLANK }
+    private data class Piece(val text: String, val kind: Kind)
+
+    private const val SENTINEL = '\u0001'
+
     /**
-     * Replaces code-like parts of a model reply with a short spoken phrase. Consecutive code parts
-     * collapse into one phrase.
+     * Turns a model reply into text safe for TTS, entirely locally. Marked model summaries
+     * ([[CS]]...[[/CS]]) are kept when they are natural prose; the markers are always removed.
+     * Consecutive code parts, including those separated only by blank lines, become one phrase.
      */
     fun sanitizeTranslation(translated: String, targetLanguage: String): Pair<String, Boolean> {
         val normalized = TextChunker.normalize(translated)
         if (normalized.isBlank()) return translated to false
-        val out = mutableListOf<String>()
-        var replaced = false
-        var previousWasCode = false
-        for (rawLine in normalized.split('\n')) {
+
+        val summaries = mutableListOf<String>()
+        var text = normalized
+        text = markedSummary.replace(text) { m ->
+            val body = m.groupValues[1].trim()
+            if (body.isNotEmpty() && containsRawCode(body) && strongCodeSyntax.containsMatchIn(body)) {
+                "\n$SENTINEL\n"
+            } else {
+                summaries += stripMarkers(body)
+                "\u0002" + (summaries.size - 1) + "\u0003"
+            }
+        }
+        // Leaked delimited or fenced blocks are removed as a whole.
+        text = delimitedCode.replace(text, "\n$SENTINEL\n")
+        text = fencedCode.replace(text) { m ->
+            val inner = m.value.removePrefix("```").removeSuffix("```")
+            if (inner.contains('\u0002') && !containsRawCode(inner)) m.value else "\n$SENTINEL\n"
+        }
+        text = stripMarkers(text)
+
+        val restore = Regex("\u0002(\\d+)\u0003")
+        fun restoreText(value: String): String = restore.replace(value) { summaries[it.groupValues[1].toInt()] }
+
+        val pieces = mutableListOf<Piece>()
+        for (rawLine in text.split('\n')) {
             if (rawLine.isBlank()) {
-                out += rawLine
-                previousWasCode = false
+                pieces += Piece(rawLine, Kind.BLANK)
                 continue
             }
-            for (part in splitMixedLine(rawLine)) {
-                if (looksLikeCode(part)) {
-                    replaced = true
-                    if (!previousWasCode) out += skippedCodePhrase(targetLanguage)
-                    previousWasCode = true
+            val segments = rawLine.split(SENTINEL)
+            segments.forEachIndexed { index, segment ->
+                if (index > 0) pieces += Piece("", Kind.CODE)
+                if (segment.isBlank()) return@forEachIndexed
+                if (segment.contains('\u0002')) {
+                    // Keep validated summaries intact while still checking surrounding prose.
+                    var cursor = 0
+                    for (m in restore.findAll(segment)) {
+                        addPlain(pieces, segment.substring(cursor, m.range.first))
+                        val summary = summaries[m.groupValues[1].toInt()]
+                        if (summary.isNotBlank()) pieces += Piece(summary, Kind.PROSE)
+                        cursor = m.range.last + 1
+                    }
+                    addPlain(pieces, segment.substring(cursor))
                 } else {
-                    if (part.trim().isNotEmpty()) out += part.trim()
+                    for (part in splitMixedLine(segment)) {
+                        if (looksLikeCode(part)) pieces += Piece("", Kind.CODE)
+                        else if (part.trim().isNotEmpty()) pieces += Piece(part.trim(), Kind.PROSE)
+                    }
+                }
+            }
+        }
+
+        // Punctuation-only lines between code lines ("}", "};") belong to the same block.
+        for (i in pieces.indices) {
+            val p = pieces[i]
+            if (p.kind == Kind.PROSE && p.text.none { it.isLetterOrDigit() } && p.text.any { it in codeSymbols }) {
+                val prev = (i - 1 downTo 0).map { pieces[it] }.firstOrNull { it.kind != Kind.BLANK }
+                val next = (i + 1 until pieces.size).map { pieces[it] }.firstOrNull { it.kind != Kind.BLANK }
+                if (prev?.kind == Kind.CODE || next?.kind == Kind.CODE) pieces[i] = Piece("", Kind.CODE)
+            }
+        }
+
+        val replaced = pieces.any { it.kind == Kind.CODE }
+        if (!replaced) {
+            val clean = restoreText(text)
+            return (if (clean == normalized) translated else clean.trim()) to false
+        }
+        val out = mutableListOf<String>()
+        val blanks = mutableListOf<String>()
+        var previousWasCode = false
+        for (p in pieces) {
+            when (p.kind) {
+                Kind.BLANK -> blanks += p.text
+                Kind.CODE -> {
+                    if (previousWasCode) {
+                        blanks.clear()
+                    } else {
+                        out += blanks
+                        blanks.clear()
+                        out += skippedCodePhrase(targetLanguage)
+                    }
+                    previousWasCode = true
+                }
+                Kind.PROSE -> {
+                    out += blanks
+                    blanks.clear()
+                    out += p.text
                     previousWasCode = false
                 }
             }
         }
-        if (!replaced) return translated to false
-        return out.joinToString("\n").replace(Regex("\\n{3,}"), "\n\n").trim() to true
+        return out.joinToString("\n").replace(Regex("\n{3,}"), "\n\n").trim() to true
+    }
+
+    private fun addPlain(pieces: MutableList<Piece>, value: String) {
+        val v = value.trim()
+        if (v.isEmpty()) return
+        for (part in splitMixedLine(v)) {
+            if (looksLikeCode(part)) pieces += Piece("", Kind.CODE)
+            else if (part.trim().isNotEmpty()) pieces += Piece(part.trim(), Kind.PROSE)
+        }
+    }
+
+    fun stripMarkers(text: String): String {
+        if (!text.contains(SUMMARY_OPEN) && !text.contains(SUMMARY_CLOSE) &&
+            !text.contains(CODE_OPEN) && !text.contains(CODE_CLOSE)
+        ) return text
+        return text.replace(SUMMARY_OPEN, "").replace(SUMMARY_CLOSE, "")
+            .replace(CODE_OPEN, "").replace(CODE_CLOSE, "")
+    }
+
+    /**
+     * The single translation request for a page. Any code left in the reply is replaced locally;
+     * the model is never asked again.
+     */
+    suspend fun translateOnce(
+        targetLanguage: String,
+        summarizeEnabled: Boolean,
+        request: suspend () -> String,
+    ): String {
+        val reply = request()
+        return if (summarizeEnabled) sanitizeTranslation(reply, targetLanguage).first else stripMarkers(reply)
     }
 
     /** A cached translation is unusable when summarization is on and it still contains raw code. */
