@@ -229,6 +229,7 @@ class OverlayService : Service() {
         engine.onPageTranslated = null
         bookChangePromptTimeoutJob?.cancel()
         bookChangeBannerJob?.cancel()
+        renameTitleRefreshJob?.cancel()
         readJob?.cancel()
         cancelPrefetch()
         cancelManualPageWatch(resetEngine = false)
@@ -295,6 +296,7 @@ class OverlayService : Service() {
                 val autoPaused by autoPausedForContextState.collectAsStateWithLifecycle()
                 val promptForUi by bookChangePromptState.collectAsStateWithLifecycle()
                 val bannerForUi by bookChangeBannerState.collectAsStateWithLifecycle()
+                val renameContextForUi by detectedRenameContext.collectAsStateWithLifecycle()
                 val paused = ReaderResumePolicy.effectivelyPaused(manualPaused, autoPaused)
                 GrokBookReaderTheme {
                     FloatingReaderOverlay(
@@ -329,6 +331,10 @@ class OverlayService : Service() {
                         onBookChangeNewBook = { resolveBookChangePrompt(newBook = true) },
                         onBookChangeKeep = { resolveBookChangePrompt(keep = true) },
                         onBookChangeUndo = { undoBookChangeAutoSwitch() },
+                        detectedBookTitle = renameContextForUi?.second,
+                        detectedBookPackage = renameContextForUi?.first,
+                        onBookSwitcherVisibilityChanged = { visible -> setBookSwitcherVisible(visible) },
+                        onRenameToDetectedTitle = { suggestion -> renameActiveBookToDetected(suggestion) },
                         onSelectBookProfile = { id ->
                             switchActiveBook(id)
                             if (bookChangeController?.promptShowing == true) {
@@ -2271,6 +2277,48 @@ class OverlayService : Service() {
     private var lastBookChangePackage: String? = null
     private var lastBookChangeTitle: String? = null
 
+    // v52: rename the active book to the detected title.
+    private val detectedBookTitles = com.grokbookreader.app.memory.DetectedBookTitles()
+    private val detectedRenameContext = MutableStateFlow<Pair<String?, com.grokbookreader.app.memory.DetectedBookTitle?>?>(null)
+    private var renameTitleRefreshJob: Job? = null
+
+    private fun refreshDetectedRenameTitle() {
+        val lock = activeReaderLock()
+        val pkg = lock?.targetPackage ?: ReaderAccessibilityService.instance?.foregroundWindow()?.packageName
+            ?.takeIf { !ReaderScreenGuard.isIgnoredPackage(it, packageName) }
+        val title = if (pkg.isNullOrBlank()) null else runCatching {
+            com.grokbookreader.app.accessibility.ReaderTitleReader.readTitle(
+                ReaderAccessibilityService.instance, pkg, original = true,
+            )
+        }.getOrNull()
+        val detected = if (pkg.isNullOrBlank()) null else detectedBookTitles.observe(pkg, title)
+        val next = pkg to detected
+        if (detectedRenameContext.value != next) {
+            detectedRenameContext.value = next
+            scheduleOverlayWindowRefresh()
+        }
+    }
+
+    private fun setBookSwitcherVisible(visible: Boolean) {
+        renameTitleRefreshJob?.cancel()
+        renameTitleRefreshJob = null
+        if (!visible) return
+        refreshDetectedRenameTitle()
+        renameTitleRefreshJob = scope.launch {
+            while (true) {
+                delay(1_000)
+                refreshDetectedRenameTitle()
+            }
+        }
+    }
+
+    private fun renameActiveBookToDetected(suggestion: com.grokbookreader.app.memory.BookRenameSuggestion) {
+        refreshDetectedRenameTitle()
+        val context = detectedRenameContext.value
+        bookChangeController?.renameActiveToDetected(suggestion, context?.second, context?.first)
+        overlayView?.post { clampOverlay() }
+    }
+
     private fun setupBookChangeDetection(app: GrokBookReaderApp) {
         val controller = BookChangeController(app.bookMemoryRepository, app.bookAppMappingStore)
         bookChangeController = controller
@@ -2334,7 +2382,13 @@ class OverlayService : Service() {
         val lock = activeReaderLock()
         val pkg = lock?.targetPackage
             ?: accessibility?.foregroundWindow()?.packageName?.takeIf { !ReaderScreenGuard.isIgnoredPackage(it, packageName) }
-        val title = com.grokbookreader.app.accessibility.ReaderTitleReader.readTitle(accessibility, pkg)
+        val title = if (pkg != null) {
+            com.grokbookreader.app.accessibility.ReaderTitleReader.readTitle(accessibility, pkg, original = true)
+                ?.also { detectedBookTitles.observe(pkg, it) }
+                ?.let { com.grokbookreader.app.memory.BookTitleNormalizer.clean(it) }
+        } else {
+            com.grokbookreader.app.accessibility.ReaderTitleReader.readTitle(accessibility, pkg)
+        }
         if (pkg != null) lastBookChangePackage = pkg
         if (title != null) lastBookChangeTitle = title
         return (pkg ?: lastBookChangePackage) to (title ?: lastBookChangeTitle.takeIf { pkg == null || pkg == lastBookChangePackage })
@@ -2451,6 +2505,13 @@ class OverlayService : Service() {
     private fun undoBookChangeAutoSwitch() {
         val controller = bookChangeController ?: return
         val banner = controller.currentBanner() ?: return
+        if (banner.isRename) {
+            controller.undoRename(banner)
+            bookChangeBannerJob?.cancel()
+            refreshDetectedRenameTitle()
+            overlayView?.post { clampOverlay() }
+            return
+        }
             switchActiveBook(banner.previousBookId)
             bookChangeProgrammaticSwitch = true
             bookChangeProgrammaticActiveId = banner.previousBookId

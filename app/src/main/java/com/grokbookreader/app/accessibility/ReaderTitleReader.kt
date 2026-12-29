@@ -20,7 +20,7 @@ object ReaderTitleReader {
         lastEventTexts = texts.mapNotNull { it?.toString()?.trim() }.filter { it.isNotBlank() }
     }
 
-    fun readTitle(service: ReaderAccessibilityService?, targetPackage: String?): String? {
+    fun readTitle(service: ReaderAccessibilityService?, targetPackage: String?, original: Boolean = false): String? {
         if (service == null) return null
         val candidates = mutableListOf<TitleCandidate>()
         val screenHeight = service.resources.displayMetrics.heightPixels
@@ -43,7 +43,7 @@ object ReaderTitleReader {
         if (lastEventPackage != null && (targetPackage.isNullOrBlank() || lastEventPackage == targetPackage)) {
             lastEventTexts.forEach { candidates += TitleCandidate(it, 1) }
         }
-        return BookTitleNormalizer.pickTitle(candidates)
+        return if (original) BookTitleNormalizer.pickOriginalTitle(candidates) else BookTitleNormalizer.pickTitle(candidates)
     }
 
     private fun collectToolbarTitles(

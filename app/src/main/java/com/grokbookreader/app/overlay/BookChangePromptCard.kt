@@ -1,6 +1,7 @@
 package com.grokbookreader.app.overlay
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -90,6 +91,7 @@ fun BookChangePromptCard(
 fun BookChangeBannerCard(
     banner: BookChangeBanner,
     onUndo: () -> Unit,
+    liveTitle: String? = null,
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -102,18 +104,72 @@ fun BookChangeBannerCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = "Switched to " + banner.bookTitle,
-                color = LightText,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 210.dp),
-            )
+            Column(Modifier.weight(1f, fill = false).widthIn(max = 230.dp)) {
+                Text(
+                    text = if (banner.isRename) "Renamed to “" + (liveTitle ?: banner.bookTitle) + "”"
+                    else "Switched to " + (liveTitle ?: banner.bookTitle),
+                    color = LightText,
+                    fontSize = 12.sp,
+                    maxLines = if (banner.isRename) Int.MAX_VALUE else 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (banner.note != null) {
+                    Text(
+                        text = banner.note,
+                        color = MutedText,
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             PromptChip("Undo", highlight = true, onClick = onUndo)
         }
     }
 }
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun BookRenameChip(
+    suggestion: com.grokbookreader.app.memory.BookRenameSuggestion,
+    onRename: (com.grokbookreader.app.memory.BookRenameSuggestion) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Color(0x33E0A100),
+        modifier = modifier.then(
+            Modifier.combinedRenameClick(
+                onClick = { onRename(suggestion) },
+                onLongClick = {
+                    android.widget.Toast.makeText(context, suggestion.title, android.widget.Toast.LENGTH_LONG).show()
+                },
+            ),
+        ),
+    ) {
+        Text(
+            text = "Rename to “" + suggestion.title + "”",
+            color = GoldText,
+            fontSize = 11.sp,
+            lineHeight = 14.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private fun Modifier.combinedRenameClick(onClick: () -> Unit, onLongClick: () -> Unit): Modifier =
+    this.combinedClickable(
+        onClickLabel = "Rename current book",
+        onLongClickLabel = "Show full title",
+        onLongClick = onLongClick,
+        onClick = onClick,
+    )
+
 
 @Composable
 private fun PromptChip(label: String, highlight: Boolean = false, onClick: () -> Unit) {

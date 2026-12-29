@@ -109,6 +109,10 @@ fun FloatingReaderOverlay(
     onBookChangeNewBook: () -> Unit = {},
     onBookChangeKeep: () -> Unit = {},
     onBookChangeUndo: () -> Unit = {},
+    detectedBookTitle: com.grokbookreader.app.memory.DetectedBookTitle? = null,
+    detectedBookPackage: String? = null,
+    onBookSwitcherVisibilityChanged: (Boolean) -> Unit = {},
+    onRenameToDetectedTitle: (com.grokbookreader.app.memory.BookRenameSuggestion) -> Unit = {},
 ) {
     val state by engine.state.collectAsStateWithLifecycle()
     val activeProfile = bookMemory.activeProfile()
@@ -118,6 +122,12 @@ fun FloatingReaderOverlay(
         if (measuredContentWidth[0] > 0) onContentWidthChanged(measuredContentWidth[0])
         onBarSizeChanged()
     }
+    val switcherVisibilityCallback by rememberUpdatedState(onBookSwitcherVisibilityChanged)
+    val switcherVisible = chrome.bookSwitcherOpen && !chrome.minimized
+    LaunchedEffect(switcherVisible) { switcherVisibilityCallback(switcherVisible) }
+    val renameSuggestion = com.grokbookreader.app.memory.DetectedBookRename.suggestion(
+        bookMemory, detectedBookTitle, detectedBookPackage,
+    )
     val loading = OverlayChrome.isLoading(state.phase)
     val playing = state.phase == ReaderPhase.PLAYING
     val paused = state.phase == ReaderPhase.PAUSED
@@ -397,8 +407,13 @@ fun FloatingReaderOverlay(
                 onChoose = { updateChrome(chrome.copy(bookSwitcherOpen = true, transcriptOpen = false)) },
                 onKeep = onBookChangeKeep,
             )
-        } else if (bookChangeBanner != null && !chrome.minimized) {
-            BookChangeBannerCard(banner = bookChangeBanner, onUndo = onBookChangeUndo)
+        }
+        if (bookChangeBanner != null && !chrome.minimized && (bookChangePrompt == null || bookChangeBanner.isRename)) {
+            BookChangeBannerCard(
+                banner = bookChangeBanner,
+                onUndo = onBookChangeUndo,
+                liveTitle = bookMemory.profiles.firstOrNull { it.id == bookChangeBanner.bookId }?.title,
+            )
         }
 
         if (chrome.bookSwitcherOpen) {
@@ -407,6 +422,8 @@ fun FloatingReaderOverlay(
                 onSelect = onSelectBookProfile,
                 onCreate = onCreateBookProfile,
                 onClose = { updateChrome(chrome.closeBookSwitcher()) },
+                renameSuggestion = renameSuggestion,
+                onRename = onRenameToDetectedTitle,
             )
         }
 
@@ -529,11 +546,13 @@ private fun StatusBadge(text: String, error: Boolean) {
 }
 
 @Composable
-private fun BookProfileSwitcherCard(
+internal fun BookProfileSwitcherCard(
     snapshot: BookMemorySnapshot,
     onSelect: (String?) -> Unit,
     onCreate: () -> Unit,
     onClose: () -> Unit,
+    renameSuggestion: com.grokbookreader.app.memory.BookRenameSuggestion? = null,
+    onRename: (com.grokbookreader.app.memory.BookRenameSuggestion) -> Unit = {},
 ) {
     val active = snapshot.activeProfile()
     Surface(
@@ -566,7 +585,36 @@ private fun BookProfileSwitcherCard(
                     )
                 }
             }
-            if (active != null) {
+            if (active != null && renameSuggestion != null && renameSuggestion.bookId == active.id) {
+                // Share the existing line with the page count to keep the modal compact.
+                Row(
+                    modifier = Modifier.padding(end = 8.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "${active.pagesProcessed} pages learned",
+                        color = Color(0xFFD5E4EA),
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                    )
+                    BookRenameChip(
+                        suggestion = renameSuggestion,
+                        onRename = onRename,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+                if (renameSuggestion.duplicate) {
+                    Text(
+                        text = "Another saved book has this name",
+                        color = Color(0xFFD5E4EA),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(end = 8.dp, bottom = 6.dp),
+                    )
+                }
+            } else if (active != null) {
                 Text(
                     text = "${active.pagesProcessed} pages learned",
                     color = Color(0xFFD5E4EA),

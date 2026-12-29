@@ -97,6 +97,14 @@ object BookTitleNormalizer {
         return normalized.isNotEmpty() && !isGeneric(normalized)
     }
 
+    /** Same choice as [pickTitle], but keeps the original text, only trimmed. */
+    fun pickOriginalTitle(candidates: List<TitleCandidate>): String? =
+        candidates
+            .filter { isMeaningful(it.text) }
+            .sortedByDescending { it.priority }
+            .firstOrNull()
+            ?.text?.trim()
+
     /** Picks the best meaningful candidate, preferring toolbar titles over window titles. */
     fun pickTitle(candidates: List<TitleCandidate>): String? =
         candidates
@@ -135,6 +143,8 @@ data class BookChangeBanner(
     val previousBookId: String?,
     val packageName: String?,
     val normalizedTitle: String?,
+    val isRename: Boolean = false,
+    val note: String? = null,
 )
 
 sealed class BookChangeDecision {

@@ -69,6 +69,29 @@ class BookAppMappingStore(
         return true
     }
 
+    /** Reverts only the entries changed between [before] and [after], unless changed again since. */
+    @Synchronized
+    fun revertChanges(
+        before: List<BookAppMapping>,
+        after: List<BookAppMapping>,
+        existingProfiles: Set<String>,
+    ) {
+        val keys = (before + after).map { it.packageName to it.normalizedTitle }.distinct()
+        var changed = false
+        for (key in keys) {
+            fun matches(m: BookAppMapping) = m.packageName == key.first && m.normalizedTitle == key.second
+            val old = before.firstOrNull { matches(it) }
+            val applied = after.firstOrNull { matches(it) }
+            if (old == applied) continue
+            val current = mappings.firstOrNull { matches(it) }
+            if (current != applied) continue
+            mappings.removeAll { matches(it) }
+            if (old != null && old.profileId in existingProfiles) mappings += old
+            changed = true
+        }
+        if (changed) persist()
+    }
+
     @Synchronized
     fun remove(packageName: String?, title: String?): Boolean {
         val pkg = packageName?.takeIf { it.isNotBlank() } ?: return false

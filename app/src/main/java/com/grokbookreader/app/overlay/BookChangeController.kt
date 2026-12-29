@@ -121,6 +121,80 @@ class BookChangeController(
         )
     }
 
+    private data class RenameUndo(
+        val bannerId: Long,
+        val bookId: String,
+        val oldTitle: String,
+        val newTitle: String,
+        val before: List<com.grokbookreader.app.memory.BookAppMapping>,
+        val after: List<com.grokbookreader.app.memory.BookAppMapping>,
+        val previousLink: Pair<String?, String?>?,
+        val dismissedPrompt: BookChangePrompt?,
+    )
+    private var renameUndo: RenameUndo? = null
+
+    /** Renames the active book to the title detected in the current reader app. Never merges books. */
+    fun renameActiveToDetected(
+        expected: com.grokbookreader.app.memory.BookRenameSuggestion,
+        detected: com.grokbookreader.app.memory.DetectedBookTitle?,
+        currentPackage: String?,
+    ): Boolean {
+        val suggestion = com.grokbookreader.app.memory.DetectedBookRename.suggestion(
+            books.current(), detected, currentPackage,
+        ) ?: return false
+        // The reader may have changed between displaying the chip and tapping it.
+        if (suggestion.bookId != expected.bookId || suggestion.packageName != expected.packageName ||
+            suggestion.title != expected.title
+        ) return false
+        val book = books.activeProfile() ?: return false
+        val before = store.all()
+        val previousLink = detector.linkFor(book.id)
+        if (!store.put(suggestion.packageName, suggestion.title, book.id)) return false
+        books.rename(book.id, suggestion.title)
+        detector.rememberLink(book.id, suggestion.packageName, suggestion.title)
+
+        val prompt = _prompt.value
+        val dismissed = prompt?.takeIf {
+            BookTitleNormalizer.normalize(it.detectedTitle) == BookTitleNormalizer.normalize(suggestion.title) &&
+                (it.packageName == null || it.packageName == suggestion.packageName)
+        }
+        if (dismissed != null) _prompt.value = null
+
+        val banner = BookChangeBanner(
+            id = bannerCounter++,
+            bookId = book.id,
+            bookTitle = suggestion.title,
+            previousBookId = book.id,
+            packageName = suggestion.packageName,
+            normalizedTitle = BookTitleNormalizer.normalize(suggestion.title),
+            isRename = true,
+            note = if (suggestion.duplicate) "Another saved book has this name. Books were not merged." else null,
+        )
+        renameUndo = RenameUndo(banner.id, book.id, book.title, suggestion.title, before, store.all(), previousLink, dismissed)
+        _banner.value = banner
+        return true
+    }
+
+    fun undoRename(banner: BookChangeBanner): Boolean {
+        val undo = renameUndo ?: return false
+        if (!banner.isRename || undo.bannerId != banner.id) return false
+        renameUndo = null
+        if (_banner.value?.id == banner.id) _banner.value = null
+        val profiles = books.current().profiles
+        val book = profiles.firstOrNull { it.id == undo.bookId }
+        store.revertChanges(undo.before, undo.after, profiles.map { it.id }.toSet())
+        if (book != null) {
+            if (book.title == undo.newTitle) books.rename(book.id, undo.oldTitle)
+            val previous = undo.previousLink
+            if (previous == null) detector.forgetBook(book.id)
+            else detector.rememberLink(book.id, previous.first, previous.second)
+            if (undo.dismissedPrompt != null && _prompt.value == null && books.activeProfile()?.id == book.id) {
+                _prompt.value = undo.dismissedPrompt
+            }
+        }
+        return true
+    }
+
     fun dismissBanner() {
         _banner.value = null
     }
