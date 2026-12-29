@@ -92,7 +92,7 @@ object UnspeakableBlockDetector {
     fun segment(text: String): PageSegmentation {
         val cleaned = TextChunker.normalize(text)
         if (cleaned.isBlank()) return PageSegmentation(emptyList())
-        val lines = cleaned.split('\n')
+        val lines = cleaned.split('\n').flatMap { CodeSpeechGuard.splitMixedLine(it) }
         val kinds = lines.map { classifyLine(it) }.toMutableList()
         absorbCodeContinuations(lines, kinds)
         demoteWeakSingletons(lines, kinds)
@@ -153,6 +153,7 @@ object UnspeakableBlockDetector {
     private fun classifyLine(line: String): PageSegmentKind {
         val trimmed = line.trim()
         if (trimmed.isEmpty()) return PageSegmentKind.PROSE
+        if (CodeSpeechGuard.looksLikeCode(trimmed)) return PageSegmentKind.UNSPEAKABLE
         if (stackFrame.containsMatchIn(trimmed) ||
             logLine.containsMatchIn(trimmed) ||
             cliLine.containsMatchIn(trimmed) ||

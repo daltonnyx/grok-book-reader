@@ -32,6 +32,8 @@ object TranslationPrompt {
             }
             append("Locked and mandatory glossary translations always take precedence over general literary phrasing. ")
             append("Do not add markdown symbols, footnotes, titles, labels, or commentary. ")
+            append(codeSummaryRule(targetLanguage))
+            append(' ')
             append("Output only the translation.")
         }
     }
@@ -64,6 +66,8 @@ object TranslationPrompt {
             append("Translate ONLY the new page text below. Never repeat or re-translate the previous page excerpt.\n")
             append(pronounGuidance())
             append("\n\n")
+            append(codeSummaryRule(targetLanguage))
+            append("\n\n")
             if (UnspeakableBlockDetector.containsMarkedBlock(pageText)) {
                 append("Passages between [UNSPEAKABLE_BLOCK] and [/UNSPEAKABLE_BLOCK] must be summarized in ")
                 append(targetName)
@@ -77,6 +81,17 @@ object TranslationPrompt {
             append("Page text:\n")
             append(pageText.trim())
         }
+    }
+
+    /** Firm rule applied to every translation request, with or without local code markers. */
+    fun codeSummaryRule(targetLanguage: String): String {
+        val targetName = LanguageCatalog.languageName(targetLanguage)
+        return "IMPORTANT rule for code and other unspeakable content: if the page contains source code, " +
+            "a code listing, terminal or shell commands or output, stack traces, logs, JSON, YAML, XML, SQL, " +
+            "configuration, or tables of raw data, NEVER translate or reproduce it line by line or symbol by symbol, " +
+            "even when it is not marked. Replace each such block with one short spoken summary sentence in " +
+            targetName + ", for example: Code example: a Python function that reads a file and counts words. " +
+            "Translate the surrounding prose normally. The output is read aloud, so it must never contain raw code."
     }
 
     fun pronounGuidance(): String =

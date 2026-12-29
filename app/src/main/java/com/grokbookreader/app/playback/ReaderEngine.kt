@@ -26,6 +26,7 @@ import com.grokbookreader.app.memory.GlossaryRewritePrompt
 import com.grokbookreader.app.network.GrokApiClient
 import com.grokbookreader.app.translation.ReadingContext
 import com.grokbookreader.app.translation.TextChunker
+import com.grokbookreader.app.translation.CodeSpeechGuard
 import com.grokbookreader.app.translation.UnspeakableBlockDetector
 import com.grokbookreader.app.usage.UsageStatsRepository
 import com.grokbookreader.app.util.LanguageCatalog
@@ -1121,7 +1122,13 @@ class ReaderEngine(
                 summarizeUnspeakableBlocks = settings.summarizeUnspeakableBlocks,
                 ttsVoice = settings.voiceId,
                 glossaryRevision = bookMemoryRepository.activeProfile()?.userGlossaryRevision ?: 0L,
-            )
+            )?.takeUnless {
+                // Old entries saved before code summarization worked would replay raw code.
+                CodeSpeechGuard.cachedTranslationIsVerbatimCode(
+                    it.page.translatedText,
+                    settings.summarizeUnspeakableBlocks,
+                )
+            }
         } else {
             null
         }
@@ -1160,7 +1167,7 @@ class ReaderEngine(
             BookPageCacheUse.MISS -> Unit
         }
         requireAuth(settings.authMode)
-        val translated = translatePage(incoming)
+        val translated = ensureSpeakableTranslation(incoming, translatePage(incoming), settings)
         val chunks = speakableChunks(TextChunker.chunkTranslatedTextForPlayback(translated, isolateFirstSentence))
         if (chunks.isEmpty()) throw IllegalStateException("The translation was empty.")
         val synthesized = synthesizeChunks(chunks)
@@ -1172,6 +1179,38 @@ class ReaderEngine(
             fromCache = false,
             translatedFromCache = false,
         )
+    }
+
+    /**
+     * Last line of defense before TTS: if the model still returned raw code, ask once for a spoken
+     * summary of those parts, then locally replace anything that is still code-like.
+     */
+    private suspend fun ensureSpeakableTranslation(
+        source: String,
+        translated: String,
+        settings: com.grokbookreader.app.data.AppSettings,
+    ): String {
+        if (!settings.summarizeUnspeakableBlocks) return translated
+        if (!CodeSpeechGuard.containsRawCode(translated)) return translated
+        val retried = runCatching {
+            withContext(Dispatchers.IO) {
+                api.translate(
+                    token = authSession.getValidAccessToken(),
+                    model = settings.translationModel,
+                    onAttemptFailed = { attempt -> recordException(ErrorLogSource.TRANSLATION, attempt) },
+                    pageText = source,
+                    sourceLanguage = settings.sourceLanguage,
+                    targetLanguage = settings.targetLanguage,
+                    previousContext = null,
+                    allowResponsesFallback = settings.authMode == AuthMode.OAUTH,
+                    readingContext = null,
+                    bookMemory = "",
+                    mandatoryGlossary = "",
+                ).text
+            }
+        }.getOrNull()
+        val candidate = retried ?: translated
+        return CodeSpeechGuard.sanitizeTranslation(candidate, settings.targetLanguage).first
     }
 
     private fun speakableChunks(chunks: List<String>): List<String> =
