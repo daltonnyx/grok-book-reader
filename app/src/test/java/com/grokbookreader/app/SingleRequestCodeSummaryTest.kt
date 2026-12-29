@@ -232,7 +232,7 @@ class SingleRequestCodeSummaryTest {
         assertTrue(user.contains("<code_block>\n"))
         assertTrue(user.contains("\n</code_block>"))
         assertFalse(user.contains("[UNSPEAKABLE_BLOCK]"))
-        assertTrue(user.substring(user.indexOf("Page text:\n")).contains("<code_block>"))
+        assertTrue(user.substring(user.indexOf(TranslationPrompt.TRANSLATE_OPEN)).contains("<code_block>"))
         assertTrue(user.endsWith(TranslationPrompt.codeSummaryReminder("vi")))
     }
 

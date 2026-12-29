@@ -761,7 +761,7 @@ class BookMemoryTest {
             mandatoryGlossary = mandatory,
         )
         assertThat(prompt).contains("Mandatory glossary for this page (must use these exact translations):")
-        assertThat(prompt.indexOf("gracefully => một cách duyên dáng")).isLessThan(prompt.indexOf("Page text:"))
+        assertThat(prompt.indexOf("gracefully => một cách duyên dáng")).isLessThan(prompt.indexOf(com.grokbookreader.app.translation.TranslationPrompt.TRANSLATE_OPEN))
         assertThat(prompt).contains("東京 => Tokyo")
         assertThat(prompt).contains("duyên dáng => graceful")
         assertThat(TranslationPrompt.systemPrompt("vi", "Glossary")).contains(

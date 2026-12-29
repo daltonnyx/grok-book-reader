@@ -26,6 +26,8 @@ object TranslationPrompt {
             append("Any previous-page excerpt is strictly reference context for tone, character names, and register. ")
             append("Never repeat, restate, or re-translate that excerpt. ")
             append("Translate only the new page text. ")
+            append(TRANSLATE_BLOCK_RULE)
+            append(' ')
             if (bookMemory.isNotBlank()) {
                 append("Follow the locked glossary terms, character names, forms of address, register, tone, and any translation rule in the book memory strictly for consistency across the entire book. ")
                 append("Locked and mandatory glossary translations always take precedence over general literary phrasing. ")
@@ -71,12 +73,24 @@ object TranslationPrompt {
                 append(mandatoryGlossary.trim())
                 append("\n\n")
             }
-            append("Page text:\n")
+            append(TRANSLATE_OPEN)
+            append("\n")
             append(delimitCodeBlocks(pageText.trim()))
+            append("\n")
+            append(TRANSLATE_CLOSE)
             append("\n\n")
             append(codeSummaryReminder(targetLanguage))
         }
     }
+
+    const val TRANSLATE_OPEN = "<<<TRANSLATE>>>"
+    const val TRANSLATE_CLOSE = "<<<END TRANSLATE>>>"
+
+    const val TRANSLATE_BLOCK_RULE =
+        "The text to translate is exactly what is between <<<TRANSLATE>>> and <<<END TRANSLATE>>>. " +
+            "Translate ALL of it into the target language, including the very first sentence (even if it continues a sentence from the previous page), " +
+            "headings, chapter titles, and short lines. Never copy any sentence from inside the block unchanged unless it is a name or code. " +
+            "Do not output the markers."
 
     /** Converts internal code markers to the delimiters shown to the model. */
     fun delimitCodeBlocks(text: String): String = text
@@ -125,6 +139,8 @@ object TranslationPrompt {
             }
         }
         return text
+            .replace(TRANSLATE_OPEN, "")
+            .replace(TRANSLATE_CLOSE, "")
             .replace(Regex("^#+\\s*"), "")
             .replace("**", "")
             .replace("__", "")

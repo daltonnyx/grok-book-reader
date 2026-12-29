@@ -29,6 +29,7 @@ import com.grokbookreader.app.translation.ReadingContext
 import com.grokbookreader.app.translation.TextChunker
 import com.grokbookreader.app.memory.RelationshipRules
 import com.grokbookreader.app.translation.CodeSpeechGuard
+import com.grokbookreader.app.translation.LanguageMismatchCheck
 import com.grokbookreader.app.translation.InlineCode
 import com.grokbookreader.app.translation.UnspeakableBlockDetector
 import com.grokbookreader.app.usage.UsageStatsRepository
@@ -1160,6 +1161,58 @@ class ReaderEngine(
         )
     }
 
+    /**
+     * v56 safety net: if sentences of [translated] still look like the source language, re-translate
+     * just those sentences in ONE small follow-up request and splice them back. Logs to the Error Log.
+     */
+    private suspend fun repairUntranslatedSentences(incoming: String, translated: String, fromCache: Boolean): String {
+        val settings = settingsRepository.current()
+        val bad = LanguageMismatchCheck.mismatchedSentences(translated, settings.sourceLanguage, settings.targetLanguage)
+        if (bad.isEmpty()) return translated
+        val snippet = bad.joinToString(" ") { it.text }.take(200)
+        var repaired = translated
+        var fixed = false
+        try {
+            val request = bad.joinToString("\n") { it.text }
+            val reply = CodeSpeechGuard.translateOnce(settings.targetLanguage, settings.summarizeUnspeakableBlocks) {
+                translatePage(request)
+            }.trim()
+            val lines = reply.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            val replacements: List<String>? = when {
+                reply.isBlank() -> null
+                bad.size == 1 -> listOf(reply.replace('\n', ' '))
+                lines.size == bad.size -> lines
+                else -> null
+            }
+            if (replacements != null && replacements.none {
+                    LanguageMismatchCheck.mismatchedSentences(it, settings.sourceLanguage, settings.targetLanguage).isNotEmpty()
+                }
+            ) {
+                val sb = StringBuilder(translated)
+                for (i in bad.indices.reversed()) {
+                    val span = bad[i]
+                    val original = translated.substring(span.start, span.end)
+                    val lead = original.takeWhile { it.isWhitespace() }
+                    sb.replace(span.start, span.end, lead + replacements[i])
+                }
+                repaired = sb.toString()
+                fixed = true
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            recordException(ErrorLogSource.TRANSLATION, error)
+        }
+        recordFailure(
+            source = ErrorLogSource.TRANSLATION,
+            message = "Untranslated sentence(s) detected before TTS: " + bad.size + " sentence(s), " +
+                (if (fixed) "re-translated" else "follow-up did not fix") + (if (fromCache) " (cached page)" else ""),
+            endpoint = "language-mismatch check",
+            rawBody = "page: " + incoming.take(80) + "\nsnippet: " + snippet,
+        )
+        return repaired
+    }
+
     private suspend fun resolveSpeech(
         incoming: String,
         isolateFirstSentence: Boolean,
@@ -1187,14 +1240,18 @@ class ReaderEngine(
         }
         when (BookPageCachePolicy.classify(settings.useBookPageCache, match)) {
             BookPageCacheUse.FULL_HIT -> {
-                val page = match!!.page
+                val page = match!!.page.let { cached ->
+                    val repaired = repairUntranslatedSentences(incoming, cached.translatedText, fromCache = true)
+                    if (repaired != cached.translatedText) cached.copy(translatedText = repaired) else cached
+                }
+                val repairedCache = page.translatedText != match.page.translatedText
                 val plainChunks = speakableChunks(
                     TextChunker.chunkTranslatedTextForPlayback(page.translatedText, isolateFirstSentence),
                 )
                 val chunks = plainChunks.map(InlineCode::normalizeForSpeech)
                 // Audio saved before inline-code normalization would still speak symbols; redo it.
-                val audio = if (chunks == plainChunks) bookPageStore.readAudioChunks(bookId, page) else null
-                if (audio == null && chunks != plainChunks && chunks.isNotEmpty()) {
+                val audio = if (chunks == plainChunks && !repairedCache) bookPageStore.readAudioChunks(bookId, page) else null
+                if (audio == null && (chunks != plainChunks || repairedCache) && chunks.isNotEmpty()) {
                     val synthesized = synthesizeChunks(chunks)
                     maybeSavePage(incoming, page.translatedText, synthesized.chunks, synthesized.audio, carryOverSplitRatio)
                     return ResolvedSpeech(
@@ -1217,7 +1274,7 @@ class ReaderEngine(
             }
             BookPageCacheUse.TRANSLATION_ONLY -> {
                 requireAuth(settings.authMode)
-                val translated = match!!.page.translatedText
+                val translated = repairUntranslatedSentences(incoming, match!!.page.translatedText, fromCache = true)
                 val chunks = speakableChunks(TextChunker.chunkTranslatedTextForPlayback(translated, isolateFirstSentence)).map(InlineCode::normalizeForSpeech)
                 if (chunks.isEmpty()) throw IllegalStateException("The translation was empty.")
                 val synthesized = synthesizeChunks(chunks)
@@ -1233,9 +1290,13 @@ class ReaderEngine(
             BookPageCacheUse.MISS -> Unit
         }
         requireAuth(settings.authMode)
-        val translated = CodeSpeechGuard.translateOnce(settings.targetLanguage, settings.summarizeUnspeakableBlocks) {
-            translatePage(incoming)
-        }
+        val translated = repairUntranslatedSentences(
+            incoming,
+            CodeSpeechGuard.translateOnce(settings.targetLanguage, settings.summarizeUnspeakableBlocks) {
+                translatePage(incoming)
+            },
+            fromCache = false,
+        )
         val chunks = speakableChunks(TextChunker.chunkTranslatedTextForPlayback(translated, isolateFirstSentence)).map(InlineCode::normalizeForSpeech)
         if (chunks.isEmpty()) throw IllegalStateException("The translation was empty.")
         val synthesized = synthesizeChunks(chunks)
