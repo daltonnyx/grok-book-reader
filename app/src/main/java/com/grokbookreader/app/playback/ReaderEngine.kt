@@ -362,6 +362,7 @@ class ReaderEngine(
         continuation: Boolean = false,
         countAsPage: Boolean = rememberPage,
     ): PageSpeakResult {
+        val bookIdAtStart = bookMemoryRepository.activeProfile()?.id
         val settings = settingsRepository.current()
         val carriedBefore = carryOver.pendingCarryOverFragment
         val prepared = if (rememberPage) {
@@ -441,9 +442,10 @@ class ReaderEngine(
                 rememberSpokenPage(incoming, resolved.translated)
             }
             if (!resolved.translatedFromCache) {
-                scheduleBookMemoryUpdate(UnspeakableBlockDetector.textForBookMemory(incoming), resolved.translated)
+                scheduleBookMemoryUpdate(UnspeakableBlockDetector.textForBookMemory(incoming), resolved.translated, bookIdAtStart)
             }
             if (countAsPage) recordPageRead()
+            notifyPageTranslated(incoming, resolved.translated)
             speakResolved(resolved, incoming)
             PageSpeakResult.SPOKEN
         } catch (cancelled: CancellationException) {
@@ -471,6 +473,7 @@ class ReaderEngine(
         original: String,
         returnedToPreviousPage: Boolean,
     ): PrefetchedPage? {
+        val bookIdAtStart = bookMemoryRepository.activeProfile()?.id
         val carriedFragment = carryOver.pendingCarryOverFragment
         val hasCarriedOverSentence = carriedFragment.isNotBlank()
         val carryOverSplitRatio = if (hasCarriedOverSentence) {
@@ -501,7 +504,7 @@ class ReaderEngine(
             carryOverSplitRatio = carryOverSplitRatio,
         )
         if (!resolved.translatedFromCache) {
-            scheduleBookMemoryUpdate(UnspeakableBlockDetector.textForBookMemory(incoming), resolved.translated)
+            scheduleBookMemoryUpdate(UnspeakableBlockDetector.textForBookMemory(incoming), resolved.translated, bookIdAtStart)
         }
         val translated = resolved.translated
         val chunks = resolved.chunks
@@ -561,6 +564,7 @@ class ReaderEngine(
         prepared: PreparedPage,
         returnedToPreviousPage: Boolean,
     ): PrefetchedPage? {
+        val bookIdAtStart = bookMemoryRepository.activeProfile()?.id
         if (prepared.endOfBook) {
             pendingEndOfBookFlush = prepared.flushCarryOver
             return null
@@ -584,7 +588,7 @@ class ReaderEngine(
             return null
         }
         if (!resolved.translatedFromCache) {
-            scheduleBookMemoryUpdate(UnspeakableBlockDetector.textForBookMemory(incoming), resolved.translated)
+            scheduleBookMemoryUpdate(UnspeakableBlockDetector.textForBookMemory(incoming), resolved.translated, bookIdAtStart)
         }
         val translated = resolved.translated
         val chunks = resolved.chunks
@@ -607,6 +611,7 @@ class ReaderEngine(
     }
 
     private suspend fun speakAlreadyPrepared(incoming: String): PageSpeakResult {
+        val bookIdAtStart = bookMemoryRepository.activeProfile()?.id
         sessionJobActive = true
         if (!sessionOpen) {
             sessionOpen = true
@@ -624,9 +629,10 @@ class ReaderEngine(
             val resolved = resolveSpeech(incoming, isolateFirstSentence = false, carryOverSplitRatio = 0f)
             rememberSpokenPage(incoming, resolved.translated)
             if (!resolved.translatedFromCache) {
-                scheduleBookMemoryUpdate(UnspeakableBlockDetector.textForBookMemory(incoming), resolved.translated)
+                scheduleBookMemoryUpdate(UnspeakableBlockDetector.textForBookMemory(incoming), resolved.translated, bookIdAtStart)
             }
             recordPageRead()
+            notifyPageTranslated(incoming, resolved.translated)
             speakResolved(resolved, incoming)
             PageSpeakResult.SPOKEN
         } catch (cancelled: CancellationException) {
@@ -646,6 +652,7 @@ class ReaderEngine(
             unspeakableSpanPages = page.unspeakableSpanPages,
         )
         rememberSpokenPage(page.originalText, page.translatedText)
+        notifyPageTranslated(page.originalText, page.translatedText)
         sessionJobActive = true
         sessionOpen = true
         _state.update {
@@ -723,6 +730,7 @@ class ReaderEngine(
     }
 
     fun finishComic(original: String, translated: String, status: String) {
+        if (original.isNotBlank()) notifyPageTranslated(original, translated)
         sessionJobActive = false
         lastComicSource = original
         _state.update {
@@ -749,6 +757,7 @@ class ReaderEngine(
         previousContext: String? = null,
     ): ComicTranslationResult {
         val settings = settingsRepository.current()
+        val bookIdAtStart = bookMemoryRepository.activeProfile()?.id
         requireAuth(settings.authMode)
         val pageText = bubbles.joinToString("\n") { it.sourceText }
         val target = currentStatsTarget()
@@ -818,7 +827,7 @@ class ReaderEngine(
             val translatedExtras = extras.joinToString("\n") { it.translation }
             val translated = listOf(translatedBubbles, translatedExtras).filter { it.isNotBlank() }.joinToString("\n")
             val source = listOf(pageText, extras.joinToString("\n") { it.source }).filter { it.isNotBlank() }.joinToString("\n")
-            scheduleBookMemoryUpdate(source.ifBlank { pageText }, translated)
+            scheduleBookMemoryUpdate(source.ifBlank { pageText }, translated, bookIdAtStart)
             parsed.copy(extraBubbles = extras)
         }
     }
@@ -951,8 +960,22 @@ class ReaderEngine(
         }
     }
 
-    private fun scheduleBookMemoryUpdate(sourceText: String, translatedText: String) {
-        val profile = bookMemoryRepository.activeProfile() ?: return
+    /** v48: notified after each translated page (reading or comic) with source and translation. */
+    @Volatile
+    var onPageTranslated: ((source: String, translated: String) -> Unit)? = null
+
+    private fun notifyPageTranslated(source: String, translated: String) {
+        runCatching { onPageTranslated?.invoke(source, translated) }
+    }
+
+    private fun scheduleBookMemoryUpdate(
+        sourceText: String,
+        translatedText: String,
+        profileId: String? = bookMemoryRepository.activeProfile()?.id,
+    ) {
+        // [profileId] is the book that was active when this page started, so a switch made while the
+        // page (or its memory extraction) was in flight cannot move the update to another book.
+        val profile = profileId?.let { id -> bookMemoryRepository.current().profiles.firstOrNull { it.id == id } } ?: return
         if (!authSession.isConfigured()) return
         bookMemoryScope.launch {
             try {

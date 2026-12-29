@@ -201,6 +201,22 @@ fun SettingsScreen(
             onSelect = { name -> onSettingsChange { it.copy(captureMode = CaptureMode.valueOf(name)) } },
         )
 
+        Text("Book change detection", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        ToggleRow(
+            label = "Detect book changes",
+            checked = settings.detectBookChanges,
+            subtitle = "Notice when the reader app, its title, or the page content looks like a different book, and ask whether to switch",
+        ) { checked ->
+            onSettingsChange { it.copy(detectBookChanges = checked) }
+        }
+        ToggleRow(
+            label = "Auto-switch to remembered books",
+            checked = settings.autoSwitchRememberedBooks && settings.detectBookChanges,
+            subtitle = "Switch automatically when this app and title were confirmed for a saved book before (with Undo)",
+        ) { checked ->
+            onSettingsChange { it.copy(autoSwitchRememberedBooks = checked) }
+        }
+
         ToggleRow("Show original text on card", settings.showOriginalText) { checked ->
             onSettingsChange { it.copy(showOriginalText = checked) }
         }

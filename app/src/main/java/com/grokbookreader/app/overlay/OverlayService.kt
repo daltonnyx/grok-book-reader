@@ -157,6 +157,7 @@ class OverlayService : Service() {
         }
         engine.setAutoNext(app.settingsRepository.current().autoTurnPage)
         engine.onPlaybackFinished = { onCurrentPageFinished() }
+        setupBookChangeDetection(app)
         engine.onPlaybackChunkStarted = { index, _, durationMs -> onPlaybackChunkStarted(index, durationMs) }
         engine.onPlaybackChunkProgress = { index, positionMs, _ -> onPlaybackChunkProgress(index, positionMs) }
         engine.onPlaybackChunkFinished = { index, _ -> onPlaybackChunkFinished(index) }
@@ -225,6 +226,9 @@ class OverlayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        engine.onPageTranslated = null
+        bookChangePromptTimeoutJob?.cancel()
+        bookChangeBannerJob?.cancel()
         readJob?.cancel()
         cancelPrefetch()
         cancelManualPageWatch(resetEngine = false)
@@ -289,6 +293,8 @@ class OverlayService : Service() {
                 val peeking by comicPeeking.collectAsStateWithLifecycle()
                 val manualPaused by translationPaused.collectAsStateWithLifecycle()
                 val autoPaused by autoPausedForContextState.collectAsStateWithLifecycle()
+                val promptForUi by bookChangePromptState.collectAsStateWithLifecycle()
+                val bannerForUi by bookChangeBannerState.collectAsStateWithLifecycle()
                 val paused = ReaderResumePolicy.effectivelyPaused(manualPaused, autoPaused)
                 GrokBookReaderTheme {
                     FloatingReaderOverlay(
@@ -317,17 +323,24 @@ class OverlayService : Service() {
                                 if (layoutParams?.width != target) scheduleOverlayWindowRefresh()
                             }
                         },
+                        bookChangePrompt = promptForUi,
+                        bookChangeBanner = bannerForUi,
+                        onBookChangeSwitch = { id -> resolveBookChangePrompt(switchTo = id) },
+                        onBookChangeNewBook = { resolveBookChangePrompt(newBook = true) },
+                        onBookChangeKeep = { resolveBookChangePrompt(keep = true) },
+                        onBookChangeUndo = { undoBookChangeAutoSwitch() },
                         onSelectBookProfile = { id ->
-                            app.bookMemoryRepository.setActive(id)
-                            engine.clearReadingBuffers()
-                            loadComicContextForActiveBook()
-                            overlayView?.post { clampOverlay() }
+                            switchActiveBook(id)
+                            if (bookChangeController?.promptShowing == true) {
+                                resolveBookChangePrompt(switchTo = id, alreadySwitched = true)
+                            }
                         },
                         onCreateBookProfile = {
-                            app.bookMemoryRepository.createAndActivate()
-                            engine.clearReadingBuffers()
-                            loadComicContextForActiveBook()
-                            overlayView?.post { clampOverlay() }
+                            switchActiveBook(null, create = true)
+                            if (bookChangeController?.promptShowing == true) {
+                                val created = app.bookMemoryRepository.activeProfile()?.id
+                                if (created != null) resolveBookChangePrompt(switchTo = created, alreadySwitched = true)
+                            }
                         },
                         onDrag = { dx, dy -> moveOverlay(dx, dy) },
                         onReadPage = { readPage() },
@@ -809,6 +822,7 @@ class OverlayService : Service() {
             com.grokbookreader.app.capture.PageOverlapDeduper.analyze(previous, next).identical
 
     private fun startPrefetch() {
+        if (bookChangeHold.value) return
         if (prefetchJob?.isActive == true) return
         if (screenOff) return
         val generation = prefetchGeneration
@@ -862,6 +876,10 @@ class OverlayService : Service() {
     private fun onCurrentPageFinished() {
         monitorJob?.cancel()
         if (!TranslationPausePolicy.allowsPageTurnContinue(translationPaused.value)) return
+        if (bookChangeHold.value) {
+            bookChangeDeferredReadingContinue = true
+            return
+        }
         if (engine.hasPendingEndOfBookFlush()) {
             readJob = scope.launch {
                 prefetchJob?.join()
@@ -960,6 +978,7 @@ class OverlayService : Service() {
     }
 
     private fun onManualPageChangeSignal(eventPackage: String?, scrollOrWindowChange: Boolean = false) {
+        scheduleBookChangeContextCheck()
         if (comicMode()) {
             onComicContentChanged(eventPackage, scrollOrWindowChange)
             return
@@ -978,6 +997,7 @@ class OverlayService : Service() {
 
     private suspend fun inspectManualPageTurn(generation: Int) {
         if (!TranslationPausePolicy.allowsPageTurnContinue(translationPaused.value)) return
+        if (bookChangeHold.value) return
         if (screenOff) return
         if (autoPausedForContext && autoBlockedByContext(comic = false)) return
         if (autoPausedForContext) autoPausedForContext = false
@@ -1071,6 +1091,10 @@ class OverlayService : Service() {
 
     private fun maybeAutoNext() {
         if (!TranslationPausePolicy.allowsPageTurnContinue(translationPaused.value)) return
+        if (bookChangeHold.value) {
+            bookChangeDeferredReadingContinue = true
+            return
+        }
         if (screenOff) return
         if (!autoLoop || !engine.state.value.autoNext) return
         val service = ReaderAccessibilityService.instance
@@ -1319,6 +1343,7 @@ class OverlayService : Service() {
     }
 
     private fun onForegroundWindowChanged(window: ForegroundWindow) {
+        scheduleBookChangeContextCheck()
         val lock = activeReaderLock() ?: return
         when (ReaderScreenGuard.decide(lock, window, packageName, screenOff)) {
             ReaderContextDecision.OUT_OF_CONTEXT -> enterContextAutoPause(window)
@@ -1677,6 +1702,7 @@ class OverlayService : Service() {
 
     private fun startComicTranslate(force: Boolean, fromAutoTurn: Boolean = false) {
         if (translationPaused.value) return
+        if (fromAutoTurn && bookChangeHold.value) return
         if (screenOff) return
         if (fromAutoTurn && autoBlockedByContext(comic = true)) return
         if (!force && comicJob?.isActive == true) return
@@ -1803,7 +1829,7 @@ class OverlayService : Service() {
             val cached = if (bubbles.isEmpty()) null else app.comicStampCache.get(cacheKey)
             if (cached != null) {
                 rememberComicPage(pageFingerprint, pageText, cached)
-                rememberComicContext(pageText, cached)
+                rememberComicContext(pageText, cached, cacheKey.bookId)
                 showComicStamps(cached)
                 engine.finishComic(
                     original = bubbles.joinToString("\n") { it.sourceText },
@@ -1912,7 +1938,7 @@ class OverlayService : Service() {
                 .filter { it.isNotBlank() }
                 .joinToString("\n")
             rememberComicPage(pageFingerprint, rememberedText.ifBlank { pageText }, stamps)
-            rememberComicContext(rememberedText.ifBlank { pageText }, stamps)
+            rememberComicContext(rememberedText.ifBlank { pageText }, stamps, cacheKey.bookId)
             showComicStamps(stamps)
             engine.finishComic(
                 original = rememberedText.ifBlank { pageText },
@@ -2045,13 +2071,15 @@ class OverlayService : Service() {
         lastComicStamps = stamps
     }
 
-    private fun rememberComicContext(source: String, stamps: List<ComicStamp>) {
-        lastComicContext = ComicPageContext.format(
+    private fun rememberComicContext(source: String, stamps: List<ComicStamp>, bookId: String) {
+        // Save to the book this page was translated for, even if the active book changed meanwhile.
+        val app = application as GrokBookReaderApp
+        val context = ComicPageContext.format(
             source = source,
             translated = stamps.joinToString("\n") { it.translatedText },
         )
-        val app = application as GrokBookReaderApp
-        app.comicStampCache.setLastContext(activeComicBookId(app), lastComicContext)
+        app.comicStampCache.setLastContext(bookId, context)
+        if (activeComicBookId(app) == bookId) lastComicContext = context
     }
 
     private fun activeComicBookId(app: GrokBookReaderApp): String =
@@ -2163,6 +2191,8 @@ class OverlayService : Service() {
     }
 
     companion object {
+        private const val BOOK_CHANGE_PROMPT_TIMEOUT_MS = 15_000L
+        private const val BOOK_CHANGE_BANNER_MS = 6_000L
         const val ACTION_STOP = "com.grokbookreader.app.STOP"
         const val ACTION_SET_PROJECTION = "com.grokbookreader.app.SET_PROJECTION"
         const val ACTION_PLAY_PAUSE = "com.grokbookreader.app.PLAY_PAUSE"
@@ -2224,4 +2254,224 @@ class OverlayService : Service() {
             start(context)
         }
     }
+
+    // ------------------------------------------------------------------ v48 book change detection
+
+    private var bookChangeController: BookChangeController? = null
+    private val bookChangePromptState = MutableStateFlow<com.grokbookreader.app.memory.BookChangePrompt?>(null)
+    private val bookChangeBannerState = MutableStateFlow<com.grokbookreader.app.memory.BookChangeBanner?>(null)
+    /** Separate from manual and context auto-pause: blocks automatic translation while the prompt is showing. */
+    private val bookChangeHold = MutableStateFlow(false)
+    private var bookChangeDeferredReadingContinue = false
+    private var bookChangePromptTimeoutJob: Job? = null
+    private var bookChangeBannerJob: Job? = null
+    private var bookChangeContextJob: Job? = null
+    private var bookChangeProgrammaticActiveId: String? = null
+    private var bookChangeProgrammaticSwitch = false
+    private var lastBookChangePackage: String? = null
+    private var lastBookChangeTitle: String? = null
+
+    private fun setupBookChangeDetection(app: GrokBookReaderApp) {
+        val controller = BookChangeController(app.bookMemoryRepository, app.bookAppMappingStore)
+        bookChangeController = controller
+        scope.launch {
+            controller.prompt.collect { prompt ->
+                bookChangePromptState.value = prompt
+                bookChangeHold.value = prompt != null
+                if (prompt == null && bookChangeDeferredReadingContinue) resumeAfterBookChangePrompt()
+                scheduleOverlayWindowRefresh()
+                bookChangePromptTimeoutJob?.cancel()
+                if (prompt != null) {
+                    bookChangePromptTimeoutJob = scope.launch {
+                        delay(BOOK_CHANGE_PROMPT_TIMEOUT_MS)
+                        controller.onPromptTimeout(prompt.id)
+                        if (!controller.promptShowing) resumeAfterBookChangePrompt()
+                    }
+                }
+            }
+        }
+        scope.launch {
+            controller.banner.collect { banner ->
+                bookChangeBannerState.value = banner
+                scheduleOverlayWindowRefresh()
+                bookChangeBannerJob?.cancel()
+                if (banner != null) {
+                    bookChangeBannerJob = scope.launch {
+                        delay(BOOK_CHANGE_BANNER_MS)
+                        if (controller.currentBanner()?.id == banner.id) controller.dismissBanner()
+                    }
+                }
+            }
+        }
+        scope.launch {
+            var lastActive = app.bookMemoryRepository.current().activeBookProfileId
+            var lastProfiles = app.bookMemoryRepository.current().profiles.map { it.id }.toSet()
+            app.bookMemoryRepository.snapshot.collect { snapshot ->
+                val ids = snapshot.profiles.map { it.id }.toSet()
+                if (ids != lastProfiles) {
+                    lastProfiles = ids
+                    controller.onProfilesChanged()
+                }
+                if (snapshot.activeBookProfileId != lastActive) {
+                    lastActive = snapshot.activeBookProfileId
+                    val programmatic = bookChangeProgrammaticSwitch &&
+                        snapshot.activeBookProfileId == bookChangeProgrammaticActiveId
+                    bookChangeProgrammaticSwitch = false
+                    if (!programmatic) {
+                        val (pkg, title) = currentReaderAppAndTitle()
+                        controller.onActiveBookChanged(pkg, title, recordMapping = true)
+                    }
+                }
+            }
+        }
+        engine.onPageTranslated = { source, translated ->
+            scope.launch { onBookChangePageTranslated(source, translated) }
+        }
+    }
+
+    private fun currentReaderAppAndTitle(): Pair<String?, String?> {
+        val accessibility = ReaderAccessibilityService.instance
+        val lock = activeReaderLock()
+        val pkg = lock?.targetPackage
+            ?: accessibility?.foregroundWindow()?.packageName?.takeIf { !ReaderScreenGuard.isIgnoredPackage(it, packageName) }
+        val title = com.grokbookreader.app.accessibility.ReaderTitleReader.readTitle(accessibility, pkg)
+        if (pkg != null) lastBookChangePackage = pkg
+        if (title != null) lastBookChangeTitle = title
+        return (pkg ?: lastBookChangePackage) to (title ?: lastBookChangeTitle.takeIf { pkg == null || pkg == lastBookChangePackage })
+    }
+
+    private fun scheduleBookChangeContextCheck() {
+        if (bookChangeContextJob?.isActive == true) return
+        bookChangeContextJob = scope.launch {
+            delay(700)
+            checkBookChangeContext()
+        }
+    }
+
+    private fun checkBookChangeContext() {
+        val controller = bookChangeController ?: return
+        val app = application as GrokBookReaderApp
+        val settings = app.settingsRepository.current()
+        if (!settings.detectBookChanges) return
+        if (screenOff) return
+        if (activeReaderLock() == null && !comicMode()) {
+            // Reading mode before the first page: nothing is linked yet.
+            if (app.bookMemoryRepository.activeProfile() == null) return
+        }
+        val foreground = ReaderAccessibilityService.instance?.foregroundWindow()?.packageName
+        if (ReaderScreenGuard.isIgnoredPackage(foreground, packageName)) return
+        val (pkg, title) = currentReaderAppAndTitle()
+        val autoId = controller.onReaderContext(
+            packageName = pkg,
+            visibleTitle = title,
+            detectionEnabled = settings.detectBookChanges,
+            autoSwitchEnabled = settings.autoSwitchRememberedBooks,
+        )
+        if (autoId != null) performBookChangeAutoSwitch(autoId, pkg, title)
+    }
+
+    private fun onBookChangePageTranslated(source: String, translated: String) {
+        val controller = bookChangeController ?: return
+        val app = application as GrokBookReaderApp
+        val settings = app.settingsRepository.current()
+        checkBookChangeContext()
+        if (!settings.detectBookChanges || controller.promptShowing) return
+        val (pkg, title) = currentReaderAppAndTitle()
+        controller.onTranslatedPage(source, translated, pkg, title, settings.detectBookChanges)
+    }
+
+    /** Existing book-switch path: active profile, reading buffers, rolling comic context. */
+    private fun switchActiveBook(id: String?, create: Boolean = false, newTitle: String? = null) {
+        val app = application as GrokBookReaderApp
+        if (create) {
+            app.bookMemoryRepository.createAndActivate(newTitle)
+        } else {
+            app.bookMemoryRepository.setActive(id)
+        }
+        engine.clearReadingBuffers()
+        lastComicContext = ""
+        loadComicContextForActiveBook()
+        overlayView?.post { clampOverlay() }
+    }
+
+    private fun performBookChangeAutoSwitch(bookId: String, pkg: String?, title: String?) {
+        val controller = bookChangeController ?: return
+        val app = application as GrokBookReaderApp
+        val previous = app.bookMemoryRepository.activeProfile()?.id
+        if (previous == bookId) return
+            switchActiveBook(bookId)
+            bookChangeProgrammaticSwitch = true
+            bookChangeProgrammaticActiveId = bookId
+            controller.noteAutoSwitchTarget(bookId)
+            controller.onActiveBookChanged(pkg, title, recordMapping = false)
+        controller.showAutoSwitchBanner(bookId, previous, pkg, title)
+    }
+
+    private fun resolveBookChangePrompt(
+        switchTo: String? = null,
+        newBook: Boolean = false,
+        keep: Boolean = false,
+        alreadySwitched: Boolean = false,
+    ) {
+        val controller = bookChangeController ?: return
+        val prompt = controller.currentPrompt() ?: return
+        val app = application as GrokBookReaderApp
+        val pkg = prompt.packageName ?: lastBookChangePackage
+        val title = prompt.detectedTitle ?: lastBookChangeTitle
+            when {
+                keep -> controller.onKeepCurrent()
+                newBook -> {
+                    switchActiveBook(null, create = true, newTitle = prompt.detectedTitle)
+                    val created = app.bookMemoryRepository.activeProfile()?.id
+                    if (created != null) {
+                        bookChangeProgrammaticSwitch = true
+                        bookChangeProgrammaticActiveId = created
+                        controller.noteAutoSwitchTarget(created)
+                        controller.onPromptNewBook(created, pkg, title)
+                    }
+                }
+                switchTo != null -> {
+                    if (!alreadySwitched) switchActiveBook(switchTo)
+                    bookChangeProgrammaticSwitch = true
+                    bookChangeProgrammaticActiveId = switchTo
+                    controller.noteAutoSwitchTarget(switchTo)
+                    controller.onPromptSwitched(switchTo, pkg, title)
+                }
+            }
+        if (keep) {
+            // Remember nothing permanently; suppression is session-only.
+        } else if (switchTo != null || newBook) {
+            // The page that triggered the prompt belongs to the chosen book; translate it again there.
+            if (comicMode() && comicSessionActive) startComicTranslate(force = true, fromAutoTurn = false)
+        }
+        bookChangePromptTimeoutJob?.cancel()
+        resumeAfterBookChangePrompt()
+    }
+
+    private fun undoBookChangeAutoSwitch() {
+        val controller = bookChangeController ?: return
+        val banner = controller.currentBanner() ?: return
+            switchActiveBook(banner.previousBookId)
+            bookChangeProgrammaticSwitch = true
+            bookChangeProgrammaticActiveId = banner.previousBookId
+            controller.noteAutoSwitchTarget(banner.previousBookId ?: "")
+            controller.onUndoAutoSwitch(banner)
+        bookChangeBannerJob?.cancel()
+    }
+
+    private fun resumeAfterBookChangePrompt() {
+        bookChangeHold.value = false
+        if (bookChangeDeferredReadingContinue && !comicMode()) {
+            bookChangeDeferredReadingContinue = false
+            if (!translationPaused.value && !screenOff) onCurrentPageFinished()
+        } else if (comicMode() && comicSessionActive && !translationPaused.value && !screenOff &&
+            (application as GrokBookReaderApp).settingsRepository.current().comicAutoTranslateOnPageTurn
+        ) {
+            // Pages turned while the prompt was showing were not translated; catch up on the current page.
+            startComicTranslate(force = true, fromAutoTurn = true)
+        } else {
+            bookChangeDeferredReadingContinue = false
+        }
+    }
+
 }

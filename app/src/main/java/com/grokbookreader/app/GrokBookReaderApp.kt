@@ -37,6 +37,8 @@ class GrokBookReaderApp : Application() {
         private set
     lateinit var comicStampCache: ComicStampCache
         private set
+    lateinit var bookAppMappingStore: com.grokbookreader.app.memory.BookAppMappingStore
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -50,12 +52,16 @@ class GrokBookReaderApp : Application() {
         authSession = AuthSession(settingsRepository, settingsRepository.credentials, oauthClient)
         bookPageStore = BookPageStore(java.io.File(filesDir, BookPageStore.ROOT_DIR_NAME))
         comicStampCache = ComicStampCache(storageDir = java.io.File(filesDir, ComicStampCache.ROOT_DIR_NAME))
+        bookAppMappingStore = com.grokbookreader.app.memory.BookAppMappingStore(
+            com.grokbookreader.app.memory.SharedPreferencesBookAppMappingPersistence(this),
+        )
         bookMemoryRepository = BookMemoryRepository(
             persistence = SharedPreferencesBookMemoryPersistence(this),
             maxGlossaryTerms = { settingsRepository.current().maxGlossaryTerms },
             onProfileDeleted = { profileId ->
                 bookPageStore.clearBookPages(profileId)
                 comicStampCache.clearBook(profileId)
+                bookAppMappingStore.removeProfile(profileId)
             },
         )
         usageStatsRepository = UsageStatsRepository(SharedPreferencesUsageStatsPersistence(this))

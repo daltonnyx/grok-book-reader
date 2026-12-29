@@ -34,6 +34,7 @@ class ReaderAccessibilityService : AccessibilityService() {
         if (eventPackage == packageName) return
         val eventType = event?.eventType ?: return
         if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            ReaderTitleReader.noteWindowStateEvent(eventPackage, event.text.orEmpty() + listOf(event.contentDescription))
             val updated = ReaderScreenGuard.trackWindowState(
                 previous = trackedForeground,
                 eventPackage = eventPackage,

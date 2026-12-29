@@ -92,6 +92,8 @@ class SettingsRepository(context: Context) {
             } else {
                 true
             },
+            detectBookChanges = prefs.getBoolean(KEY_DETECT_BOOK_CHANGES, true),
+            autoSwitchRememberedBooks = prefs.getBoolean(KEY_AUTO_SWITCH_REMEMBERED_BOOKS, true),
             comicBubbleOpacity = if (prefs.contains(KEY_COMIC_BUBBLE_OPACITY)) {
                 prefs.getFloat(KEY_COMIC_BUBBLE_OPACITY, ReaderSettings.DEFAULT_COMIC_BUBBLE_OPACITY)
             } else {
@@ -136,6 +138,8 @@ class SettingsRepository(context: Context) {
             .putString(KEY_COMIC_OCR_SCRIPT, safe.comicOcrScript.name)
             .putBoolean(KEY_COMIC_AUTO_TRANSLATE, safe.comicAutoTranslateOnPageTurn)
             .putFloat(KEY_COMIC_BUBBLE_OPACITY, safe.comicBubbleOpacity)
+            .putBoolean(KEY_DETECT_BOOK_CHANGES, safe.detectBookChanges)
+            .putBoolean(KEY_AUTO_SWITCH_REMEMBERED_BOOKS, safe.autoSwitchRememberedBooks)
             .apply()
     }
 
@@ -179,5 +183,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_COMIC_OCR_SCRIPT = "comic_ocr_script"
         private const val KEY_COMIC_AUTO_TRANSLATE = "comic_auto_translate_on_page_turn"
         private const val KEY_COMIC_BUBBLE_OPACITY = "comic_bubble_opacity"
+        private const val KEY_DETECT_BOOK_CHANGES = "detect_book_changes"
+        private const val KEY_AUTO_SWITCH_REMEMBERED_BOOKS = "auto_switch_remembered_books"
     }
 }

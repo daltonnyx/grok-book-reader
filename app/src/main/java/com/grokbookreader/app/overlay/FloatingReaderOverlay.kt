@@ -103,12 +103,18 @@ fun FloatingReaderOverlay(
     onReadingPlayPause: () -> Unit = {},
     onBarSizeChanged: () -> Unit = {},
     onContentWidthChanged: (Int) -> Unit = {},
+    bookChangePrompt: com.grokbookreader.app.memory.BookChangePrompt? = null,
+    bookChangeBanner: com.grokbookreader.app.memory.BookChangeBanner? = null,
+    onBookChangeSwitch: (String) -> Unit = {},
+    onBookChangeNewBook: () -> Unit = {},
+    onBookChangeKeep: () -> Unit = {},
+    onBookChangeUndo: () -> Unit = {},
 ) {
     val state by engine.state.collectAsStateWithLifecycle()
     val activeProfile = bookMemory.activeProfile()
     var chrome by remember { mutableStateOf(OverlayChromeState()) }
     val measuredContentWidth = remember { intArrayOf(0) }
-    LaunchedEffect(comicMode, activeProfile?.title, translationPaused) {
+    LaunchedEffect(comicMode, activeProfile?.title, translationPaused, bookChangePrompt?.id, bookChangeBanner?.id) {
         if (measuredContentWidth[0] > 0) onContentWidthChanged(measuredContentWidth[0])
         onBarSizeChanged()
     }
@@ -380,6 +386,19 @@ fun FloatingReaderOverlay(
                 },
                 error = !translationPaused && state.phase == ReaderPhase.ERROR,
             )
+        }
+
+        if (bookChangePrompt != null && !chrome.minimized) {
+            BookChangePromptCard(
+                prompt = bookChangePrompt,
+                bookTitles = bookMemory.profiles.associate { it.id to it.title },
+                onSwitch = onBookChangeSwitch,
+                onNewBook = onBookChangeNewBook,
+                onChoose = { updateChrome(chrome.copy(bookSwitcherOpen = true, transcriptOpen = false)) },
+                onKeep = onBookChangeKeep,
+            )
+        } else if (bookChangeBanner != null && !chrome.minimized) {
+            BookChangeBannerCard(banner = bookChangeBanner, onUndo = onBookChangeUndo)
         }
 
         if (chrome.bookSwitcherOpen) {
