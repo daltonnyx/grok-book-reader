@@ -48,6 +48,18 @@ Leave the defaults if you want English → Vietnamese:
 
 Translation is language-agnostic: pick any source and target language. Speech uses Grok TTS (`POST https://api.x.ai/v1/tts`) with 20 target language options, including English, Vietnamese, Chinese, Japanese, Korean, French, German, Spanish (Spain/Mexico), Portuguese (Brazil/Portugal), and Arabic variants. Speech speed is adjustable from 0.7x to 1.5x.
 
+### Better voices
+
+You can use a cloned voice for reading aloud:
+
+1. In the [xAI console](https://console.x.ai), create a custom voice by uploading a short reference clip (up to 120 seconds). For audiobooks, use a quiet recording of a single speaker reading prose naturally, ideally 90–120 seconds. Only clone a voice you have permission to use.
+2. Open the three-dot menu on the voice card and select **Copy Voice ID**.
+3. In the app, open **Settings → Voice** and paste it into **Custom voice ID**, or select the custom voice from the voice picker. Choose **Use built-in voice** to switch back.
+
+Custom voices are currently available only in the United States, excluding Illinois, according to [xAI's documentation](https://docs.x.ai/developers/model-capabilities/audio/custom-voices). Without a custom voice, the built-in **orion** voice is a good choice for audiobooks.
+
+The same settings let you turn on or off natural reading of numbers and symbols, book pronunciations, and pauses between paragraphs and dialogue. Audio quality defaults to high (44.1 kHz); standard (24 kHz) uses less data and storage. To change how a name is spoken, edit its optional **Pronunciation** field in the book's memory.
+
 ### 3. Grant permissions
 
 On **Home**, grant:

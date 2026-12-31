@@ -147,6 +147,8 @@ object GlossaryRewriteApplier {
             if (nextTarget.isBlank()) return@map entry
             entry.copy(
                 targetTerm = nextTarget,
+                pronunciation = if (entry.targetTerm.equals(nextTarget, ignoreCase = true)) entry.pronunciation else "",
+                pronunciationUserEdited = if (entry.targetTerm.equals(nextTarget, ignoreCase = true)) entry.pronunciationUserEdited else false,
                 note = incoming.note.trim().ifBlank { entry.note },
                 userEdited = true,
                 updatedAtMs = System.currentTimeMillis(),
@@ -158,6 +160,12 @@ object GlossaryRewriteApplier {
                 it.name.equals(note.name, ignoreCase = true)
             } ?: return@map note
             note.copy(
+                pronunciation = incoming.targetName.trim().let {
+                    if (it.isBlank() || it.equals(note.targetName, ignoreCase = true)) note.pronunciation else ""
+                },
+                pronunciationUserEdited = incoming.targetName.trim().let {
+                    if (it.isBlank() || it.equals(note.targetName, ignoreCase = true)) note.pronunciationUserEdited else false
+                },
                 targetName = incoming.targetName.trim().ifBlank { note.targetName },
                 addressStyle = incoming.addressStyle.trim().ifBlank { note.addressStyle },
                 userEdited = true,

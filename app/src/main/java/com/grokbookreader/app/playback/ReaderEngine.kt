@@ -10,6 +10,7 @@ import com.grokbookreader.app.comic.ComicBubble
 import com.grokbookreader.app.comic.ComicSpeakers
 import com.grokbookreader.app.comic.ComicTranslationPrompt
 import com.grokbookreader.app.comic.ComicTranslationResult
+import com.grokbookreader.app.data.AppSettings
 import com.grokbookreader.app.data.SettingsRepository
 import com.grokbookreader.app.data.VoiceInfo
 import com.grokbookreader.app.errors.ErrorLogRepository
@@ -212,7 +213,7 @@ class ReaderEngine(
         }
         scope.launch {
             voices = withContext(Dispatchers.IO) {
-                runCatching { api.listVoices(authSession.getValidAccessToken()) }
+                runCatching { api.listAllVoices(authSession.getValidAccessToken()) }
                     .getOrDefault(VoiceInfo.FALLBACK)
             }
         }
@@ -235,7 +236,7 @@ class ReaderEngine(
                 authMode = settings.authMode,
                 model = settings.translationModel,
                 targetLanguage = settings.targetLanguage,
-                voiceId = settings.voiceId,
+                voiceId = settings.effectiveVoiceId(),
                 ttsLanguage = LanguageCatalog.ttsLanguageFor(settings.targetLanguage),
             )
             report.checks.filterNot { it.ok }.forEach { check ->
@@ -1068,15 +1069,26 @@ class ReaderEngine(
     private data class SynthesizedChunks(
         val chunks: List<String>,
         val audio: List<ByteArray>,
+        val voiceId: String,
+        val audioCacheKey: String,
     )
 
-    private suspend fun synthesizeChunks(chunks: List<String>): SynthesizedChunks {
+    private suspend fun synthesizeChunks(chunks: List<String>, translated: String): SynthesizedChunks {
         return withContext(Dispatchers.IO) {
+            val settings = settingsRepository.current()
+            val profile = bookMemoryRepository.activeProfile()
+            val options = com.grokbookreader.app.network.TtsOptions.from(settings, profile)
+            val pauses = com.grokbookreader.app.network.NaturalPauses.paragraphEnds(translated, chunks)
             val audio = ArrayList<ByteArray?>(chunks.size)
             var emptyAudioError: GrokApiException? = null
-            for (chunk in chunks) {
+            for ((index, chunk) in chunks.withIndex()) {
                 try {
-                    audio += synthesizeChunk(chunk)
+                    audio += synthesizeChunk(
+                        chunk,
+                        settings = settings,
+                        options = options,
+                        pauseAfter = pauses[index],
+                    )
                 } catch (error: GrokApiException) {
                     if (!isEmptyTtsAudio(error)) throw error
                     emptyAudioError = error
@@ -1088,22 +1100,34 @@ class ReaderEngine(
                 throw emptyAudioError
                     ?: GrokApiException("Grok TTS returned empty audio.", 200, "", "POST /v1/tts")
             }
-            SynthesizedChunks(playable.first, playable.second)
+            SynthesizedChunks(
+                playable.first,
+                playable.second,
+                voiceId = settings.effectiveVoiceId(),
+                audioCacheKey = // Fallback audio is still valid MP3; cache it to avoid paying for the same page again.
+                com.grokbookreader.app.network.TtsOptions.audioCacheKey(settings),
+            )
         }
     }
 
     private fun isEmptyTtsAudio(error: GrokApiException): Boolean =
         error.message == "Grok TTS returned empty audio." && error.endpoint.contains("/tts")
 
-    private suspend fun synthesizeChunk(chunk: String): ByteArray {
-        val settings = settingsRepository.current()
+    private suspend fun synthesizeChunk(
+        chunk: String,
+        settings: AppSettings = settingsRepository.current(),
+        options: com.grokbookreader.app.network.TtsOptions? = null,
+        pauseAfter: Boolean = false,
+    ): ByteArray {
         val target = currentStatsTarget()
         val audio = api.synthesize(
             token = authSession.getValidAccessToken(),
             text = chunk,
-            voiceId = settings.voiceId,
+            voiceId = settings.effectiveVoiceId(),
             language = LanguageCatalog.ttsLanguageFor(settings.targetLanguage),
             speed = settings.speechSpeed,
+            pauseAfter = pauseAfter,
+            options = options ?: com.grokbookreader.app.network.TtsOptions.from(settings, bookMemoryRepository.activeProfile()),
         )
         usageStatsRepository.recordTts(target.first, target.second, chunk.length)
         return audio
@@ -1226,8 +1250,9 @@ class ReaderEngine(
                 normalizedText = incoming,
                 targetLanguage = settings.targetLanguage,
                 summarizeUnspeakableBlocks = settings.summarizeUnspeakableBlocks,
-                ttsVoice = settings.voiceId,
+                ttsVoice = settings.effectiveVoiceId(),
                 glossaryRevision = bookMemoryRepository.activeProfile()?.userGlossaryRevision ?: 0L,
+                audioCacheKey = com.grokbookreader.app.network.TtsOptions.audioCacheKey(settings),
             )?.takeUnless {
                 // Old entries saved before code summarization worked would replay raw code.
                 CodeSpeechGuard.cachedTranslationIsVerbatimCode(
@@ -1252,8 +1277,8 @@ class ReaderEngine(
                 // Audio saved before inline-code normalization would still speak symbols; redo it.
                 val audio = if (chunks == plainChunks && !repairedCache) bookPageStore.readAudioChunks(bookId, page) else null
                 if (audio == null && (chunks != plainChunks || repairedCache) && chunks.isNotEmpty()) {
-                    val synthesized = synthesizeChunks(chunks)
-                    maybeSavePage(incoming, page.translatedText, synthesized.chunks, synthesized.audio, carryOverSplitRatio)
+                    val synthesized = synthesizeChunks(chunks, page.translatedText)
+                    maybeSavePage(incoming, page.translatedText, synthesized.chunks, synthesized.audio, carryOverSplitRatio, synthesized)
                     return ResolvedSpeech(
                         translated = page.translatedText,
                         chunks = synthesized.chunks,
@@ -1277,8 +1302,8 @@ class ReaderEngine(
                 val translated = repairUntranslatedSentences(incoming, match!!.page.translatedText, fromCache = true)
                 val chunks = speakableChunks(TextChunker.chunkTranslatedTextForPlayback(translated, isolateFirstSentence)).map(InlineCode::normalizeForSpeech)
                 if (chunks.isEmpty()) throw IllegalStateException("The translation was empty.")
-                val synthesized = synthesizeChunks(chunks)
-                maybeSavePage(incoming, translated, synthesized.chunks, synthesized.audio, carryOverSplitRatio)
+                val synthesized = synthesizeChunks(chunks, translated)
+                maybeSavePage(incoming, translated, synthesized.chunks, synthesized.audio, carryOverSplitRatio, synthesized)
                 return ResolvedSpeech(
                     translated,
                     synthesized.chunks,
@@ -1299,8 +1324,8 @@ class ReaderEngine(
         )
         val chunks = speakableChunks(TextChunker.chunkTranslatedTextForPlayback(translated, isolateFirstSentence)).map(InlineCode::normalizeForSpeech)
         if (chunks.isEmpty()) throw IllegalStateException("The translation was empty.")
-        val synthesized = synthesizeChunks(chunks)
-        maybeSavePage(incoming, translated, synthesized.chunks, synthesized.audio, carryOverSplitRatio)
+        val synthesized = synthesizeChunks(chunks, translated)
+        maybeSavePage(incoming, translated, synthesized.chunks, synthesized.audio, carryOverSplitRatio, synthesized)
         return ResolvedSpeech(
             translated,
             synthesized.chunks,
@@ -1319,6 +1344,7 @@ class ReaderEngine(
         chunks: List<String>,
         audio: List<ByteArray>,
         carryOverSplitRatio: Float,
+        synthesized: SynthesizedChunks,
     ) {
         val settings = settingsRepository.current()
         if (!BookPageCachePolicy.shouldSave(settings.saveBookPageCache)) return
@@ -1330,11 +1356,12 @@ class ReaderEngine(
             sourceLanguage = settings.sourceLanguage,
             targetLanguage = settings.targetLanguage,
             translationModel = settings.translationModel,
-            ttsVoice = settings.voiceId,
+            ttsVoice = synthesized.voiceId,
             summarizeUnspeakableBlocks = settings.summarizeUnspeakableBlocks,
             carryOverSplitRatio = carryOverSplitRatio,
             audioChunks = audio,
             glossaryRevision = bookMemoryRepository.activeProfile()?.userGlossaryRevision ?: 0L,
+            audioCacheKey = synthesized.audioCacheKey,
         )
     }
 

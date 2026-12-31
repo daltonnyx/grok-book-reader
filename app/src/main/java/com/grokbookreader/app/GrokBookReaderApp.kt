@@ -80,6 +80,21 @@ class GrokBookReaderApp : Application() {
                 rawBody = errorBody,
             )
         }
+        grokApiClient.ttsOptions = {
+            com.grokbookreader.app.network.TtsOptions.from(
+                settingsRepository.current(),
+                bookMemoryRepository.activeProfile(),
+            )
+        }
+        grokApiClient.onTtsRetry = { errorBody ->
+            errorLogRepository.record(
+                source = com.grokbookreader.app.errors.ErrorLogSource.TTS,
+                message = "xAI rejected a new speech option; retried once with basic speech settings.",
+                endpoint = "POST /v1/tts",
+                httpStatus = 400,
+                rawBody = errorBody,
+            )
+        }
         readerEngine = ReaderEngine(
             this,
             settingsRepository,

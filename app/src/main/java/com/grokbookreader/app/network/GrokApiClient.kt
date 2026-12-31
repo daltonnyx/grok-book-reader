@@ -9,6 +9,7 @@ import com.grokbookreader.app.translation.TranslationPrompt
 import com.grokbookreader.app.usage.TokenUsage
 import com.grokbookreader.app.usage.XaiUsageParser
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -166,6 +167,50 @@ class GrokApiClient(
             }
             return parseVoices(body).ifEmpty { VoiceInfo.FALLBACK }
         }
+    }
+
+    fun listCustomVoices(token: String): List<VoiceInfo> {
+        val result = mutableListOf<VoiceInfo>()
+        try {
+            val seen = HashSet<String>()
+            var pagination: String? = null
+            for (page in 0 until 10) {
+                val builder = requireNotNull(("$baseUrl/custom-voices").toHttpUrlOrNull())
+                    .newBuilder().addQueryParameter("limit", "100")
+                if (pagination != null) builder.addQueryParameter("pagination_token", pagination)
+                val url = builder.build()
+                val request = Request.Builder()
+                    .url(url)
+                    .header("Authorization", "Bearer $token")
+                    .get()
+                    .build()
+                val next = http.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use null
+                    val body = response.body?.string().orEmpty()
+                    result += parseVoices(body).map { it.copy(isCustom = true) }
+                    val json = JSONObject(body)
+                    if (json.isNull("pagination_token")) null else json.optString("pagination_token").ifBlank { null }
+                }
+                if (next == null || !seen.add(next)) break
+                pagination = next
+            }
+        } catch (cancelled: java.util.concurrent.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Custom voice listing is optional; keep any voices already retrieved.
+        }
+        return result.distinctBy { it.voiceId.lowercase() }
+    }
+
+    fun listAllVoices(token: String): List<VoiceInfo> {
+        val builtIn = try {
+            listVoices(token)
+        } catch (cancelled: java.util.concurrent.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            VoiceInfo.FALLBACK
+        }
+        return (builtIn + listCustomVoices(token)).distinctBy { it.voiceId.lowercase() }
     }
 
     fun translate(
@@ -360,14 +405,21 @@ class GrokApiClient(
         }
     }
 
+    @Volatile
+    var ttsOptions: () -> TtsOptions = { TtsOptions() }
+    @Volatile
+    var onTtsRetry: ((errorBody: String) -> Unit)? = null
+
     fun synthesize(
         token: String,
         text: String,
         voiceId: String,
         language: String,
         speed: Float,
+        pauseAfter: Boolean = false,
+        options: TtsOptions? = null,
     ): ByteArray = wrapNetwork("POST /v1/tts") {
-        synthesizeCall(token, text, voiceId, language, speed)
+        synthesizeCall(token, text, voiceId, language, speed, pauseAfter, options ?: ttsOptions())
     }
 
     private fun synthesizeCall(
@@ -376,20 +428,22 @@ class GrokApiClient(
         voiceId: String,
         language: String,
         speed: Float,
+        pauseAfter: Boolean,
+        options: TtsOptions,
     ): ByteArray {
-        val payload = JSONObject()
-            .put("text", text)
-            .put("voice_id", voiceId)
-            .put("language", language)
-            .put(
-                "output_format",
-                JSONObject()
-                    .put("codec", "mp3")
-                    .put("sample_rate", 24000)
-                    .put("bit_rate", 128000),
-            )
-            .put("speed", speed.coerceIn(0.7f, 1.5f).toDouble())
+        val payload = TtsRequest.build(text, voiceId, language, speed, options, pauseAfter)
+        try {
+            return sendTts(token, payload)
+        } catch (error: GrokApiException) {
+            if (error.statusCode != 400 || !TtsRequest.isNewParameterError(error.rawBody)) throw error
+            val legacy = TtsRequest.build(text, voiceId, language, speed, options, pauseAfter, legacy = true)
+            if (legacy.toString() == payload.toString()) throw error
+            runCatching { onTtsRetry?.invoke(error.rawBody) }
+            return sendTts(token, legacy)
+        }
+    }
 
+    private fun sendTts(token: String, payload: JSONObject): ByteArray {
         val request = Request.Builder()
             .url("$baseUrl/tts")
             .header("Authorization", "Bearer $token")
@@ -781,12 +835,24 @@ class GrokApiClient(
 
     private fun runTtsCheck(token: String, voiceId: String, language: String): EndpointCheck {
         return try {
+            val options = ttsOptions()
+            var sample = "Xin chào.\n\nĐây là bài kiểm tra giọng đọc."
+            if (options.useBookPronunciations) {
+                val example = com.grokbookreader.app.memory.BookMemoryPrompt.prioritizeGlossary(options.glossary)
+                    .firstOrNull {
+                        TtsRequest.validKey(it.targetTerm.trim()) &&
+                            it.pronunciation.isNotBlank() &&
+                            it.pronunciation.trim().length <= TtsRequest.MAX_VALUE_CHARS
+                    }
+                if (example != null) sample += " " + example.targetTerm.trim() + "."
+            }
             val audio = synthesize(
                 token = token,
-                text = "Xin chào.",
+                text = sample,
                 voiceId = voiceId,
                 language = language,
                 speed = 1.0f,
+                options = options,
             )
             EndpointCheck(
                 name = "TTS",

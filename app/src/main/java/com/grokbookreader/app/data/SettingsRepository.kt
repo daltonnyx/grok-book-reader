@@ -24,7 +24,9 @@ class SettingsRepository(context: Context) {
         _settings.value = next
     }
 
-    private fun read(): AppSettings {
+    private fun read(): AppSettings = TtsPreferences.read(prefs, readBase())
+
+    private fun readBase(): AppSettings {
         val mode = runCatching {
             CaptureMode.valueOf(prefs.getString(KEY_CAPTURE, CaptureMode.AUTO.name) ?: CaptureMode.AUTO.name)
         }.getOrDefault(CaptureMode.AUTO)
@@ -144,6 +146,7 @@ class SettingsRepository(context: Context) {
             .putFloat(KEY_COMIC_BUBBLE_OPACITY, safe.comicBubbleOpacity)
             .putBoolean(KEY_DETECT_BOOK_CHANGES, safe.detectBookChanges)
             .putBoolean(KEY_AUTO_SWITCH_REMEMBERED_BOOKS, safe.autoSwitchRememberedBooks)
+            .let { TtsPreferences.write(it, safe) }
             .apply()
     }
 

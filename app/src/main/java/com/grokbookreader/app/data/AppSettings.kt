@@ -67,7 +67,14 @@ data class AppSettings(
     val detectBookChanges: Boolean = true,
     val autoSwitchRememberedBooks: Boolean = true,
     val reasoningEfforts: Map<String, String> = emptyMap(),
+    val customVoiceId: String = "",
+    val textNormalization: Boolean = true,
+    val useBookPronunciations: Boolean = true,
+    val audioQuality: AudioQuality = AudioQuality.HIGH,
+    val naturalPauses: Boolean = true,
 ) {
+    fun effectiveVoiceId(): String = customVoiceId.trim().ifBlank { voiceId }
+
     fun resolvedComicOcrScript(): ComicOcrScript {
         if (comicOcrScript != ComicOcrScript.AUTO) return comicOcrScript
         return when (sourceLanguage.lowercase()) {

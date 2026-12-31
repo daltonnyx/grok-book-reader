@@ -655,6 +655,7 @@ private fun GlossaryCastPane(
     var sourceTerm by remember(profile.id) { mutableStateOf("") }
     var targetTerm by remember(profile.id) { mutableStateOf("") }
     var termNote by remember(profile.id) { mutableStateOf("") }
+    var termPronunciation by remember(profile.id) { mutableStateOf("") }
     var characterName by remember(profile.id) { mutableStateOf("") }
     var characterTarget by remember(profile.id) { mutableStateOf("") }
     var addressStyle by remember(profile.id) { mutableStateOf("") }
@@ -702,13 +703,21 @@ private fun GlossaryCastPane(
                         OutlinedTextField(sourceTerm, { sourceTerm = it }, label = { Text("Source term") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                         OutlinedTextField(targetTerm, { targetTerm = it }, label = { Text("Locked translation") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                         OutlinedTextField(termNote, { termNote = it }, label = { Text("Note") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                        PronunciationField(termPronunciation) { termPronunciation = it }
                         Button(
                             onClick = {
                                 if (sourceTerm.isNotBlank() && targetTerm.isNotBlank()) {
-                                    onAddGlossary(GlossaryEntry(sourceTerm.trim(), targetTerm.trim(), termNote.trim(), userEdited = true))
+                                    onAddGlossary(
+                                        GlossaryEntry(
+                                            sourceTerm.trim(), targetTerm.trim(), termNote.trim(), userEdited = true,
+                                            pronunciation = termPronunciation.trim(),
+                                            pronunciationUserEdited = termPronunciation.isNotBlank(),
+                                        ),
+                                    )
                                     sourceTerm = ""
                                     targetTerm = ""
                                     termNote = ""
+                                    termPronunciation = ""
                                 }
                             },
                         ) { Text("Add glossary term") }
@@ -1034,6 +1043,7 @@ private fun GlossaryEditor(
 ) {
     var target by remember(entry.sourceTerm, entry.targetTerm) { mutableStateOf(entry.targetTerm) }
     var note by remember(entry.sourceTerm, entry.note) { mutableStateOf(entry.note) }
+    var pronunciation by remember(entry.sourceTerm, entry.pronunciation) { mutableStateOf(entry.pronunciation) }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1059,9 +1069,20 @@ private fun GlossaryEditor(
             if (expanded) {
                 OutlinedTextField(target, { target = it }, label = { Text("Locked translation") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(note, { note = it }, label = { Text("Note") }, modifier = Modifier.fillMaxWidth())
+                PronunciationField(pronunciation) { pronunciation = it }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = {
-                        onSave(entry.copy(targetTerm = target.trim(), note = note.trim(), userEdited = true))
+                        val changed = pronunciation.trim() != entry.pronunciation
+                        val targetChanged = !target.trim().equals(entry.targetTerm, ignoreCase = true)
+                        onSave(
+                            entry.copy(
+                                targetTerm = target.trim(),
+                                note = note.trim(),
+                                userEdited = true,
+                                pronunciation = if (targetChanged && !changed) "" else pronunciation.trim(),
+                                pronunciationUserEdited = if (changed) true else if (targetChanged) false else entry.pronunciationUserEdited,
+                            ),
+                        )
                         onExpandedChange(false)
                     }) { Text("Save") }
                     OutlinedButton(onClick = onDelete) { Text("Delete") }
@@ -1084,6 +1105,7 @@ private fun CharacterEditor(
     var targetName by remember(note.name, note.targetName) { mutableStateOf(note.targetName) }
     var address by remember(note.name, note.addressStyle) { mutableStateOf(note.addressStyle) }
     var appearance by remember(note.name, note.appearance) { mutableStateOf(note.appearance) }
+    var pronunciation by remember(note.name, note.pronunciation) { mutableStateOf(note.pronunciation) }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1117,11 +1139,17 @@ private fun CharacterEditor(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                PronunciationField(pronunciation) { pronunciation = it }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {
+                            val changed = pronunciation.trim() != note.pronunciation
+                            val nextName = targetName.trim().ifBlank { note.name }
+                            val targetChanged = !nextName.equals(note.targetName, ignoreCase = true)
                             onSave(
                                 note.copy(
+                                    pronunciation = if (targetChanged && !changed) "" else pronunciation.trim(),
+                                    pronunciationUserEdited = if (changed) true else if (targetChanged) false else note.pronunciationUserEdited,
                                     targetName = targetName.trim().ifBlank { note.name },
                                     addressStyle = address.trim(),
                                     appearance = appearance.trim().take(BookMemoryLimits.MAX_APPEARANCE_CHARS),
@@ -1287,4 +1315,16 @@ private fun CharacterPicker(
             }
         }
     }
+}
+
+@Composable
+private fun PronunciationField(value: String, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = { onChange(it.take(BookMemoryLimits.MAX_PRONUNCIATION_CHARS)) },
+        label = { Text("Pronunciation (optional)") },
+        placeholder = { Text("Respelling or /IPA/") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }

@@ -5,6 +5,7 @@ data class VoiceInfo(
     val name: String,
     val language: String = "multilingual",
     val gender: String? = null,
+    val isCustom: Boolean = false,
 ) {
     companion object {
         val FALLBACK: List<VoiceInfo> = listOf(

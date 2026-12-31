@@ -13,6 +13,8 @@ data class GlossaryEntry(
     val firstSeenPage: Int = 0,
     val lastSeenPage: Int = 0,
     val updatedAtMs: Long = 0L,
+    val pronunciation: String = "",
+    val pronunciationUserEdited: Boolean = false,
 )
 
 data class CharacterNote(
@@ -23,6 +25,8 @@ data class CharacterNote(
     val updatedAtMs: Long = 0L,
     /** v54: short visual description, e.g. "spiky blond hair, orange jacket". */
     val appearance: String = "",
+    val pronunciation: String = "",
+    val pronunciationUserEdited: Boolean = false,
 )
 
 data class BookProfile(
@@ -87,6 +91,7 @@ object BookMemoryLimits {
     const val DEFAULT_MAX_GLOSSARY = 100
     const val MAX_CHARACTERS = 25
     const val MAX_APPEARANCE_CHARS = 80
+    const val MAX_PRONUNCIATION_CHARS = 128
     const val MAX_PROMPT_CHARS = 5000
     const val DEFAULT_TITLE = "Book 1"
     const val GRACE_WINDOW_PAGES = 15
@@ -158,7 +163,9 @@ object BookMemoryJson {
                     .put("seenCount", entry.seenCount.coerceAtLeast(1))
                     .put("firstSeenPage", entry.firstSeenPage.coerceAtLeast(0))
                     .put("lastSeenPage", entry.lastSeenPage.coerceAtLeast(0))
-                    .put("updatedAtMs", entry.updatedAtMs.coerceAtLeast(0L)),
+                    .put("updatedAtMs", entry.updatedAtMs.coerceAtLeast(0L))
+                    .put("pronunciation", entry.pronunciation)
+                    .put("pronunciationUserEdited", entry.pronunciationUserEdited),
             )
         }
         val characters = JSONArray()
@@ -170,7 +177,9 @@ object BookMemoryJson {
                     .put("addressStyle", note.addressStyle)
                     .put("userEdited", note.userEdited)
                     .put("updatedAtMs", note.updatedAtMs.coerceAtLeast(0L))
-                    .put("appearance", note.appearance),
+                    .put("appearance", note.appearance)
+                .put("pronunciation", note.pronunciation)
+                .put("pronunciationUserEdited", note.pronunciationUserEdited),
             )
         }
         val relationships = JSONArray()
@@ -248,10 +257,18 @@ object BookMemoryJson {
                         firstSeenPage = item.optInt("firstSeenPage", 0).coerceAtLeast(0),
                         lastSeenPage = item.optInt("lastSeenPage", 0).coerceAtLeast(0),
                         updatedAtMs = item.optLong("updatedAtMs", 0L).coerceAtLeast(0L),
+                        pronunciation = pronunciationOf(item),
+                        pronunciationUserEdited = item.optBoolean("pronunciationUserEdited", false),
                     ),
                 )
             }
         }
+    }
+
+    private fun pronunciationOf(item: JSONObject): String {
+        val value = item.opt("pronunciation") as? String ?: return ""
+        val cleaned = value.trim()
+        return if (cleaned.length <= BookMemoryLimits.MAX_PRONUNCIATION_CHARS) cleaned else ""
     }
 
     private fun readCharacters(array: JSONArray?): List<CharacterNote> {
@@ -269,6 +286,8 @@ object BookMemoryJson {
                         userEdited = item.optBoolean("userEdited", false),
                         updatedAtMs = item.optLong("updatedAtMs", 0L).coerceAtLeast(0L),
                         appearance = item.optString("appearance").trim().take(BookMemoryLimits.MAX_APPEARANCE_CHARS),
+                        pronunciation = pronunciationOf(item),
+                        pronunciationUserEdited = item.optBoolean("pronunciationUserEdited", false),
                     ),
                 )
             }
@@ -432,6 +451,7 @@ object BookMemoryMerger {
                     seenCount = 1,
                     firstSeenPage = page,
                     lastSeenPage = page,
+                    pronunciation = incoming.pronunciation.trim().take(BookMemoryLimits.MAX_PRONUNCIATION_CHARS),
                 )
             } else {
                 val current = merged[index]
@@ -447,11 +467,18 @@ object BookMemoryMerger {
                     lastSeenPage = page,
                 )
                 merged[index] = if (current.userEdited) {
-                    refreshed
+                    if (!current.pronunciationUserEdited && current.pronunciation.isBlank()) {
+                        refreshed.copy(pronunciation = incoming.pronunciation.trim().take(BookMemoryLimits.MAX_PRONUNCIATION_CHARS))
+                    } else {
+                        refreshed
+                    }
                 } else {
+                    val suggested = incoming.pronunciation.trim().take(BookMemoryLimits.MAX_PRONUNCIATION_CHARS)
+                    val retained = if (current.targetTerm.equals(target, ignoreCase = true)) current.pronunciation else ""
                     refreshed.copy(
                         targetTerm = target,
                         note = incoming.note.trim().ifBlank { current.note },
+                        pronunciation = if (current.pronunciationUserEdited) current.pronunciation else suggested.ifBlank { retained },
                     )
                 }
             }
@@ -488,13 +515,22 @@ object BookMemoryMerger {
                     addressStyle = incoming.addressStyle.trim(),
                     userEdited = false,
                     appearance = incoming.appearance.trim().take(BookMemoryLimits.MAX_APPEARANCE_CHARS),
+                    pronunciation = incoming.pronunciation.trim().take(BookMemoryLimits.MAX_PRONUNCIATION_CHARS),
                 )
             } else {
                 val current = merged[index]
+                val suggested = incoming.pronunciation.trim().take(BookMemoryLimits.MAX_PRONUNCIATION_CHARS)
+                val nextName = incoming.targetName.trim().ifBlank { current.targetName }
+                val retained = if (current.targetName.equals(nextName, ignoreCase = true)) current.pronunciation else ""
                 merged[index] = if (current.userEdited) {
-                    current
+                    if (!current.pronunciationUserEdited && current.pronunciation.isBlank()) {
+                        current.copy(pronunciation = suggested)
+                    } else {
+                        current
+                    }
                 } else {
                     current.copy(
+                        pronunciation = if (current.pronunciationUserEdited) current.pronunciation else suggested.ifBlank { retained },
                         targetName = incoming.targetName.trim().ifBlank { current.targetName },
                         addressStyle = incoming.addressStyle.trim().ifBlank { current.addressStyle },
                         appearance = incoming.appearance.trim().take(BookMemoryLimits.MAX_APPEARANCE_CHARS)
@@ -887,6 +923,10 @@ object BookMemoryExtractorPrompt {
             append("Record both directions when both speak. Use only clearly named characters; skip unknown or generic speakers. ")
             append("When a pair's relationship or forms of address change in the story (for example strangers become friends, or a confession), return the new forms with a short since note instead of the old ones. ")
             append("characterUpdates items may also include appearance: a short visual description under 80 characters (hair, clothing, distinctive marks) that helps identify the character in comic panels. ")
+            append("Add optional pronunciation to glossaryUpdates and characterUpdates only for foreign names kept untranslated: a short respelling using ")
+            append(targetName)
+            append(" spelling for text-to-speech. ")
+            append("You may also return existing names on this page to supply a missing pronunciation, without changing locked terms. ")
             append("toneAndStyle is one or two concise sentences about genre, register, narrator voice, and translation style, and should change only if clearer. ")
             append("rollingSummary is three to five concise sentences of key context. ")
             append("Do not add markdown or commentary.")

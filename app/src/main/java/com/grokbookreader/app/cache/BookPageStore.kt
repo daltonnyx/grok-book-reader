@@ -26,6 +26,7 @@ data class SavedBookPage(
     val createdAtMs: Long,
     val updatedAtMs: Long,
     val glossaryRevision: Long = 0L,
+    val audioCacheKey: String = "",
 )
 
 data class CachedPageMatch(
@@ -57,6 +58,7 @@ class BookPageStore(
         summarizeUnspeakableBlocks: Boolean,
         ttsVoice: String,
         glossaryRevision: Long = 0L,
+        audioCacheKey: String? = null,
     ): CachedPageMatch? {
         val hash = contentHash(normalizedText)
         val page = readPages(bookId).firstOrNull { saved ->
@@ -65,7 +67,7 @@ class BookPageStore(
                 saved.summarizeUnspeakableBlocks == summarizeUnspeakableBlocks &&
                 saved.glossaryRevision == glossaryRevision
         } ?: return null
-        return CachedPageMatch(page = page, audioReady = audioReady(bookId, page, ttsVoice))
+        return CachedPageMatch(page = page, audioReady = audioReady(bookId, page, ttsVoice) && (audioCacheKey == null || page.audioCacheKey == audioCacheKey))
     }
 
     @Synchronized
@@ -81,6 +83,7 @@ class BookPageStore(
         carryOverSplitRatio: Float,
         audioChunks: List<ByteArray>,
         glossaryRevision: Long = 0L,
+        audioCacheKey: String = "",
     ): SavedBookPage {
         val bucket = bucketId(bookId)
         val dir = bookDir(bucket).apply { mkdirs() }
@@ -95,7 +98,9 @@ class BookPageStore(
         val pageId = previous?.pageId ?: idFactory()
         val pageNumber = previous?.pageNumber ?: ((existing.maxOfOrNull { it.pageNumber } ?: 0) + 1)
         val now = clock()
-        val chunkNames = audioChunks.indices.map { index -> "${pageId}_chunk_$index.mp3" }
+        val parts = audioCacheKey.split("|")
+        val format = if (parts.size >= 4) "_" + parts[2] + "_" + parts[3] else ""
+        val chunkNames = audioChunks.indices.map { index -> pageId + format + "_chunk_" + index + ".mp3" }
         val staged = chunkNames.mapIndexed { index, name ->
             val temp = File(dir, "$name.tmp")
             temp.writeBytes(audioChunks[index])
@@ -122,6 +127,7 @@ class BookPageStore(
             createdAtMs = previous?.createdAtMs ?: now,
             updatedAtMs = now,
             glossaryRevision = glossaryRevision.coerceAtLeast(0L),
+            audioCacheKey = audioCacheKey,
         )
         val next = existing.filterNot { it.pageId == pageId } + saved
         writePages(bucket, next.sortedBy { it.pageNumber })
@@ -288,6 +294,7 @@ class BookPageStore(
         .put("createdAtMs", page.createdAtMs)
         .put("updatedAtMs", page.updatedAtMs)
         .put("glossaryRevision", page.glossaryRevision.coerceAtLeast(0L))
+        .put("audioCacheKey", page.audioCacheKey)
 
     private fun decode(item: JSONObject): SavedBookPage {
         val files = item.optJSONArray("audioChunkFiles") ?: JSONArray()
@@ -310,6 +317,7 @@ class BookPageStore(
             createdAtMs = item.optLong("createdAtMs"),
             updatedAtMs = item.optLong("updatedAtMs"),
             glossaryRevision = item.optLong("glossaryRevision", 0L).coerceAtLeast(0L),
+            audioCacheKey = item.optString("audioCacheKey", ""),
         )
     }
 

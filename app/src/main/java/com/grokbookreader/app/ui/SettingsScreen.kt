@@ -180,13 +180,66 @@ fun SettingsScreen(
                 },
             )
         }
+        Text("Voice", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        val pickerVoices = (voices + VoiceInfo.FALLBACK.filter { fallback ->
+            voices.none { it.voiceId.equals(fallback.voiceId, ignoreCase = true) }
+        }).distinctBy { it.voiceId.lowercase() }
+        val activeVoice = settings.effectiveVoiceId()
         DropdownField(
             label = "Grok voice",
-            value = voices.firstOrNull { it.voiceId == settings.voiceId }?.let { "${it.name} (${it.voiceId})" }
-                ?: settings.voiceId,
-            options = voices.map { "${it.name} (${it.voiceId})" to it.voiceId },
-            onSelect = { id -> onSettingsChange { it.copy(voiceId = id) } },
+            value = pickerVoices.firstOrNull { it.voiceId.equals(activeVoice, ignoreCase = true) }
+                ?.let { voiceLabel(it) } ?: activeVoice,
+            options = pickerVoices.map { voiceLabel(it) to it.voiceId },
+            onSelect = { id ->
+                val custom = pickerVoices.firstOrNull { it.voiceId == id }?.isCustom == true
+                onSettingsChange {
+                    if (custom) it.copy(customVoiceId = id) else it.copy(voiceId = id, customVoiceId = "")
+                }
+            },
         )
+        Text(
+            "Tip: orion is made for audiobooks and narration.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+            value = settings.customVoiceId,
+            onValueChange = { value -> onSettingsChange { it.copy(customVoiceId = value.trim()) } },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Custom voice ID") },
+            singleLine = true,
+            supportingText = {
+                Text("Paste a cloned voice ID from the xAI console. When set, it overrides the built-in voice.")
+            },
+        )
+        if (settings.customVoiceId.isNotBlank()) {
+            OutlinedButton(onClick = { onSettingsChange { it.copy(customVoiceId = "") } }) {
+                Text("Use built-in voice")
+            }
+        }
+        ToggleRow(
+            label = "Read numbers & symbols naturally",
+            checked = settings.textNormalization,
+            subtitle = "Read numbers, dates, abbreviations and symbols as spoken words",
+        ) { checked -> onSettingsChange { it.copy(textNormalization = checked) } }
+        ToggleRow(
+            label = "Use book pronunciations",
+            checked = settings.useBookPronunciations,
+            subtitle = "Use the current book's saved pronunciations for names and terms",
+        ) { checked -> onSettingsChange { it.copy(useBookPronunciations = checked) } }
+        DropdownField(
+            label = "Audio quality",
+            value = settings.audioQuality.label,
+            options = com.grokbookreader.app.data.AudioQuality.entries.map { it.label to it.name },
+            onSelect = { name ->
+                onSettingsChange { it.copy(audioQuality = com.grokbookreader.app.data.AudioQuality.valueOf(name)) }
+            },
+        )
+        ToggleRow(
+            label = "Natural pauses",
+            checked = settings.naturalPauses,
+            subtitle = "Pause between paragraphs and around dialogue",
+        ) { checked -> onSettingsChange { it.copy(naturalPauses = checked) } }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = onPreviewVoice) { Text("Preview Voice") }
             OutlinedButton(onClick = onRefreshVoices) { Text("Refresh voices") }
@@ -580,5 +633,14 @@ private fun DropdownField(
                 )
             }
         }
+    }
+}
+
+private fun voiceLabel(voice: VoiceInfo): String {
+    val base = voice.name + " (" + voice.voiceId + ")"
+    return when {
+        voice.isCustom -> base + " — custom"
+        voice.voiceId.equals("orion", ignoreCase = true) -> base + " — audiobooks"
+        else -> base
     }
 }

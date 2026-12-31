@@ -74,6 +74,20 @@ class MainActivity : ComponentActivity() {
                 val authConfigured = remember(authTick, settings.authMode, apiKey, oauthSignedIn) {
                     app.authSession.isConfigured()
                 }
+                androidx.compose.runtime.LaunchedEffect(authTick, settings.authMode, oauthSignedIn, authConfigured) {
+                    if (authConfigured) {
+                        val loaded = withContext(Dispatchers.IO) {
+                            try {
+                                app.grokApiClient.listAllVoices(app.authSession.getValidAccessToken())
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
+                        if (loaded != null) voices = loaded
+                    }
+                }
                 val authStatusLabel = remember(authTick, settings.authMode, apiKey, oauthSignedIn) {
                     app.authSession.statusLabel()
                 }
@@ -183,7 +197,7 @@ class MainActivity : ComponentActivity() {
                                     com.grokbookreader.app.data.VoiceInfo.FALLBACK
                                 } else {
                                     runCatching {
-                                        app.grokApiClient.listVoices(app.authSession.getValidAccessToken())
+                                        app.grokApiClient.listAllVoices(app.authSession.getValidAccessToken())
                                     }.getOrDefault(com.grokbookreader.app.data.VoiceInfo.FALLBACK)
                                 }
                             }
