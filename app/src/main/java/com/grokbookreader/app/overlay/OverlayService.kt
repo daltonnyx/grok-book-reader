@@ -59,6 +59,7 @@ import com.grokbookreader.app.playback.PrefetchTrigger
 import com.grokbookreader.app.playback.PrefetchedPage
 import kotlinx.coroutines.CompletableDeferred
 import com.grokbookreader.app.playback.ReaderEngine
+import com.grokbookreader.app.playback.isPageCancellation
 import com.grokbookreader.app.playback.ReaderPhase
 import com.grokbookreader.app.translation.TextChunker
 import com.grokbookreader.app.ui.theme.GrokBookReaderTheme
@@ -85,9 +86,10 @@ class OverlayService : Service() {
     private var stampView: ComicStampOverlayView? = null
     private var stampWindowManager: WindowManager? = null
     private var stampUsesAccessibilityOverlay = false
-    private var comicJob: Job? = null
+    private val comicTurns = com.grokbookreader.app.playback.PageTurnCoordinator(scope)
+    private val comicJob: Job? get() = comicTurns.job
     private var comicDebounceJob: Job? = null
-    private var comicGeneration = 0
+    private val comicGeneration: Int get() = comicTurns.generation
     private val comicPeeking = MutableStateFlow(false)
     private var readJob: Job? = null
     private var prefetchJob: Job? = null
@@ -1247,10 +1249,7 @@ class OverlayService : Service() {
         val app = application as GrokBookReaderApp
         val next = if (comicMode()) ReaderMode.AUDIO else ReaderMode.COMIC_OVERLAY
         app.settingsRepository.update { it.copy(readerMode = next) }
-        comicDebounceJob?.cancel()
-        comicJob?.cancel()
-        comicJob = null
-        comicGeneration++
+        cancelComicWork()
         comicPeeking.value = false
         if (next == ReaderMode.COMIC_OVERLAY) {
             cancelPrefetch()
@@ -1367,9 +1366,9 @@ class OverlayService : Service() {
     private fun cancelComicWork() {
         comicDebounceJob?.cancel()
         comicDebounceJob = null
-        comicJob?.cancel()
-        comicJob = null
-        comicGeneration++
+        val wasActive = comicTurns.isActive
+        comicTurns.cancel()
+        if (wasActive) setOverlayHiddenForCapture(false)
     }
 
     private fun hideComicStamps() {
@@ -1525,32 +1524,29 @@ class OverlayService : Service() {
             targetPackage = comicTargetPackage,
             scrollOrWindowChange = scrollOrWindowChange,
             captureInFlight = comicJob?.isActive == true,
+            replaceInFlight = true,
+            debouncePending = comicTurns.isSettling,
+            userScroll = ReaderAccessibilityService.lastPageSignalWasScroll,
             nowMs = System.currentTimeMillis(),
             lastStampMutationMs = lastComicStampMutationMs,
             autoTranslateEnabled = settings.comicAutoTranslateOnPageTurn,
             paused = translationPaused.value,
         )
         if (decision.ignore) return
-        if (decision.clearStampsImmediately) {
-            comicPeeking.value = false
-            stampView?.clearStamps()
-            stampView?.setStampsVisible(true)
-            noteComicStampMutation()
+        // Stop the previous page now, including its HTTP request, before waiting for the screen to settle.
+        comicDebounceJob?.cancel()
+        comicDebounceJob = null
+        comicTurns.interrupt {
+            setOverlayHiddenForCapture(false)
+            if (decision.clearStampsImmediately) {
+                comicPeeking.value = false
+                stampView?.clearStamps()
+                stampView?.setStampsVisible(true)
+            }
+            engine.cancelPageSpeech()
         }
         if (!decision.scheduleRetranslate) return
-        comicDebounceJob?.cancel()
-        comicDebounceJob = scope.launch {
-            delay(800)
-            val latest = (application as GrokBookReaderApp).settingsRepository.current()
-            if (autoBlockedByContext(comic = true)) return@launch
-            if (comicSessionActive &&
-                !translationPaused.value &&
-                latest.readerMode == ReaderMode.COMIC_OVERLAY &&
-                latest.comicAutoTranslateOnPageTurn
-            ) {
-                startComicTranslate(force = true, fromAutoTurn = true)
-            }
-        }
+        startComicTranslate(force = true, fromAutoTurn = true, debounce = true)
     }
 
     private fun toggleTranslationPause() {
@@ -1651,11 +1647,8 @@ class OverlayService : Service() {
     private fun pauseTranslation() {
         translationPaused.value = true
         if (comicMode()) {
-            comicDebounceJob?.cancel()
-            comicDebounceJob = null
-            comicJob?.cancel()
-            comicJob = null
-            comicGeneration++
+            cancelComicWork()
+            setOverlayHiddenForCapture(false)
             engine.markTranslationPaused()
             return
         }
@@ -1712,15 +1705,29 @@ class OverlayService : Service() {
         }
     }
 
-    private fun startComicTranslate(force: Boolean, fromAutoTurn: Boolean = false) {
+    private fun startComicTranslate(force: Boolean, fromAutoTurn: Boolean = false, debounce: Boolean = false) {
         if (translationPaused.value) return
         if (fromAutoTurn && bookChangeHold.value) return
         if (screenOff) return
         if (fromAutoTurn && autoBlockedByContext(comic = true)) return
         if (!force && comicJob?.isActive == true) return
-        comicJob?.cancel()
-        val generation = ++comicGeneration
-        comicJob = scope.launch {
+        comicDebounceJob?.cancel()
+        comicDebounceJob = null
+        if (comicTurns.isActive) setOverlayHiddenForCapture(false)
+        comicTurns.start(debounce = debounce) { generation ->
+            if (debounce) {
+                val latest = (application as GrokBookReaderApp).settingsRepository.current()
+                if (autoBlockedByContext(comic = true) ||
+                    !comicSessionActive ||
+                    translationPaused.value ||
+                    screenOff ||
+                    bookChangeHold.value ||
+                    latest.readerMode != ReaderMode.COMIC_OVERLAY ||
+                    !latest.comicAutoTranslateOnPageTurn
+                ) {
+                    return@start
+                }
+            }
             translateComicPage(generation, fromAutoTurn = fromAutoTurn)
         }
     }
@@ -1757,10 +1764,13 @@ class OverlayService : Service() {
         val bitmap = try {
             withContext(Dispatchers.Default) { captureManager.captureScreenBitmap() }
         } catch (error: Exception) {
-            setOverlayHiddenForCapture(false)
             if (generation == comicGeneration) {
-                engine.fail(error.message ?: "Comic capture failed.")
+                setOverlayHiddenForCapture(false)
+                if (!error.isPageCancellation()) {
+                    engine.fail(error.message ?: "Comic capture failed.")
+                }
             }
+            if (error is kotlinx.coroutines.CancellationException) throw error
             return
         }
         try {
@@ -1779,9 +1789,10 @@ class OverlayService : Service() {
                 settings.comicReadsRightToLeft(),
                 hasBoundaryBetween = ComicBoundaryDetector.checker(bitmap),
             )
+            if (generation != comicGeneration) return
+            com.grokbookreader.app.playback.ensurePageActive()
             setOverlayHiddenForCapture(false)
             noteComicStampMutation()
-            if (generation != comicGeneration) return
             if (fromAutoTurn && autoBlockedByContext(comic = true)) {
                 hideComicStamps()
                 return
@@ -1874,6 +1885,8 @@ class OverlayService : Service() {
             } else {
                 null
             }
+            if (generation != comicGeneration) return
+            com.grokbookreader.app.playback.ensurePageActive()
             engine.markComicTranslating()
             val translation = engine.translateComicBubbles(
                 bubbles = bubbles,
@@ -1986,8 +1999,9 @@ class OverlayService : Service() {
                 }
             }
         } finally {
-            bitmap.recycle()
-            setOverlayHiddenForCapture(false)
+            com.grokbookreader.app.capture.OcrBitmapLifetime.recycle(bitmap)
+            // A cancelled page must not reveal the overlay while the next page is being captured.
+            if (generation == comicGeneration) setOverlayHiddenForCapture(false)
         }
     }
 
@@ -2126,11 +2140,7 @@ class OverlayService : Service() {
     }
 
     private fun clearComicOverlay() {
-        comicDebounceJob?.cancel()
-        comicDebounceJob = null
-        comicJob?.cancel()
-        comicJob = null
-        comicGeneration++
+        cancelComicWork()
         comicPeeking.value = false
         comicSessionActive = false
         comicTargetPackage = null

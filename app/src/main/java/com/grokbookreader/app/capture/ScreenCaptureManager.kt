@@ -29,6 +29,7 @@ import com.grokbookreader.app.comic.ComicTextOrientation
 import com.grokbookreader.app.data.ComicOcrScript
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -111,7 +112,7 @@ class ScreenCaptureManager(private val context: Context) {
         crop: PixelRect,
         script: ComicOcrScript,
     ): List<ComicOcrBlock> = withContext(Dispatchers.Default) {
-        val cropped = cropBitmap(bitmap, crop)
+        val cropped = OcrBitmapLifetime.derive(bitmap, cropBitmap(bitmap, crop))
         try {
             val offsetX = if (cropped === bitmap) 0 else crop.left.coerceAtLeast(0)
             val offsetY = if (cropped === bitmap) 0 else crop.top.coerceAtLeast(0)
@@ -130,6 +131,7 @@ class ScreenCaptureManager(private val context: Context) {
                     tile.width.coerceAtLeast(1).coerceAtMost(cropped.width - tile.left.coerceAtLeast(0)),
                     tile.height.coerceAtLeast(1).coerceAtMost(cropped.height - tile.top.coerceAtLeast(0)),
                 )
+                OcrBitmapLifetime.derive(cropped, tileBitmap)
                 val scaled = if (tile.scale != 1f) {
                     Bitmap.createScaledBitmap(
                         tileBitmap,
@@ -140,19 +142,21 @@ class ScreenCaptureManager(private val context: Context) {
                 } else {
                     tileBitmap
                 }
+                OcrBitmapLifetime.derive(tileBitmap, scaled)
                 try {
+                    ensureActive()
                     recognizeComicLines(scaled, script).forEach { block ->
                         val mapped = ComicOcrTiles.mapBoxToCrop(block.bounds, tile)
                         tiled += block.copy(bounds = mapped.offset(offsetX, offsetY))
                     }
                 } finally {
-                    if (scaled !== tileBitmap) scaled.recycle()
-                    tileBitmap.recycle()
+                    if (scaled !== tileBitmap) OcrBitmapLifetime.recycle(scaled)
+                    if (tileBitmap !== cropped) OcrBitmapLifetime.recycle(tileBitmap)
                 }
             }
             ComicOcrMerger.merge(fullPass, tiled)
         } finally {
-            if (cropped !== bitmap) cropped.recycle()
+            if (cropped !== bitmap) OcrBitmapLifetime.recycle(cropped)
         }
     }
 
@@ -162,9 +166,16 @@ class ScreenCaptureManager(private val context: Context) {
     ): List<ComicOcrBlock> {
         val image = InputImage.fromBitmap(bitmap, 0)
         val result = suspendCancellableCoroutine { cont ->
-            recognizerFor(script).process(image)
-                .addOnSuccessListener { text -> if (cont.isActive) cont.resume(text) }
-                .addOnFailureListener { error -> if (cont.isActive) cont.resumeWithException(error) }
+            val lease = OcrBitmapLifetime.begin(bitmap)
+            try {
+                recognizerFor(script).process(image)
+                    .addOnSuccessListener { text -> if (cont.isActive) cont.resume(text) }
+                    .addOnFailureListener { error -> if (cont.isActive) cont.resumeWithException(error) }
+                    .addOnCompleteListener(java.util.concurrent.Executor { it.run() }) { OcrBitmapLifetime.end(lease) }
+            } catch (error: Exception) {
+                OcrBitmapLifetime.end(lease)
+                throw error
+            }
         }
         return result.textBlocks.flatMap { block ->
             block.lines.mapNotNull { line ->

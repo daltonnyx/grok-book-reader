@@ -73,7 +73,12 @@ class ReaderAccessibilityService : AccessibilityService() {
             -> {
                 val scrollOrWindowChange = eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
                     eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-                onPageChangeSignal?.invoke(eventPackage, scrollOrWindowChange)
+                lastPageSignalWasScroll = eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+                try {
+                    onPageChangeSignal?.invoke(eventPackage, scrollOrWindowChange)
+                } finally {
+                    lastPageSignalWasScroll = false
+                }
             }
         }
     }
@@ -326,6 +331,7 @@ class ReaderAccessibilityService : AccessibilityService() {
             private set
 
         @Volatile
+        var lastPageSignalWasScroll: Boolean = false
         var onPageChangeSignal: ((String?, Boolean) -> Unit)? = null
 
         @Volatile

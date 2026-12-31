@@ -846,6 +846,7 @@ class ReaderEngine(
             BookMemoryPrompt.matchTermsForPage(bookMemoryRepository.activeProfile(), pageText),
         )
         return withContext(Dispatchers.IO) {
+            ensurePageActive()
             var usedVision = !imageDataUri.isNullOrBlank()
             val result = try {
                 api.translateComicBubbles(
@@ -864,6 +865,7 @@ class ReaderEngine(
                     sceneLine = sceneLine,
                 )
             } catch (error: GrokApiException) {
+                ensurePageActive()
                 val retryTextOnly = !imageDataUri.isNullOrBlank() &&
                     ComicTranslationPrompt.isVisionFailure(error.statusCode, error.message.orEmpty(), error.rawBody)
                 if (!retryTextOnly) throw error
@@ -891,18 +893,22 @@ class ReaderEngine(
                 model = result.model,
                 usage = result.usage,
             )
+            ensurePageActive()
             val parsed = ComicTranslationPrompt.parseResult(result.text)
             val extras = if (usedVision) parsed.extraBubbles else emptyList()
             if (parsed.nonComicScreen) {
                 // Not a comic page (chapter transition, comments, ad, library): no stamps, no memory update.
-                recordScene(bookIdAtStart, null, sceneOn, chapterChanged = true)
+                commitPage { recordScene(bookIdAtStart, null, sceneOn, chapterChanged = true) }
                 return@withContext ComicTranslationResult(translations = emptyMap(), extraBubbles = emptyList(), nonComicScreen = true)
             }
             if (parsed.translations.isEmpty() && extras.isEmpty()) {
                 throw GrokApiException("Grok did not return comic bubble translations.", null, result.text, "comic")
             }
-            val brokeBefore = sceneChapterBreak
-            recordScene(bookIdAtStart, parsed.scene, sceneOn)
+            val brokeBefore = commitPage {
+                val before = sceneChapterBreak
+                recordScene(bookIdAtStart, parsed.scene, sceneOn)
+                before
+            }
             // Scene used for this page's local fixes: the page's own scene, else the carried one (unless a chapter broke).
             val sceneForFix = if (!sceneOn) null else parsed.scene ?: if (brokeBefore) null else sceneStore.current(sceneBookId(bookIdAtStart))
             val intimateScene = sceneForFix?.intimate == true
@@ -940,7 +946,7 @@ class ReaderEngine(
                 notes += (named.notes + pronounced.notes).map { "extra: " + it }
                 extra.copy(translation = pronounced.text)
             }
-            if (notes.isNotEmpty()) {
+            if (notes.isNotEmpty()) commitPage {
                 recordFailure(
                     source = ErrorLogSource.TRANSLATION,
                     message = "Comic consistency check: " + notes.joinToString("; "),
@@ -956,22 +962,24 @@ class ReaderEngine(
             val translatedExtras = fixedExtras.joinToString("\n") { it.translation }
             val translated = listOf(translatedBubbles, translatedExtras).filter { it.isNotBlank() }.joinToString("\n")
             val source = listOf(pageText, extras.joinToString("\n") { it.source }).filter { it.isNotBlank() }.joinToString("\n")
-            scheduleBookMemoryUpdate(source.ifBlank { pageText }, translated, bookIdAtStart)
             val out = checked
-            if (bookIdAtStart != null) {
-                runCatching {
-                    val appearances = out.appearanceUpdates.map {
-                        CharacterNote(name = it.name, targetName = it.name, addressStyle = "", appearance = it.appearance)
+            commitPage {
+                scheduleBookMemoryUpdate(source.ifBlank { pageText }, translated, bookIdAtStart)
+                if (bookIdAtStart != null) {
+                    runCatching {
+                        val appearances = out.appearanceUpdates.map {
+                            CharacterNote(name = it.name, targetName = it.name, addressStyle = "", appearance = it.appearance)
+                        }
+                        val pairs = buildList {
+                            out.speakers.values.forEach { s ->
+                                if (ComicSpeakers.decentConfidence(s.confidence)) add(s.speaker to s.listener)
+                            }
+                            extras.forEach { e ->
+                                if (ComicSpeakers.decentConfidence(e.speakerConfidence)) add(e.speaker to e.listener)
+                            }
+                        }.filter { ComicSpeakers.isCharacter(it.first) && ComicSpeakers.isCharacter(it.second) }
+                        bookMemoryRepository.applyComicObservations(bookIdAtStart, appearances, pairs)
                     }
-                    val pairs = buildList {
-                        out.speakers.values.forEach { s ->
-                            if (ComicSpeakers.decentConfidence(s.confidence)) add(s.speaker to s.listener)
-                        }
-                        extras.forEach { e ->
-                            if (ComicSpeakers.decentConfidence(e.speakerConfidence)) add(e.speaker to e.listener)
-                        }
-                    }.filter { ComicSpeakers.isCharacter(it.first) && ComicSpeakers.isCharacter(it.second) }
-                    bookMemoryRepository.applyComicObservations(bookIdAtStart, appearances, pairs)
                 }
             }
             out
@@ -1106,13 +1114,13 @@ class ReaderEngine(
                 sceneContext = sceneOn,
                 sceneLine = sceneLineFor(sceneBook, settings.targetLanguage, sceneOn),
             )
-            if (recordSceneResult) recordScene(sceneBook, result.scene, sceneOn)
             usageStatsRepository.recordTranslation(
                 bookProfileId = target.first,
                 bookTitle = target.second,
                 model = result.model,
                 usage = result.usage,
             )
+            commitPage { if (recordSceneResult) recordScene(sceneBook, result.scene, sceneOn) }
             result.text
         }
     }
@@ -1466,7 +1474,22 @@ class ReaderEngine(
         )
     }
 
+    fun cancelPageSpeech() {
+        player.stop()
+        sessionJobActive = false
+        _state.update {
+            it.copy(
+                phase = ReaderPhase.IDLE,
+                status = "New page…",
+                originalText = "",
+                translatedText = "",
+                error = null,
+            )
+        }
+    }
+
     private fun recordException(source: ErrorLogSource, error: Throwable) {
+        if (error.isPageCancellation()) return
         val api = error as? GrokApiException
         val auth = error as? XaiAuthException
         recordFailure(

@@ -97,16 +97,17 @@ class GrokApiClient(
             http
         }
         val request = original.newBuilder().post(bodyPayload.toString().toRequestBody(JSON)).build()
-        val response = client.newCall(request).execute()
+        val response = com.grokbookreader.app.playback.PageWork.execute(client, request)
         if (effort == null || response.code != 400) return response
         val errorBody = response.peekBody(64 * 1024L).string()
         if (!ReasoningEffort.isReasoningError(response.code, errorBody)) return response
         response.close()
+        com.grokbookreader.app.playback.PageWork.current()?.ensureActive()
         runCatching { onReasoningRetry?.invoke(model, endpoint, errorBody) }
         payload.remove("reasoning")
         payload.remove("reasoning_effort")
         val retry = original.newBuilder().post(payload.toString().toRequestBody(JSON)).build()
-        return client.newCall(retry).execute()
+        return com.grokbookreader.app.playback.PageWork.execute(client, retry)
     }
 
 
@@ -469,7 +470,7 @@ class GrokApiClient(
             .post(payload.toString().toRequestBody(JSON))
             .build()
 
-        http.newCall(request).execute().use { response ->
+        com.grokbookreader.app.playback.PageWork.execute(http, request).use { response ->
             val bytes = response.body?.bytes() ?: ByteArray(0)
             if (!response.isSuccessful) {
                 val message = bytes.toString(Charsets.UTF_8)

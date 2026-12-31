@@ -31,12 +31,20 @@ object ComicAutoTurnFilter {
         lastStampMutationMs: Long,
         autoTranslateEnabled: Boolean,
         paused: Boolean = false,
+        replaceInFlight: Boolean = false,
+        debouncePending: Boolean = false,
+        userScroll: Boolean = false,
     ): ComicAutoTurnDecision {
         if (!sessionActive) return ignored()
         if (isIgnoredPackage(eventPackage, ownPackage)) return ignored()
         if (targetPackage.isNullOrBlank() || eventPackage != targetPackage) return ignored()
-        if (captureInFlight) return ignored()
-        if (lastStampMutationMs > 0L && nowMs - lastStampMutationMs < COOLDOWN_MS) return ignored()
+        if (captureInFlight && !replaceInFlight) return ignored()
+        if (lastStampMutationMs > 0L && nowMs - lastStampMutationMs < COOLDOWN_MS) {
+            // Keep suppressing noisy window changes after showing stamps, but never drop a swipe
+            // that interrupts processing or another swipe during the settle window.
+            val interruptible = replaceInFlight && (userScroll || captureInFlight || debouncePending)
+            if (!interruptible) return ignored()
+        }
         if (!scrollOrWindowChange) return ignored()
         return ComicAutoTurnDecision(
             ignore = false,
