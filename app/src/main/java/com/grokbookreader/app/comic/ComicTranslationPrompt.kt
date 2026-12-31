@@ -162,7 +162,8 @@ object ComicTranslationPrompt {
             for (i in 0 until array.length()) {
                 val item = array.optJSONObject(i) ?: continue
                 val rawId = item.opt("id")?.toString()?.trim().orEmpty()
-                val id = ComicBubbleMatch.numericId(rawId) ?: continue
+                // v63: keep items whose id is missing or unparseable; they are mapped by src later, never dropped.
+                val id = ComicBubbleMatch.numericId(rawId) ?: -1
                 // Prefixed labels are resolved against the sent bubbles later; keep a provisional key.
                 val translation = item.optString("translation").trim()
                 if (translation.isNotEmpty()) translations[id] = translation

@@ -895,11 +895,16 @@ class ReaderEngine(
             )
             ensurePageActive()
             val rawParsed = ComicTranslationPrompt.parseResult(result.text)
-            val matchItems = rawParsed.items.mapNotNull { item ->
-                val local = com.grokbookreader.app.comic.ComicBubbleMatch.resolveLabel(item.rawId, bubbles) ?: return@mapNotNull null
-                com.grokbookreader.app.comic.ComicBubbleMatch.Item(local, item.translation, item.echo, item.speaker)
-            }
-            val matched = com.grokbookreader.app.comic.ComicBubbleMatch.reconcile(bubbles, matchItems)
+            val matchNotes = mutableListOf<String>()
+            val matchItems = com.grokbookreader.app.comic.ComicBubbleMatch.resolveItems(
+                bubbles,
+                rawParsed.items.map {
+                    com.grokbookreader.app.comic.ComicBubbleMatch.RawItem(it.rawId, it.translation, it.echo, it.speaker)
+                },
+                matchNotes,
+            )
+            val reconciled = com.grokbookreader.app.comic.ComicBubbleMatch.reconcile(bubbles, matchItems)
+            val matched = reconciled.copy(notes = matchNotes + reconciled.notes)
             val parsed = rawParsed.copy(translations = matched.translations, speakers = matched.speakers)
             if (matched.notes.isNotEmpty()) commitPage {
                 recordFailure(

@@ -85,6 +85,10 @@ object ComicBubbleGrouper {
         val rotatedB = ComicTextOrientation.isRotatedLatinBanner(b.text, b.bounds, b.angleDegrees) ||
             ComicTextOrientation.isNearVertical(angleB)
         if (rotatedA != rotatedB) return false
+        // v63: never merge a sound effect / FX note with speech text, even when they touch.
+        val fxA = ComicBubbleMatch.isFx(a.text, a.bounds)
+        val fxB = ComicBubbleMatch.isFx(b.text, b.bounds)
+        if (fxA != fxB) return false
 
         val thicknessA = ComicTextOrientation.glyphThicknessPx(a)
         val thicknessB = ComicTextOrientation.glyphThicknessPx(b)
