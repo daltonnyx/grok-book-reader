@@ -1953,7 +1953,16 @@ class OverlayService : Service() {
                 .joinToString("\n")
             rememberComicPage(pageFingerprint, rememberedText.ifBlank { pageText }, stamps)
             rememberComicContext(rememberedText.ifBlank { pageText }, stamps, cacheKey.bookId)
-            app.comicStampCache.addRecentCastPage(cacheKey.bookId, stamps.flatMap { listOf(it.speaker, it.listener) })
+            app.comicStampCache.addRecentCastPage(
+                cacheKey.bookId,
+                stamps.flatMap { stamp ->
+                    if (com.grokbookreader.app.comic.ComicSpeakers.decentConfidence(stamp.speakerConfidence)) {
+                        listOf(stamp.speaker, stamp.listener)
+                    } else {
+                        emptyList()
+                    }
+                },
+            )
             showComicStamps(stamps)
             engine.finishComic(
                 original = rememberedText.ifBlank { pageText },
@@ -2091,7 +2100,11 @@ class OverlayService : Service() {
         val app = application as GrokBookReaderApp
         val context = ComicPageContext.format(
             source = source,
-            translated = stamps.joinToString("\n") { ComicSpeakers.annotateContextLine(it.speaker, it.listener, it.translatedText) },
+            translated = stamps.joinToString("\n") { run {
+                val speaker = com.grokbookreader.app.comic.ComicConsistency.reliableSpeaker(it.speaker, it.speakerConfidence)
+                val listener = if (speaker == com.grokbookreader.app.comic.ComicSpeakers.UNKNOWN) "" else it.listener
+                ComicSpeakers.annotateContextLine(speaker, listener, it.translatedText)
+            } },
         )
         app.comicStampCache.setLastContext(bookId, context)
 

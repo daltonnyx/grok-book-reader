@@ -1,0 +1,272 @@
+package com.grokbookreader.app.comic
+
+import com.grokbookreader.app.memory.AddressFormCheck
+import com.grokbookreader.app.memory.BookProfile
+import com.grokbookreader.app.memory.GlossaryTermMatcher
+import com.grokbookreader.app.memory.RelationshipEntry
+import com.grokbookreader.app.memory.RelationshipRules
+import java.util.Locale
+
+/**
+ * v59: cheap local checks for comic bubbles.
+ * - Names written in a source bubble must survive translation (or use that same name's glossary form).
+ * - Vietnamese self-reference follows the speaker→listener seniority when the pair is known.
+ * No extra network request.
+ */
+object ComicConsistency {
+    data class KnownName(
+        val canonical: String,
+        val spellings: List<String>,
+        val expected: String,
+        val isCharacter: Boolean,
+    )
+
+    data class Fix(val text: String, val notes: List<String>)
+
+    fun isVietnamese(targetLanguage: String): Boolean {
+        val lang = targetLanguage.trim().lowercase(Locale.ROOT)
+        return lang == "vi" || lang.startsWith("vi-") || lang == "vietnamese"
+    }
+
+    /** Known names: characters (name/target name) and glossary terms that look like names. */
+    fun knownNames(profile: BookProfile?): List<KnownName> {
+        if (profile == null) return emptyList()
+        val out = LinkedHashMap<String, KnownName>()
+        profile.charactersAndAddress.forEach { c ->
+            val spellings = listOf(c.name, c.targetName).map { it.trim() }.filter { it.length >= 2 }.distinctBy { it.lowercase(Locale.ROOT) }
+            if (spellings.isEmpty()) return@forEach
+            out[RelationshipRules.norm(c.name)] = KnownName(
+                canonical = c.name,
+                spellings = spellings,
+                expected = c.targetName.trim().ifBlank { c.name.trim() },
+                isCharacter = true,
+            )
+        }
+        profile.glossary.forEach { g ->
+            val source = g.sourceTerm.trim()
+            val target = g.targetTerm.trim()
+            if (source.length < 2 || target.isEmpty()) return@forEach
+            if (!looksLikeName(source)) return@forEach
+            val existingCharacter = profile.charactersAndAddress.firstOrNull {
+                RelationshipRules.norm(it.name) == RelationshipRules.norm(source)
+            }
+            if (existingCharacter != null) return@forEach
+            out.putIfAbsent(
+                RelationshipRules.norm(source),
+                KnownName(source, listOf(source, target).distinctBy { it.lowercase(Locale.ROOT) }, target, isCharacter = false),
+            )
+        }
+        return out.values.toList()
+    }
+
+    private fun looksLikeName(term: String): Boolean {
+        val words = term.split(Regex("\\s+"))
+        if (words.size > 3) return false
+        return words.all { w ->
+            w.isNotEmpty() && (
+                w[0].isUpperCase() || w.any {
+                    val script = Character.UnicodeScript.of(it.code)
+                    script == Character.UnicodeScript.HAN || script == Character.UnicodeScript.KATAKANA
+                }
+                )
+        }
+    }
+
+    private fun mentions(text: String, name: KnownName): Boolean =
+        name.spellings.any { GlossaryTermMatcher.appearsIn(text, it) } || GlossaryTermMatcher.appearsIn(text, name.expected)
+
+    private fun findOccurrences(text: String, spelling: String): List<IntRange> {
+        if (spelling.isBlank()) return emptyList()
+        val out = mutableListOf<IntRange>()
+        var start = 0
+        while (start <= text.length - spelling.length) {
+            val idx = text.indexOf(spelling, start, ignoreCase = true)
+            if (idx < 0) break
+            val end = idx + spelling.length
+            val beforeOk = idx == 0 || !Character.isLetterOrDigit(text[idx - 1]) || nonSpaced(text[idx - 1]) || nonSpaced(spelling[0])
+            val afterOk = end >= text.length || !Character.isLetterOrDigit(text[end]) || nonSpaced(text[end]) || nonSpaced(spelling.last())
+            if (beforeOk && afterOk) out += idx until end
+            start = idx + 1
+        }
+        return out
+    }
+
+    private fun nonSpaced(ch: Char): Boolean = when (Character.UnicodeScript.of(ch.code)) {
+        Character.UnicodeScript.HAN, Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA -> true
+        else -> false
+    }
+
+    /**
+     * If the source bubble names known character(s) and the translation contains a different known
+     * character name but none of the expected forms, replace that wrong name when the mapping is unambiguous.
+     */
+    fun fixNames(source: String, translation: String, names: List<KnownName>): Fix {
+        if (source.isBlank() || translation.isBlank() || names.isEmpty()) return Fix(translation, emptyList())
+        val inSource = names.filter { n -> n.spellings.any { GlossaryTermMatcher.appearsIn(source, it) } }
+        if (inSource.isEmpty()) return Fix(translation, emptyList())
+        val missing = inSource.filterNot { mentions(translation, it) }
+        if (missing.isEmpty()) return Fix(translation, emptyList())
+
+        val allowed = inSource.flatMap { it.spellings + it.expected }.map { RelationshipRules.norm(it) }.toSet()
+        data class Hit(val range: IntRange, val name: KnownName)
+        val wrong = mutableListOf<Hit>()
+        names.filter { it.isCharacter && it !in inSource }.forEach { n ->
+            n.spellings.forEach { spelling ->
+                if (RelationshipRules.norm(spelling) in allowed) return@forEach
+                findOccurrences(translation, spelling).forEach { wrong += Hit(it, n) }
+            }
+        }
+        val hits = wrong.filter { h ->
+            wrong.none { o -> o !== h && o.range.first <= h.range.first && o.range.last >= h.range.last && o.range != h.range }
+        }.distinctBy { it.range }.sortedBy { it.range.first }
+        val wrongNames = hits.map { it.name.canonical }.distinct()
+        if (missing.size == 1 && wrongNames.size == 1) {
+            val replacement = missing.single().expected
+            val sb = StringBuilder(translation)
+            hits.sortedByDescending { it.range.first }.forEach { h ->
+                val original = translation.substring(h.range)
+                val fixed = if (original.first().isLowerCase()) replacement.replaceFirstChar { it.lowercase(Locale.ROOT) } else replacement
+                sb.replace(h.range.first, h.range.last + 1, fixed)
+            }
+            return Fix(
+                sb.toString(),
+                listOf("name \"" + wrongNames.single() + "\" replaced with \"" + missing.single().canonical + "\""),
+            )
+        }
+        return Fix(
+            translation,
+            listOf(
+                "name mismatch: source names " + missing.joinToString { it.canonical } +
+                    "; translation has " + wrongNames.joinToString().ifBlank { "none of them" },
+            ),
+        )
+    }
+
+    enum class Seniority { YOUNGER_TO_OLDER, OLDER_TO_YOUNGER, PEER, HOSTILE, UNKNOWN }
+
+    fun seniority(rel: RelationshipEntry): Seniority {
+        val age = rel.ageOrStatus.lowercase(Locale.ROOT)
+        val relation = rel.relation.lowercase(Locale.ROOT)
+        val text = "$relation $age"
+        if (listOf("hostile", "enemy", "rude", "contempt").any { it in text }) return Seniority.HOSTILE
+        val fromYounger = listOf("from is younger", "from younger", "from is junior", "from is subordinate", "speaker is younger").any { it in age } ||
+            (
+                listOf("older brother", "older sister", "elder brother", "elder sister", "senior", "senpai", "teacher", "master", "parent", "father", "mother", "uncle", "aunt", "boss").any { it in relation } &&
+                    listOf("younger brother", "younger sister").none { it in relation }
+                )
+        val fromOlder = listOf("from is older", "from older", "from is senior", "from is superior", "speaker is older").any { it in age } ||
+            listOf("younger brother", "younger sister", "junior", "kohai", "kouhai", "student", "subordinate").any { it in relation }
+        if (fromYounger && !fromOlder) return Seniority.YOUNGER_TO_OLDER
+        if (fromOlder && !fromYounger) return Seniority.OLDER_TO_YOUNGER
+        if (AddressFormCheck.isPeerRelation(rel) || listOf("same age", "peer", "classmate").any { it in text }) return Seniority.PEER
+        return Seniority.UNKNOWN
+    }
+
+    private fun genderOf(text: String, female: List<String>, male: List<String>): String {
+        val t = text.lowercase(Locale.ROOT)
+        if (female.any { Regex("\\b" + it + "\\b").containsMatchIn(t) }) return "f"
+        if (male.any { Regex("\\b" + it + "\\b").containsMatchIn(t) }) return "m"
+        return ""
+    }
+
+    private fun listenerGender(rel: RelationshipEntry, profile: BookProfile?): String {
+        val fromRelation = genderOf(rel.relation, listOf("sister", "mother", "aunt", "woman", "girl", "female"), listOf("brother", "father", "uncle", "man", "boy", "male"))
+        if (fromRelation.isNotEmpty()) return fromRelation
+        val note = profile?.charactersAndAddress?.firstOrNull { RelationshipRules.norm(it.name) == RelationshipRules.norm(rel.to) }
+        return genderOf(note?.addressStyle.orEmpty(), listOf("female", "woman", "girl"), listOf("male", "man", "boy"))
+    }
+
+    private fun speakerGender(rel: RelationshipEntry, profile: BookProfile?): String {
+        val note = profile?.charactersAndAddress?.firstOrNull { RelationshipRules.norm(it.name) == RelationshipRules.norm(rel.from) }
+        return genderOf(note?.addressStyle.orEmpty(), listOf("female", "woman", "girl"), listOf("male", "man", "boy"))
+    }
+
+    data class Forms(val self: String, val calls: String, val reason: String)
+
+    fun vietnameseDefault(rel: RelationshipEntry, profile: BookProfile?): Forms? {
+        return when (seniority(rel)) {
+            Seniority.YOUNGER_TO_OLDER -> Forms("em", when (listenerGender(rel, profile)) { "f" -> "chị"; "m" -> "anh"; else -> "anh/chị" }, "younger→older")
+            Seniority.OLDER_TO_YOUNGER -> Forms(when (speakerGender(rel, profile)) { "f" -> "chị"; "m" -> "anh"; else -> "anh/chị" }, "em", "older→younger")
+            Seniority.PEER -> Forms("tớ", "cậu", "peers")
+            Seniority.HOSTILE -> null
+            Seniority.UNKNOWN -> null
+        }
+    }
+
+    private fun confirmedSelf(rel: RelationshipEntry, targetLanguage: String): String? =
+        rel.fromSelf.trim().takeIf { it.isNotEmpty() && rel.selfConfirmed() && !AddressFormCheck.blocksPrompt(rel, targetLanguage) }
+
+    private fun confirmedCalls(rel: RelationshipEntry, targetLanguage: String): String? =
+        rel.fromCallsTo.trim().takeIf { it.isNotEmpty() && rel.callsConfirmed() && !AddressFormCheck.blocksPrompt(rel, targetLanguage) }
+
+    fun addressGuide(profile: BookProfile?, relationships: List<RelationshipEntry>, targetLanguage: String): String {
+        if (relationships.isEmpty()) return ""
+        val vi = isVietnamese(targetLanguage)
+        val lines = relationships.take(12).mapNotNull { rel ->
+            val self = confirmedSelf(rel, targetLanguage)
+            val calls = confirmedCalls(rel, targetLanguage)
+            val head = rel.from.trim() + "→" + rel.to.trim() + ": "
+            when {
+                self != null || calls != null -> head + listOfNotNull(
+                    self?.let { "self \"$it\"" },
+                    calls?.let { "calls \"$it\"" },
+                ).joinToString(", ") + " (confirmed)"
+                !vi -> {
+                    val s = seniority(rel)
+                    if (s == Seniority.UNKNOWN) null else head + s.name.lowercase(Locale.ROOT).replace('_', ' ')
+                }
+                else -> vietnameseDefault(rel, profile)?.let { head + "self \"" + it.self + "\", calls \"" + it.calls + "\" (" + it.reason + ")" }
+            }
+        }
+        if (lines.isEmpty()) return ""
+        return buildString {
+            append(
+                if (vi) {
+                    "Address guide (confirmed forms win; otherwise use the seniority default, never \"mình\" for a younger speaker talking to an older listener):\n"
+                } else {
+                    "Address guide (confirmed forms win; else follow honorific and seniority norms):\n"
+                },
+            )
+            lines.forEach { append("- ").append(it).append('\n') }
+        }.trim()
+    }
+
+    private val selfMinh = Regex("(?<![\\p{L}])[Mm]ình(?![\\p{L}])")
+    private val pluralBefore = Regex("(?i)(chúng|tụi|bọn)\\s+$")
+
+    fun fixPronouns(
+        translation: String,
+        speaker: String,
+        listener: String,
+        confidence: Double?,
+        profile: BookProfile?,
+        targetLanguage: String,
+    ): Fix {
+        if (!isVietnamese(targetLanguage) || profile == null) return Fix(translation, emptyList())
+        if (!ComicSpeakers.decentConfidence(confidence)) return Fix(translation, emptyList())
+        val chars = profile.charactersAndAddress
+        val from = ComicSpeakers.canonical(speaker, chars) ?: return Fix(translation, emptyList())
+        val to = ComicSpeakers.canonical(listener, chars) ?: return Fix(translation, emptyList())
+        if (from == to) return Fix(translation, emptyList())
+        val rel = profile.relationships.firstOrNull {
+            RelationshipRules.norm(it.from) == RelationshipRules.norm(from) && RelationshipRules.norm(it.to) == RelationshipRules.norm(to)
+        } ?: return Fix(translation, emptyList())
+        if (confirmedSelf(rel, targetLanguage) != null) return Fix(translation, emptyList())
+        if (seniority(rel) != Seniority.YOUNGER_TO_OLDER) return Fix(translation, emptyList())
+        var changed = false
+        val out = selfMinh.replace(translation) { m ->
+            val before = translation.substring(0, m.range.first)
+            if (pluralBefore.containsMatchIn(before)) {
+                m.value
+            } else {
+                changed = true
+                if (m.value.first().isUpperCase()) "Em" else "em"
+            }
+        }
+        return if (changed) Fix(out, listOf("pronoun: " + from + "→" + to + " is younger→older; \"mình\" → \"em\"")) else Fix(translation, emptyList())
+    }
+
+    /** Speaker label safe to remember: low-confidence guesses become unknown. */
+    fun reliableSpeaker(speaker: String, confidence: Double?): String =
+        if (ComicSpeakers.decentConfidence(confidence)) speaker else if (speaker.isBlank()) "" else ComicSpeakers.UNKNOWN
+}

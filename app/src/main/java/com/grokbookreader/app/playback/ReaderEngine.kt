@@ -771,11 +771,13 @@ class ReaderEngine(
         maxMemoryPromptChars: Int,
     ): String {
         val recent = ComicSpeakers.recentCast(profile, recentCastPages, pageText)
+        val onPage = RelationshipRules.selectForPage(profile, pageText, comicContext)
         val relationships = if (recent.isEmpty()) {
             // Nothing identified yet (first pages): fall back to the v53 page/previous-context selection.
-            RelationshipRules.selectForPage(profile, pageText, comicContext)
+            onPage
         } else {
-            ComicSpeakers.selectComicRelationships(profile, recent)
+            // v59: pairs named on this page stay available even if recent cast missed one of them.
+            (ComicSpeakers.selectComicRelationships(profile, recent) + onPage).distinctBy { it.key() }
         }
         val memory = BookMemoryPrompt.formatBookMemoryForPrompt(
             profile,
@@ -784,7 +786,8 @@ class ReaderEngine(
             relationships = relationships,
         )
         val cast = ComicSpeakers.formatCast(profile, recent)
-        return listOf(memory, cast.trim()).filter { it.isNotBlank() }.joinToString("\n")
+        val guide = com.grokbookreader.app.comic.ComicConsistency.addressGuide(profile, relationships, targetLanguage)
+        return listOf(memory, cast.trim(), guide).filter { it.isNotBlank() }.joinToString("\n")
     }
 
     suspend fun translateComicBubbles(
@@ -854,14 +857,56 @@ class ReaderEngine(
             if (parsed.translations.isEmpty() && extras.isEmpty()) {
                 throw GrokApiException("Grok did not return comic bubble translations.", null, result.text, "comic")
             }
-            val translatedBubbles = bubbles.joinToString("\n") { bubble ->
-                parsed.translations[bubble.id] ?: bubble.sourceText
+            val profileNow = bookMemoryRepository.activeProfile()
+            val knownNames = com.grokbookreader.app.comic.ComicConsistency.knownNames(profileNow)
+            val notes = mutableListOf<String>()
+            val fixedTranslations = LinkedHashMap<Int, String>()
+            bubbles.forEach { bubble ->
+                val raw = parsed.translations[bubble.id] ?: return@forEach
+                val named = com.grokbookreader.app.comic.ComicConsistency.fixNames(bubble.sourceText, raw, knownNames)
+                val speakerInfo = parsed.speakers[bubble.id]
+                val pronounced = com.grokbookreader.app.comic.ComicConsistency.fixPronouns(
+                    named.text,
+                    speakerInfo?.speaker.orEmpty(),
+                    speakerInfo?.listener.orEmpty(),
+                    speakerInfo?.confidence,
+                    profileNow,
+                    settings.targetLanguage,
+                )
+                notes += (named.notes + pronounced.notes).map { "bubble " + bubble.id + ": " + it }
+                fixedTranslations[bubble.id] = pronounced.text
             }
-            val translatedExtras = extras.joinToString("\n") { it.translation }
+            val fixedExtras = extras.map { extra ->
+                val named = com.grokbookreader.app.comic.ComicConsistency.fixNames(extra.source, extra.translation, knownNames)
+                val pronounced = com.grokbookreader.app.comic.ComicConsistency.fixPronouns(
+                    named.text,
+                    extra.speaker,
+                    extra.listener,
+                    extra.speakerConfidence,
+                    profileNow,
+                    settings.targetLanguage,
+                )
+                notes += (named.notes + pronounced.notes).map { "extra: " + it }
+                extra.copy(translation = pronounced.text)
+            }
+            if (notes.isNotEmpty()) {
+                recordFailure(
+                    source = ErrorLogSource.TRANSLATION,
+                    message = "Comic consistency check: " + notes.joinToString("; "),
+                    endpoint = "comic consistency",
+                    rawBody = notes.joinToString("\n"),
+                )
+            }
+            val checked = parsed.copy(translations = fixedTranslations, extraBubbles = fixedExtras)
+
+            val translatedBubbles = bubbles.joinToString("\n") { bubble ->
+                checked.translations[bubble.id] ?: bubble.sourceText
+            }
+            val translatedExtras = fixedExtras.joinToString("\n") { it.translation }
             val translated = listOf(translatedBubbles, translatedExtras).filter { it.isNotBlank() }.joinToString("\n")
             val source = listOf(pageText, extras.joinToString("\n") { it.source }).filter { it.isNotBlank() }.joinToString("\n")
             scheduleBookMemoryUpdate(source.ifBlank { pageText }, translated, bookIdAtStart)
-            val out = parsed.copy(extraBubbles = extras)
+            val out = checked
             if (bookIdAtStart != null) {
                 runCatching {
                     val appearances = out.appearanceUpdates.map {
