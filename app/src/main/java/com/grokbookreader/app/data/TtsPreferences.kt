@@ -14,6 +14,7 @@ object TtsPreferences {
     private const val PRONUNCIATIONS = "tts_book_pronunciations"
     private const val QUALITY = "tts_audio_quality"
     private const val PAUSES = "tts_natural_pauses"
+    private const val SCENE = "use_scene_context"
 
     fun read(prefs: SharedPreferences, base: AppSettings): AppSettings = ReaderSettings.sanitize(
         base.copy(
@@ -25,6 +26,7 @@ object TtsPreferences {
                 AudioQuality.valueOf(prefs.getString(QUALITY, AudioQuality.HIGH.name) ?: AudioQuality.HIGH.name)
             }.getOrDefault(AudioQuality.HIGH),
             naturalPauses = prefs.getBoolean(PAUSES, true),
+            useSceneContext = prefs.getBoolean(SCENE, true),
         ),
     )
 
@@ -35,4 +37,5 @@ object TtsPreferences {
             .putBoolean(PRONUNCIATIONS, settings.useBookPronunciations)
             .putString(QUALITY, settings.audioQuality.name)
             .putBoolean(PAUSES, settings.naturalPauses)
+            .putBoolean(SCENE, settings.useSceneContext)
 }

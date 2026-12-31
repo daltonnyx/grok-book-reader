@@ -622,6 +622,7 @@ class OverlayService : Service() {
             // Auto-next landed on a chapter transition / menu / UI-only screen: do not speak it.
             autoLoop = false
             engine.clearComicStatus("Skipped — no book text on this screen")
+            engine.noteSceneChapterTransition()
             maybeStartManualPageWatch()
             updateNotification()
             return
@@ -851,7 +852,10 @@ class OverlayService : Service() {
             if (generation != prefetchGeneration) return@launch
             val page = capturePage(settings.captureMode, silent = true)
             if (page == null || page.text.isBlank()) return@launch
-            if (ReaderScreenGuard.isReadingUiOrInterstitialText(page.text)) return@launch
+            if (ReaderScreenGuard.isReadingUiOrInterstitialText(page.text)) {
+                engine.noteSceneChapterTransition()
+                return@launch
+            }
             val identical = engine.isSameAsLastPage(page.text)
             val preview = engine.previewContinuation(engine.carryOverSnapshot(), page.text)
             val capturingCode = engine.hasPendingUnspeakableBlock() || preview.needsMorePages || preview.waitForNextPage
@@ -1036,6 +1040,7 @@ class OverlayService : Service() {
         if (autoBlockedByContext(comic = false)) return
         if (ReaderScreenGuard.isReadingUiOrInterstitialText(page.text)) {
             // Chapter list, menu, comments, or chapter-transition screen: keep watching for a real page.
+            engine.noteSceneChapterTransition()
             return
         }
         if (readingPackage.isNullOrBlank()) readingPackage = currentPackage

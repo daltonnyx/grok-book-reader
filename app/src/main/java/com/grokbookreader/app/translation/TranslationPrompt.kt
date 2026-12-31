@@ -3,7 +3,7 @@ package com.grokbookreader.app.translation
 import com.grokbookreader.app.util.LanguageCatalog
 
 object TranslationPrompt {
-    fun systemPrompt(targetLanguage: String, bookMemory: String = ""): String {
+    fun systemPrompt(targetLanguage: String, bookMemory: String = "", sceneContext: Boolean = false): String {
         val targetName = LanguageCatalog.languageName(targetLanguage)
         val styleHint = if (targetLanguage == "vi") {
             " Write natural, literary Vietnamese suitable for spoken narration, using correct diacritics and everyday Vietnamese cadence rather than stiff word-for-word translation."
@@ -37,7 +37,12 @@ object TranslationPrompt {
             }
             append("Locked and mandatory glossary translations always take precedence over general literary phrasing. ")
             append("Do not add markdown symbols, footnotes, titles, labels, or commentary. ")
-            append("Output only the translation.")
+            if (sceneContext) {
+                append("Output the translation, then the scene line. ")
+                append(SceneContext.requestInstruction())
+            } else {
+                append("Output only the translation.")
+            }
         }
     }
 
@@ -48,6 +53,7 @@ object TranslationPrompt {
         previousContext: String?,
         readingContext: ReadingContext? = null,
         mandatoryGlossary: String = "",
+        sceneLine: String = "",
     ): String {
         val sourceName = LanguageCatalog.languageName(sourceLanguage)
         val targetName = LanguageCatalog.languageName(targetLanguage)
@@ -69,6 +75,10 @@ object TranslationPrompt {
             append("Translate ONLY the new page text below. Never repeat or re-translate the previous page excerpt.\n")
             append(pronounGuidance())
             append("\n\n")
+            if (sceneLine.isNotBlank()) {
+                append(sceneLine.trim())
+                append("\n\n")
+            }
             if (mandatoryGlossary.isNotBlank()) {
                 append(mandatoryGlossary.trim())
                 append("\n\n")
@@ -138,7 +148,7 @@ object TranslationPrompt {
                 text = text.removeSuffix("```")
             }
         }
-        return text
+        return SceneContext.strip(text)
             .replace(TRANSLATE_OPEN, "")
             .replace(TRANSLATE_CLOSE, "")
             .replace(Regex("^#+\\s*"), "")

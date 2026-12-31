@@ -39,6 +39,8 @@ data class LlmCallResult(
     val text: String,
     val usage: TokenUsage,
     val model: String,
+    /** v60: scene parsed from the same response, or null if missing/malformed. */
+    val scene: com.grokbookreader.app.translation.SceneContext? = null,
 )
 
 data class ConnectionTestReport(
@@ -225,6 +227,8 @@ class GrokApiClient(
         bookMemory: String = "",
         mandatoryGlossary: String = "",
         onAttemptFailed: ((GrokApiException) -> Unit)? = null,
+        sceneContext: Boolean = false,
+        sceneLine: String = "",
     ): LlmCallResult = wrapNetwork("POST /v1/chat/completions") {
         translateOrFallback(
             token = token,
@@ -238,6 +242,8 @@ class GrokApiClient(
             bookMemory = bookMemory,
             mandatoryGlossary = mandatoryGlossary,
             onAttemptFailed = onAttemptFailed,
+            sceneContext = sceneContext,
+            sceneLine = sceneLine,
         )
     }
 
@@ -253,6 +259,8 @@ class GrokApiClient(
         bookMemory: String,
         mandatoryGlossary: String,
         onAttemptFailed: ((GrokApiException) -> Unit)?,
+        sceneContext: Boolean = false,
+        sceneLine: String = "",
     ): LlmCallResult {
         return try {
             translateWithChatCompletions(
@@ -265,6 +273,8 @@ class GrokApiClient(
                 readingContext = readingContext,
                 bookMemory = bookMemory,
                 mandatoryGlossary = mandatoryGlossary,
+                sceneContext = sceneContext,
+                sceneLine = sceneLine,
             )
         } catch (error: GrokApiException) {
             val canFallback = allowResponsesFallback &&
@@ -284,6 +294,8 @@ class GrokApiClient(
                         readingContext = readingContext,
                         bookMemory = bookMemory,
                         mandatoryGlossary = mandatoryGlossary,
+                        sceneContext = sceneContext,
+                        sceneLine = sceneLine,
                     )
                 }
             } catch (fallback: GrokApiException) {
@@ -309,6 +321,8 @@ class GrokApiClient(
         imageDataUri: String?,
         allowResponsesFallback: Boolean,
         onAttemptFailed: ((GrokApiException) -> Unit)? = null,
+        sceneContext: Boolean = false,
+        sceneLine: String = "",
     ): LlmCallResult = wrapNetwork("POST /v1/chat/completions") {
         try {
             comicChatCompletions(
@@ -321,6 +335,8 @@ class GrokApiClient(
                 bookMemory = bookMemory,
                 mandatoryGlossary = mandatoryGlossary,
                 imageDataUri = imageDataUri,
+                sceneContext = sceneContext,
+                sceneLine = sceneLine,
             )
         } catch (error: GrokApiException) {
             val canFallback = allowResponsesFallback &&
@@ -340,6 +356,8 @@ class GrokApiClient(
                         bookMemory = bookMemory,
                         mandatoryGlossary = mandatoryGlossary,
                         imageDataUri = imageDataUri,
+                sceneContext = sceneContext,
+                sceneLine = sceneLine,
                     )
                 }
             } catch (fallback: GrokApiException) {
@@ -493,6 +511,8 @@ class GrokApiClient(
         readingContext: ReadingContext? = null,
         bookMemory: String = "",
         mandatoryGlossary: String = "",
+        sceneContext: Boolean = false,
+        sceneLine: String = "",
     ): LlmCallResult {
         val payload = JSONObject()
             .put("model", model)
@@ -503,7 +523,7 @@ class GrokApiClient(
                     .put(
                         JSONObject()
                             .put("role", "system")
-                            .put("content", TranslationPrompt.systemPrompt(targetLanguage, bookMemory)),
+                            .put("content", TranslationPrompt.systemPrompt(targetLanguage, bookMemory, sceneContext)),
                     )
                     .put(
                         JSONObject()
@@ -517,6 +537,7 @@ class GrokApiClient(
                                     previousContext = previousContext,
                                     readingContext = readingContext,
                                     mandatoryGlossary = mandatoryGlossary,
+                                    sceneLine = sceneLine,
                                 ),
                             ),
                     ),
@@ -544,12 +565,14 @@ class GrokApiClient(
                     "POST /v1/chat/completions",
                 )
             }
+            val scene = if (sceneContext) com.grokbookreader.app.translation.SceneContext.parseFromText(content) else null
             val cleaned = TranslationPrompt.stripModelArtifacts(content)
             if (cleaned.isBlank()) {
                 throw GrokApiException("Grok returned an empty translation.", response.code, body, "POST /v1/chat/completions")
             }
             return LlmCallResult(
                 text = cleaned,
+                scene = scene,
                 usage = XaiUsageParser.parseChatCompletions(body),
                 model = model,
             )
@@ -566,11 +589,13 @@ class GrokApiClient(
         readingContext: ReadingContext? = null,
         bookMemory: String = "",
         mandatoryGlossary: String = "",
+        sceneContext: Boolean = false,
+        sceneLine: String = "",
     ): LlmCallResult {
         val payload = JSONObject()
             .put("model", model)
             .put("store", false)
-            .put("instructions", TranslationPrompt.systemPrompt(targetLanguage, bookMemory))
+            .put("instructions", TranslationPrompt.systemPrompt(targetLanguage, bookMemory, sceneContext))
             .put(
                 "input",
                 TranslationPrompt.userPrompt(
@@ -580,6 +605,7 @@ class GrokApiClient(
                     previousContext = previousContext,
                     readingContext = readingContext,
                     mandatoryGlossary = mandatoryGlossary,
+                    sceneLine = sceneLine,
                 ),
             )
 
@@ -605,6 +631,7 @@ class GrokApiClient(
                     "POST /v1/responses",
                 )
             }
+            val scene = if (sceneContext) com.grokbookreader.app.translation.SceneContext.parseFromText(content) else null
             val cleaned = TranslationPrompt.stripModelArtifacts(content)
             if (cleaned.isBlank()) {
                 throw GrokApiException(
@@ -616,6 +643,7 @@ class GrokApiClient(
             }
             return LlmCallResult(
                 text = cleaned,
+                scene = scene,
                 usage = XaiUsageParser.parseResponses(body),
                 model = model,
             )
@@ -632,6 +660,8 @@ class GrokApiClient(
         bookMemory: String,
         mandatoryGlossary: String,
         imageDataUri: String?,
+        sceneContext: Boolean = false,
+        sceneLine: String = "",
     ): LlmCallResult {
         val userText = ComicTranslationPrompt.userPrompt(
             bubbles = bubbles,
@@ -640,6 +670,7 @@ class GrokApiClient(
             previousContext = previousContext,
             mandatoryGlossary = mandatoryGlossary,
             hasVisionImage = !imageDataUri.isNullOrBlank(),
+            sceneLine = sceneLine,
         )
         val userContent: Any = if (imageDataUri.isNullOrBlank()) {
             userText
@@ -672,6 +703,7 @@ class GrokApiClient(
                                     targetLanguage,
                                     bookMemory,
                                     hasVisionImage = !imageDataUri.isNullOrBlank(),
+                                    sceneContext = sceneContext,
                                 ),
                             ),
                     )
@@ -694,6 +726,8 @@ class GrokApiClient(
         bookMemory: String,
         mandatoryGlossary: String,
         imageDataUri: String?,
+        sceneContext: Boolean = false,
+        sceneLine: String = "",
     ): LlmCallResult {
         val userText = ComicTranslationPrompt.userPrompt(
             bubbles = bubbles,
@@ -702,6 +736,7 @@ class GrokApiClient(
             previousContext = previousContext,
             mandatoryGlossary = mandatoryGlossary,
             hasVisionImage = !imageDataUri.isNullOrBlank(),
+            sceneLine = sceneLine,
         )
         val content = JSONArray()
             .put(JSONObject().put("type", "input_text").put("text", userText))
@@ -721,6 +756,7 @@ class GrokApiClient(
                     targetLanguage,
                     bookMemory,
                     hasVisionImage = !imageDataUri.isNullOrBlank(),
+                    sceneContext = sceneContext,
                 ),
             )
             .put(

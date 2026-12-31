@@ -72,6 +72,8 @@ data class AppSettings(
     val useBookPronunciations: Boolean = true,
     val audioQuality: AudioQuality = AudioQuality.HIGH,
     val naturalPauses: Boolean = true,
+    /** v60: ask for and use the current scene (setting, mood, formality). */
+    val useSceneContext: Boolean = true,
 ) {
     fun effectiveVoiceId(): String = customVoiceId.trim().ifBlank { voiceId }
 

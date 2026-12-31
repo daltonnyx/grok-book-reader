@@ -241,7 +241,9 @@ object ComicConsistency {
         confidence: Double?,
         profile: BookProfile?,
         targetLanguage: String,
+        intimateScene: Boolean = false,
     ): Fix {
+        if (intimateScene) return Fix(translation, emptyList())
         if (!isVietnamese(targetLanguage) || profile == null) return Fix(translation, emptyList())
         if (!ComicSpeakers.decentConfidence(confidence)) return Fix(translation, emptyList())
         val chars = profile.charactersAndAddress

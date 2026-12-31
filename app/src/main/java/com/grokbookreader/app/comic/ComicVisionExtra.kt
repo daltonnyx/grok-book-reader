@@ -31,6 +31,8 @@ data class ComicTranslationResult(
     val speakers: Map<Int, ComicBubbleSpeaker> = emptyMap(),
     /** v54: appearance notes proposed by the Vision request. */
     val appearanceUpdates: List<ComicAppearanceUpdate> = emptyList(),
+    /** v60: scene reported by the same Vision/translation response. */
+    val scene: com.grokbookreader.app.translation.SceneContext? = null,
 )
 
 object ComicVisionExtraMapper {

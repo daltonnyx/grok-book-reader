@@ -424,6 +424,7 @@ fun FloatingReaderOverlay(
                 onClose = { updateChrome(chrome.closeBookSwitcher()) },
                 renameSuggestion = renameSuggestion,
                 onRename = onRenameToDetectedTitle,
+                sceneLabel = state.sceneLabel,
             )
         }
 
@@ -439,6 +440,7 @@ fun FloatingReaderOverlay(
                     else -> null
                 },
                 onClose = { updateChrome(chrome.closeTranscript()) },
+                sceneLabel = state.sceneLabel,
             )
         }
     }
@@ -553,6 +555,7 @@ internal fun BookProfileSwitcherCard(
     onClose: () -> Unit,
     renameSuggestion: com.grokbookreader.app.memory.BookRenameSuggestion? = null,
     onRename: (com.grokbookreader.app.memory.BookRenameSuggestion) -> Unit = {},
+    sceneLabel: String = "",
 ) {
     val active = snapshot.activeProfile()
     Surface(
@@ -584,6 +587,16 @@ internal fun BookProfileSwitcherCard(
                         modifier = Modifier.size(16.dp),
                     )
                 }
+            }
+            if (sceneLabel.isNotBlank()) {
+                Text(
+                    text = "Scene: $sceneLabel",
+                    color = Color(0xFFD5E4EA),
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(end = 8.dp, bottom = 4.dp),
+                )
             }
             if (active != null && renameSuggestion != null && renameSuggestion.bookId == active.id) {
                 // Share the existing line with the page count to keep the modal compact.
@@ -675,6 +688,7 @@ private fun TranscriptCard(
     profileLabel: String,
     status: String?,
     onClose: () -> Unit,
+    sceneLabel: String = "",
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -698,6 +712,15 @@ private fun TranscriptCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (sceneLabel.isNotBlank()) {
+                        Text(
+                            text = "Scene: $sceneLabel",
+                            color = Color(0xFFD5E4EA),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     if (!status.isNullOrBlank()) {
                         Text(
                             text = status,

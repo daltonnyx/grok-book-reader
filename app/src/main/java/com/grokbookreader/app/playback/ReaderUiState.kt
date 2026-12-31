@@ -21,4 +21,6 @@ data class ReaderUiState(
     val autoNext: Boolean = false,
     val captureReady: Boolean = false,
     val error: String? = null,
+    /** v60: compact label of the current scene, empty when unknown or scene context is off. */
+    val sceneLabel: String = "",
 )

@@ -69,6 +69,43 @@ class ReaderEngine(
 
     private var lastOriginalText: String = ""
     private var readingContext: ReadingContext = ReadingContext()
+    /** v60: latest scene per book, persisted next to the comic rolling context. */
+    private val sceneStore = com.grokbookreader.app.translation.SceneStore(
+        java.io.File(context.filesDir, com.grokbookreader.app.comic.ComicStampCache.ROOT_DIR_NAME),
+    )
+    @Volatile
+    private var sceneChapterBreak = false
+
+    private fun sceneBookId(id: String? = bookMemoryRepository.activeProfile()?.id): String = id ?: "none"
+
+    /** v60: a chapter transition / non-content screen was seen; the next page starts without the old scene. */
+    fun noteSceneChapterTransition() {
+        sceneChapterBreak = true
+    }
+
+    private fun publishScene(bookId: String?) {
+        val label = if (settingsRepository.current().useSceneContext) sceneStore.current(sceneBookId(bookId))?.label().orEmpty() else ""
+        _state.update { it.copy(sceneLabel = label) }
+    }
+
+    private fun sceneLineFor(bookId: String?, targetLanguage: String, enabled: Boolean): String {
+        if (!enabled) return ""
+        if (sceneChapterBreak) return ""
+        return com.grokbookreader.app.translation.SceneContext.promptLine(sceneStore.current(sceneBookId(bookId)), targetLanguage)
+    }
+
+    private fun recordScene(bookId: String?, parsed: com.grokbookreader.app.translation.SceneContext?, enabled: Boolean, chapterChanged: Boolean = false) {
+        val id = sceneBookId(bookId)
+        if (chapterChanged) {
+            sceneStore.reset(id)
+            sceneChapterBreak = true
+        } else if (enabled) {
+            val broke = sceneChapterBreak
+            sceneChapterBreak = false
+            sceneStore.update(id, parsed, chapterChanged = broke)
+        }
+        publishScene(bookId)
+    }
     private var carryOver = CarryOverSession()
     private var sessionJobActive = false
     private var sessionOpen = false
@@ -803,6 +840,8 @@ class ReaderEngine(
         val target = currentStatsTarget()
         val comicContext = previousContext?.trim()?.ifBlank { null } ?: lastComicSource.ifBlank { null }
         val bookMemory = comicBookMemory(bookMemoryRepository.activeProfile(), pageText, comicContext, recentCastPages, settings.targetLanguage, settings.maxMemoryPromptChars)
+        val sceneOn = settings.useSceneContext
+        val sceneLine = sceneLineFor(bookIdAtStart, settings.targetLanguage, sceneOn)
         val mandatory = BookMemoryPrompt.formatMandatoryGlossary(
             BookMemoryPrompt.matchTermsForPage(bookMemoryRepository.activeProfile(), pageText),
         )
@@ -821,6 +860,8 @@ class ReaderEngine(
                     imageDataUri = imageDataUri,
                     allowResponsesFallback = settings.authMode == AuthMode.OAUTH,
                     onAttemptFailed = { attempt -> recordException(ErrorLogSource.TRANSLATION, attempt) },
+                    sceneContext = sceneOn,
+                    sceneLine = sceneLine,
                 )
             } catch (error: GrokApiException) {
                 val retryTextOnly = !imageDataUri.isNullOrBlank() &&
@@ -840,6 +881,8 @@ class ReaderEngine(
                     imageDataUri = null,
                     allowResponsesFallback = settings.authMode == AuthMode.OAUTH,
                     onAttemptFailed = { attempt -> recordException(ErrorLogSource.TRANSLATION, attempt) },
+                    sceneContext = sceneOn,
+                    sceneLine = sceneLine,
                 )
             }
             usageStatsRepository.recordTranslation(
@@ -852,11 +895,17 @@ class ReaderEngine(
             val extras = if (usedVision) parsed.extraBubbles else emptyList()
             if (parsed.nonComicScreen) {
                 // Not a comic page (chapter transition, comments, ad, library): no stamps, no memory update.
+                recordScene(bookIdAtStart, null, sceneOn, chapterChanged = true)
                 return@withContext ComicTranslationResult(translations = emptyMap(), extraBubbles = emptyList(), nonComicScreen = true)
             }
             if (parsed.translations.isEmpty() && extras.isEmpty()) {
                 throw GrokApiException("Grok did not return comic bubble translations.", null, result.text, "comic")
             }
+            val brokeBefore = sceneChapterBreak
+            recordScene(bookIdAtStart, parsed.scene, sceneOn)
+            // Scene used for this page's local fixes: the page's own scene, else the carried one (unless a chapter broke).
+            val sceneForFix = if (!sceneOn) null else parsed.scene ?: if (brokeBefore) null else sceneStore.current(sceneBookId(bookIdAtStart))
+            val intimateScene = sceneForFix?.intimate == true
             val profileNow = bookMemoryRepository.activeProfile()
             val knownNames = com.grokbookreader.app.comic.ComicConsistency.knownNames(profileNow)
             val notes = mutableListOf<String>()
@@ -872,6 +921,7 @@ class ReaderEngine(
                     speakerInfo?.confidence,
                     profileNow,
                     settings.targetLanguage,
+                    intimateScene = intimateScene,
                 )
                 notes += (named.notes + pronounced.notes).map { "bubble " + bubble.id + ": " + it }
                 fixedTranslations[bubble.id] = pronounced.text
@@ -885,6 +935,7 @@ class ReaderEngine(
                     extra.speakerConfidence,
                     profileNow,
                     settings.targetLanguage,
+                    intimateScene = intimateScene,
                 )
                 notes += (named.notes + pronounced.notes).map { "extra: " + it }
                 extra.copy(translation = pronounced.text)
@@ -1020,9 +1071,11 @@ class ReaderEngine(
         }
     }
 
-    private suspend fun translatePage(pageText: String): String {
+    private suspend fun translatePage(pageText: String, recordSceneResult: Boolean = true): String {
         val settings = settingsRepository.current()
         val target = currentStatsTarget()
+        val sceneOn = settings.useSceneContext && recordSceneResult
+        val sceneBook = bookMemoryRepository.activeProfile()?.id
         return withContext(Dispatchers.IO) {
             val result = api.translate(
                 token = authSession.getValidAccessToken(),
@@ -1050,7 +1103,10 @@ class ReaderEngine(
                 mandatoryGlossary = BookMemoryPrompt.formatMandatoryGlossary(
                     BookMemoryPrompt.matchTermsForPage(bookMemoryRepository.activeProfile(), pageText),
                 ),
+                sceneContext = sceneOn,
+                sceneLine = sceneLineFor(sceneBook, settings.targetLanguage, sceneOn),
             )
+            if (recordSceneResult) recordScene(sceneBook, result.scene, sceneOn)
             usageStatsRepository.recordTranslation(
                 bookProfileId = target.first,
                 bookTitle = target.second,
@@ -1244,7 +1300,7 @@ class ReaderEngine(
         try {
             val request = bad.joinToString("\n") { it.text }
             val reply = CodeSpeechGuard.translateOnce(settings.targetLanguage, settings.summarizeUnspeakableBlocks) {
-                translatePage(request)
+                translatePage(request, recordSceneResult = false)
             }.trim()
             val lines = reply.lines().map { it.trim() }.filter { it.isNotEmpty() }
             val replacements: List<String>? = when {

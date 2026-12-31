@@ -10,6 +10,7 @@ object ComicTranslationPrompt {
         targetLanguage: String,
         bookMemory: String = "",
         hasVisionImage: Boolean = false,
+        sceneContext: Boolean = false,
     ): String {
         val targetName = LanguageCatalog.languageName(targetLanguage)
         return buildString {
@@ -39,10 +40,16 @@ object ComicTranslationPrompt {
                 append("Ignore watermarks, site logos, and page numbers such as \"11-10/11\" or \"Mangazone\". ")
                 append("If the screenshot is not a comic or manga page — for example a chapter-transition screen (\"Next Chapter\", \"Previous Chapter\", \"End of Chapter\"), a comment or rating section, an advertisement, a blank or loading screen, or an app library, chapter list, menu, or settings screen — do not translate UI buttons, chapter-end notices, comments, or ads; return exactly {\"bubbles\":[],\"extra\":[],\"non_comic_screen\":true}. ")
                 append("Each extra \"box\" must be [left, top, right, bottom] normalized integers in 0..1000 relative to the attached image, where 0 is the top/left edge and 1000 is the bottom/right edge. ")
-                append("Do not add markdown, commentary, or extra keys other than \"non_comic_screen\", \"speaker\", \"listener\", \"confidence\", and \"appearanceUpdates\".")
+                append("Do not add markdown, commentary, or extra keys other than \"non_comic_screen\", \"speaker\", \"listener\", \"confidence\", and \"appearanceUpdates\"")
+                append(if (sceneContext) ", and \"scene\". " else ". ")
             } else {
                 append("Return only strict JSON of the form {\"bubbles\":[{\"id\":1,\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\"}]}. ")
-                append("Include every bubble id exactly once. Do not add markdown, commentary, or extra keys.")
+                append("Include every bubble id exactly once. Do not add markdown, commentary, or extra keys")
+                append(if (sceneContext) " other than \"scene\"." else ".")
+            }
+            if (sceneContext) {
+                append(' ')
+                append(com.grokbookreader.app.translation.SceneContext.comicInstruction())
             }
         }
     }
@@ -54,6 +61,7 @@ object ComicTranslationPrompt {
         previousContext: String?,
         mandatoryGlossary: String = "",
         hasVisionImage: Boolean,
+        sceneLine: String = "",
     ): String {
         val sourceName = LanguageCatalog.languageName(sourceLanguage)
         val targetName = LanguageCatalog.languageName(targetLanguage)
@@ -73,6 +81,10 @@ object ComicTranslationPrompt {
             append("Keep each translation short enough for its bubble. Do not translate the previous-page excerpt.\n")
             append(pronounGuidance())
             append("\n\n")
+            if (sceneLine.isNotBlank()) {
+                append(sceneLine.trim())
+                append("\n\n")
+            }
             if (!previousContext.isNullOrBlank()) {
                 append("Previous page excerpt, strictly as reference context for who is speaking to whom, relative age, peer status, and pronoun pairs. Do not translate or repeat this excerpt:\n")
                 append(previousContext.trim())
@@ -174,6 +186,7 @@ object ComicTranslationPrompt {
             nonComicScreen = nonComic,
             speakers = if (nonComic) emptyMap() else speakers,
             appearanceUpdates = if (nonComic) emptyList() else appearances,
+            scene = if (nonComic) null else com.grokbookreader.app.translation.SceneContext.parseObject(root.optJSONObject("scene")),
         )
     }
 

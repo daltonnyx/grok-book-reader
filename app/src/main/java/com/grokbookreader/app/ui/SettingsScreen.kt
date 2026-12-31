@@ -240,6 +240,11 @@ fun SettingsScreen(
             checked = settings.naturalPauses,
             subtitle = "Pause between paragraphs and around dialogue",
         ) { checked -> onSettingsChange { it.copy(naturalPauses = checked) } }
+        ToggleRow(
+            label = "Use scene context",
+            checked = settings.useSceneContext,
+            subtitle = "On by default. Lets the current scene's mood and formality guide pronouns and tone.",
+        ) { checked -> onSettingsChange { it.copy(useSceneContext = checked) } }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = onPreviewVoice) { Text("Preview Voice") }
             OutlinedButton(onClick = onRefreshVoices) { Text("Refresh voices") }
