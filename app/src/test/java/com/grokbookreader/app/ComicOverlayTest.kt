@@ -125,7 +125,7 @@ class ComicOverlayTest {
         assertThat(system).contains("Translation rule: keep honorifics.")
         assertThat(system).contains("speech bubble")
         assertThat(user).contains("Mandatory glossary for this page")
-        assertThat(user).contains("\"id\":1")
+        assertThat(user).contains("\"id\":\"b1\"")
         assertThat(user).contains("こんにちは")
         assertThat(user).contains("前のページ")
         assertThat(user).contains("screenshot")

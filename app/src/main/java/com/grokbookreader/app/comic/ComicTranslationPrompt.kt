@@ -33,8 +33,9 @@ object ComicTranslationPrompt {
             }
             if (hasVisionImage) {
                 append("Return only strict JSON of the form ")
-                append("{\"bubbles\":[{\"id\":1,\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\",\"confidence\":0.0}],\"extra\":[{\"box\":[left,top,right,bottom],\"source\":\"...\",\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\"}],\"appearanceUpdates\":[{\"name\":\"...\",\"appearance\":\"...\"}]}. ")
+                append("{\"bubbles\":[{\"id\":\"b1\",\"src\":\"...\",\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\",\"confidence\":0.0}],\"extra\":[{\"box\":[left,top,right,bottom],\"source\":\"...\",\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\"}],\"appearanceUpdates\":[{\"name\":\"...\",\"appearance\":\"...\"}]}. ")
                 append("Translate every OCR bubble id in \"bubbles\" exactly once. ")
+                append(ComicBubbleMatch.PROMPT_RULE)
                 append("Use \"extra\" only for readable dialogue, narration, or unboxed/outlined text over artwork that is visible in the screenshot and is not already covered by any item in \"bubbles\". ")
                 append("If nothing was missed, return \"extra\" as an empty array []. ")
                 append("Ignore watermarks, site logos, and page numbers such as \"11-10/11\" or \"Mangazone\". ")
@@ -43,8 +44,10 @@ object ComicTranslationPrompt {
                 append("Do not add markdown, commentary, or extra keys other than \"non_comic_screen\", \"speaker\", \"listener\", \"confidence\", and \"appearanceUpdates\"")
                 append(if (sceneContext) ", and \"scene\". " else ". ")
             } else {
-                append("Return only strict JSON of the form {\"bubbles\":[{\"id\":1,\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\"}]}. ")
-                append("Include every bubble id exactly once. Do not add markdown, commentary, or extra keys")
+                append("Return only strict JSON of the form {\"bubbles\":[{\"id\":\"b1\",\"src\":\"...\",\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\"}]}. ")
+                append("Include every bubble id exactly once. ")
+                append(ComicBubbleMatch.PROMPT_RULE)
+                append("Do not add markdown, commentary, or extra keys")
                 append(if (sceneContext) " other than \"scene\"." else ".")
             }
             if (sceneContext) {
@@ -97,9 +100,9 @@ object ComicTranslationPrompt {
             append("Bubbles JSON:\n")
             append(bubblesJson(bubbles))
             if (hasVisionImage) {
-                append("\n\nOutput only JSON: {\"bubbles\":[{\"id\":1,\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\",\"confidence\":0.0}],\"extra\":[{\"box\":[left,top,right,bottom],\"source\":\"...\",\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\"}],\"appearanceUpdates\":[{\"name\":\"...\",\"appearance\":\"...\"}]}")
+                append("\n\nOutput only JSON: {\"bubbles\":[{\"id\":\"b1\",\"src\":\"...\",\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\",\"confidence\":0.0}],\"extra\":[{\"box\":[left,top,right,bottom],\"source\":\"...\",\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\"}],\"appearanceUpdates\":[{\"name\":\"...\",\"appearance\":\"...\"}]}")
             } else {
-                append("\n\nOutput only JSON: {\"bubbles\":[{\"id\":1,\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\"}]}")
+                append("\n\nOutput only JSON: {\"bubbles\":[{\"id\":\"b1\",\"src\":\"...\",\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\"}]}")
             }
         }
     }
@@ -131,10 +134,11 @@ object ComicTranslationPrompt {
 
     fun bubblesJson(bubbles: List<ComicBubble>): String {
         val array = JSONArray()
+        val labels = ComicBubbleMatch.labels(bubbles)
         bubbles.forEach { bubble ->
             array.put(
                 JSONObject()
-                    .put("id", bubble.id)
+                    .put("id", labels[bubble.id] ?: bubble.id.toString())
                     .put("text", bubble.sourceText)
                     .put(
                         "pos",
@@ -151,22 +155,31 @@ object ComicTranslationPrompt {
         val jsonText = extractJsonObject(raw) ?: return ComicTranslationResult(emptyMap())
         val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return ComicTranslationResult(emptyMap())
         val translations = LinkedHashMap<Int, String>()
+        val returned = mutableListOf<ComicReturnedItem>()
         val speakers = LinkedHashMap<Int, ComicBubbleSpeaker>()
         val array = root.optJSONArray("bubbles") ?: root.optJSONArray("translations")
         if (array != null) {
             for (i in 0 until array.length()) {
                 val item = array.optJSONObject(i) ?: continue
-                val id = item.optInt("id", Int.MIN_VALUE)
-                if (id == Int.MIN_VALUE) continue
+                val rawId = item.opt("id")?.toString()?.trim().orEmpty()
+                val id = ComicBubbleMatch.numericId(rawId) ?: continue
+                // Prefixed labels are resolved against the sent bubbles later; keep a provisional key.
                 val translation = item.optString("translation").trim()
                 if (translation.isNotEmpty()) translations[id] = translation
-                if (item.has("speaker") || item.has("listener")) {
-                    speakers[id] = ComicBubbleSpeaker(
+                val speakerInfo = if (item.has("speaker") || item.has("listener")) {
+                    ComicBubbleSpeaker(
                         speaker = ComicSpeakers.clean(item.optString("speaker")).ifBlank { ComicSpeakers.UNKNOWN },
                         listener = ComicSpeakers.clean(item.optString("listener")).ifBlank { ComicSpeakers.UNKNOWN },
                         confidence = ComicSpeakers.parseConfidence(if (item.has("confidence")) item.opt("confidence") else null),
                     )
-                }
+                } else null
+                if (speakerInfo != null) speakers[id] = speakerInfo
+                returned += ComicReturnedItem(
+                    rawId = rawId,
+                    translation = translation,
+                    echo = item.optString("src").takeIf { it != "null" }.orEmpty().trim(),
+                    speaker = speakerInfo,
+                )
             }
         }
         val appearances = buildList {
@@ -187,6 +200,7 @@ object ComicTranslationPrompt {
             speakers = if (nonComic) emptyMap() else speakers,
             appearanceUpdates = if (nonComic) emptyList() else appearances,
             scene = if (nonComic) null else com.grokbookreader.app.translation.SceneContext.parseObject(root.optJSONObject("scene")),
+            items = if (nonComic) emptyList() else returned.toList(),
         )
     }
 

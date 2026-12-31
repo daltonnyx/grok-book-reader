@@ -894,7 +894,21 @@ class ReaderEngine(
                 usage = result.usage,
             )
             ensurePageActive()
-            val parsed = ComicTranslationPrompt.parseResult(result.text)
+            val rawParsed = ComicTranslationPrompt.parseResult(result.text)
+            val matchItems = rawParsed.items.mapNotNull { item ->
+                val local = com.grokbookreader.app.comic.ComicBubbleMatch.resolveLabel(item.rawId, bubbles) ?: return@mapNotNull null
+                com.grokbookreader.app.comic.ComicBubbleMatch.Item(local, item.translation, item.echo, item.speaker)
+            }
+            val matched = com.grokbookreader.app.comic.ComicBubbleMatch.reconcile(bubbles, matchItems)
+            val parsed = rawParsed.copy(translations = matched.translations, speakers = matched.speakers)
+            if (matched.notes.isNotEmpty()) commitPage {
+                recordFailure(
+                    source = ErrorLogSource.TRANSLATION,
+                    message = "Comic bubble match (info): " + matched.notes.joinToString("; "),
+                    endpoint = "comic bubble match",
+                    rawBody = matched.notes.joinToString("\n"),
+                )
+            }
             val extras = if (usedVision) parsed.extraBubbles else emptyList()
             if (parsed.nonComicScreen) {
                 // Not a comic page (chapter transition, comments, ad, library): no stamps, no memory update.
