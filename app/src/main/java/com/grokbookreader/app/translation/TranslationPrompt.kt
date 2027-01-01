@@ -82,6 +82,10 @@ object TranslationPrompt {
             }
             if (mandatoryGlossary.isNotBlank()) {
                 append(mandatoryGlossary.trim())
+                if (mandatoryGlossary.contains("CHARACTERS ON THIS PAGE")) {
+                    append("\n")
+                    append(com.grokbookreader.app.memory.BookChunkMeta.promptInstruction())
+                }
                 append("\n\n")
             }
             append(TRANSLATE_OPEN)

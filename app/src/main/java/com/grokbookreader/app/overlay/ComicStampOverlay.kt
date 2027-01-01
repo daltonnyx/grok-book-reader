@@ -139,26 +139,26 @@ class ComicStampOverlayView(context: Context) : View(context) {
         var textWidth = (box.width - inset * 2).coerceAtLeast(1)
         var textHeight = (box.height - inset * 2).coerceAtLeast(1)
         var layout = buildLayout(stamp.translatedText, textWidth, sizePx, stamp.textColor)
+        val fitsAtCurrent = layout.height <= textHeight && !hasMidWordBreak(stamp.translatedText, textWidth, sizePx)
 
-        if (layout.height > textHeight && sizePx > minSizePx) {
+        if (!fitsAtCurrent && sizePx > minSizePx) {
             var low = minSizePx
             var high = sizePx
             var bestInset = (minSizePx * 0.28f).toInt().coerceAtLeast(2)
+            var bestTextWidth = (box.width - bestInset * 2).coerceAtLeast(1)
             var bestTextHeight = (box.height - bestInset * 2).coerceAtLeast(1)
-            var bestLayout = buildLayout(
-                stamp.translatedText,
-                (box.width - bestInset * 2).coerceAtLeast(1),
-                minSizePx,
-                stamp.textColor,
-            )
-            if (bestLayout.height <= bestTextHeight) {
+            var bestLayout = buildLayout(stamp.translatedText, bestTextWidth, minSizePx, stamp.textColor)
+            val fitsAtMin = bestLayout.height <= bestTextHeight && !hasMidWordBreak(stamp.translatedText, bestTextWidth, minSizePx)
+            if (fitsAtMin || bestLayout.height <= bestTextHeight) {
                 repeat(8) {
                     val mid = (low + high) / 2f
                     val midInset = (mid * 0.28f).toInt().coerceAtLeast(2)
                     val midTextWidth = (box.width - midInset * 2).coerceAtLeast(1)
                     val midTextHeight = (box.height - midInset * 2).coerceAtLeast(1)
                     val midLayout = buildLayout(stamp.translatedText, midTextWidth, mid, stamp.textColor)
-                    if (midLayout.height <= midTextHeight) {
+                    val midOk = midLayout.height <= midTextHeight &&
+                        (!fitsAtMin || !hasMidWordBreak(stamp.translatedText, midTextWidth, mid))
+                    if (midOk) {
                         low = mid
                         bestInset = midInset
                         bestTextHeight = midTextHeight
@@ -173,12 +173,24 @@ class ComicStampOverlayView(context: Context) : View(context) {
             layout = bestLayout
         }
 
+        // v72: hard clip to the stamp box so text can never overflow onto gutters or neighboring panels.
         canvas.save()
+        canvas.clipRect(left, top, right, bottom)
         canvas.translate(left + inset, top + inset)
         val dy = ((textHeight - layout.height) / 2f).coerceAtLeast(0f)
         canvas.translate(0f, dy)
         layout.draw(canvas)
         canvas.restore()
+    }
+
+    private fun hasMidWordBreak(text: String, maxWidth: Int, sizePx: Float): Boolean {
+        if (maxWidth <= 0) return false
+        textPaint.textSize = sizePx
+        for (word in text.trim().split(Regex("\\s+"))) {
+            if (word.length <= 1) continue
+            if (textPaint.measureText(word) > maxWidth + 0.5f) return true
+        }
+        return false
     }
 
     private fun buildLayout(text: String, width: Int, sizePx: Float, color: Int): StaticLayout {

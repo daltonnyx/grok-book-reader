@@ -798,6 +798,10 @@ private fun GlossaryCastPane(
                 }
             }
             items(BookMemoryPrompt.alphabeticalCharacters(profile.charactersAndAddress), key = { "c-${it.name}" }) { note ->
+                val charRels = profile.relationships.filter {
+                    it.from.equals(note.name, ignoreCase = true) || it.to.equals(note.name, ignoreCase = true)
+                }
+                val mergeCandidates = profile.charactersAndAddress.map { it.name }.filterNot { it.equals(note.name, ignoreCase = true) }
                 CharacterEditor(
                     note = note,
                     selected = note.name in selectedCharacters,
@@ -808,6 +812,19 @@ private fun GlossaryCastPane(
                     onExpandedChange = { open -> editingCharacter = if (open) note.name else null },
                     onSave = onSaveCharacter,
                     onDelete = { onDeleteCharacter(note.name) },
+                    relationships = charRels,
+                    mergeCandidates = mergeCandidates,
+                    onMergeIntoThis = { otherName ->
+                        val other = profile.charactersAndAddress.firstOrNull { it.name.equals(otherName, ignoreCase = true) }
+                        if (other != null) {
+                            val mergedAliases = (note.aliases + other.name + other.aliases)
+                                .map { it.trim() }
+                                .filter { it.isNotEmpty() && !it.equals(note.name, ignoreCase = true) }
+                                .distinctBy { it.lowercase() }
+                            onSaveCharacter(note.copy(aliases = mergedAliases, userEdited = true))
+                            onDeleteCharacter(other.name)
+                        }
+                    },
                 )
             }
             item {
@@ -1122,11 +1139,16 @@ private fun CharacterEditor(
     onExpandedChange: (Boolean) -> Unit,
     onSave: (CharacterNote) -> Unit,
     onDelete: () -> Unit,
+    relationships: List<RelationshipEntry> = emptyList(),
+    mergeCandidates: List<String> = emptyList(),
+    onMergeIntoThis: (String) -> Unit = {},
 ) {
     var targetName by remember(note.name, note.targetName) { mutableStateOf(note.targetName) }
     var address by remember(note.name, note.addressStyle) { mutableStateOf(note.addressStyle) }
+    var aliasesText by remember(note.name, note.aliases) { mutableStateOf(note.aliases.joinToString(", ")) }
     var appearance by remember(note.name, note.appearance) { mutableStateOf(note.appearance) }
     var pronunciation by remember(note.name, note.pronunciation) { mutableStateOf(note.pronunciation) }
+    var showMergePicker by remember(note.name) { mutableStateOf(false) }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1151,6 +1173,7 @@ private fun CharacterEditor(
             }
             if (expanded) {
                 OutlinedTextField(targetName, { targetName = it }, label = { Text("Target-language name") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(aliasesText, { aliasesText = it }, label = { Text("Aliases (comma-separated source forms)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 OutlinedTextField(address, { address = it }, label = { Text("Address style") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(
                     appearance,
@@ -1173,6 +1196,7 @@ private fun CharacterEditor(
                                     pronunciationUserEdited = if (changed) true else if (targetChanged) false else note.pronunciationUserEdited,
                                     targetName = targetName.trim().ifBlank { note.name },
                                     addressStyle = address.trim(),
+                                    aliases = aliasesText.split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() },
                                     appearance = appearance.trim().take(BookMemoryLimits.MAX_APPEARANCE_CHARS),
                                     userEdited = true,
                                 ),
@@ -1180,7 +1204,32 @@ private fun CharacterEditor(
                             onExpandedChange(false)
                         },
                     ) { Text("Save") }
+                    if (mergeCandidates.isNotEmpty()) {
+                        OutlinedButton(onClick = { showMergePicker = !showMergePicker }) { Text("Merge") }
+                    }
                     OutlinedButton(onClick = onDelete) { Text("Delete") }
+                }
+                if (showMergePicker && mergeCandidates.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Merge another character into " + note.name + ":", style = MaterialTheme.typography.bodySmall)
+                        mergeCandidates.forEach { candidate ->
+                            TextButton(onClick = {
+                                onMergeIntoThis(candidate)
+                                showMergePicker = false
+                            }) { Text("Merge " + candidate + " → " + note.name) }
+                        }
+                    }
+                }
+                if (relationships.isNotEmpty()) {
+                    Text("Relationships:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    relationships.forEach { rel ->
+                        val forms = listOf(rel.fromSelf, rel.fromCallsTo).filter { it.isNotBlank() }.joinToString(" / ")
+                        val summary = listOf(rel.relation, forms, rel.ageOrStatus).filter { it.isNotBlank() }.joinToString(" · ")
+                        Text(
+                            rel.from + " → " + rel.to + (if (summary.isNotBlank()) ": " + summary else ""),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
             }
         }

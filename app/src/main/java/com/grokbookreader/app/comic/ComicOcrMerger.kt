@@ -96,7 +96,12 @@ object ComicOcrMerger {
 
     fun shouldMerge(a: ComicRect, b: ComicRect): Boolean {
         if (a.iou(b) >= IOU_MERGE) return true
-        return a.mostlyContains(b, CONTAIN_MERGE) || b.mostlyContains(a, CONTAIN_MERGE)
+        if (a.mostlyContains(b, CONTAIN_MERGE) || b.mostlyContains(a, CONTAIN_MERGE)) return true
+        // v72: merge left/right tile-split halves of the same line that overlap horizontally in the tile seam.
+        val vOverlap = (minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)).coerceAtLeast(0)
+        val hOverlap = (minOf(a.right, b.right) - maxOf(a.left, b.left)).coerceAtLeast(0)
+        val minH = minOf(a.height, b.height).coerceAtLeast(1)
+        return hOverlap > 0 && vOverlap.toFloat() / minH >= 0.65f
     }
 
     private fun combine(cluster: List<ComicOcrBlock>): ComicOcrBlock {

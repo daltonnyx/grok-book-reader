@@ -13,8 +13,8 @@ import kotlin.math.roundToInt
  */
 object ComicStampGeometry {
     const val MAX_GROW_FACTOR = 1.6f
-    private const val FLOOD_STEP_PX = 4
-    private const val MAX_FLOOD_CELLS = 2500
+    private const val FLOOD_STEP_PX = 8
+    private const val MAX_FLOOD_CELLS = 10000
     private const val WHITE_LUM_MIN = 205
     private const val WHITE_CHROMA_MAX = 45
     private const val NEIGHBOR_GAP_PX = 4
@@ -106,8 +106,8 @@ object ComicStampGeometry {
         }
         if (samples == 0 || whiteSamples * 4 < samples) return null
 
-        val maxGrowX = max(16, (clampedSeed.width * (MAX_GROW_FACTOR - 1f) / 2f).roundToInt())
-        val maxGrowY = max(16, (clampedSeed.height * (MAX_GROW_FACTOR - 1f) / 2f).roundToInt())
+        val maxGrowX = max(max(32, (clampedSeed.width * 2.5f).roundToInt()), (width * 0.40f).roundToInt())
+        val maxGrowY = max(max(32, (clampedSeed.height * 1.5f).roundToInt()), (height * 0.18f).roundToInt())
         var winLeft = (clampedSeed.left - maxGrowX).coerceAtLeast(0)
         var winTop = (clampedSeed.top - maxGrowY).coerceAtLeast(0)
         var winRight = (clampedSeed.right + maxGrowX).coerceAtMost(width)
@@ -291,27 +291,26 @@ object ComicStampGeometry {
         }
 
         // Text didn't fit at the comfortable floor in the padded OCR box: compute bounded local growth.
-        val maxGrowX = (coreBox.width * (MAX_GROW_FACTOR - 1f) / 2f).roundToInt()
-        val maxGrowY = (coreBox.height * (MAX_GROW_FACTOR - 1f) / 2f).roundToInt()
-        var allowed = clampToArt(
-            ComicRect(
-                left = min(padded.left, coreBox.left - maxGrowX),
-                top = min(padded.top, coreBox.top - maxGrowY),
-                right = max(padded.right, coreBox.right + maxGrowX),
-                bottom = max(padded.bottom, coreBox.bottom + maxGrowY),
-            ),
-            artArea,
-            pageWidth,
-            pageHeight,
-        )
-        if (bubbleInterior != null) {
-            val inside = bubbleInterior.union(padded)
-            allowed = ComicRect(
-                left = max(allowed.left, inside.left),
-                top = max(allowed.top, inside.top),
-                right = min(allowed.right, inside.right),
-                bottom = min(allowed.bottom, inside.bottom),
-            ).union(padded)
+        // v72: when a bounded near-white bubble interior is positively detected (stopped by the dark
+        // bubble border and neighbors), allow expanding into that confirmed interior so a clipped
+        // left-edge OCR fragment can still cover its full speech bubble. Without a confirmed white
+        // interior, keep the strict 1.6x hard cap. Always keep coreBox (OCR union) as a floor.
+        var allowed = if (bubbleInterior != null) {
+            clampToArt(bubbleInterior.union(padded), artArea, pageWidth, pageHeight).union(coreBox)
+        } else {
+            val maxGrowX = (coreBox.width * (MAX_GROW_FACTOR - 1f) / 2f).roundToInt()
+            val maxGrowY = (coreBox.height * (MAX_GROW_FACTOR - 1f) / 2f).roundToInt()
+            clampToArt(
+                ComicRect(
+                    left = min(padded.left, coreBox.left - maxGrowX),
+                    top = min(padded.top, coreBox.top - maxGrowY),
+                    right = max(padded.right, coreBox.right + maxGrowX),
+                    bottom = max(padded.bottom, coreBox.bottom + maxGrowY),
+                ),
+                artArea,
+                pageWidth,
+                pageHeight,
+            ).union(coreBox)
         }
         allowed = trimAgainstNeighbors(allowed, padded, neighborBounds, gapPx = NEIGHBOR_GAP_PX)
 

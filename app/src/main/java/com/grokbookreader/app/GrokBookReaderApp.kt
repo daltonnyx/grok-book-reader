@@ -36,6 +36,7 @@ class GrokBookReaderApp : Application() {
     lateinit var errorLogRepository: ErrorLogRepository
         private set
     lateinit var comicStampCache: ComicStampCache
+    lateinit var characterGraphStore: com.grokbookreader.app.memory.CharacterGraphStore
         private set
     lateinit var bookAppMappingStore: com.grokbookreader.app.memory.BookAppMappingStore
         private set
@@ -52,6 +53,9 @@ class GrokBookReaderApp : Application() {
         authSession = AuthSession(settingsRepository, settingsRepository.credentials, oauthClient)
         bookPageStore = BookPageStore(java.io.File(filesDir, BookPageStore.ROOT_DIR_NAME))
         comicStampCache = ComicStampCache(storageDir = java.io.File(filesDir, ComicStampCache.ROOT_DIR_NAME))
+        characterGraphStore = com.grokbookreader.app.memory.CharacterGraphStore(
+            storageDir = java.io.File(filesDir, ComicStampCache.ROOT_DIR_NAME),
+        )
         bookAppMappingStore = com.grokbookreader.app.memory.BookAppMappingStore(
             com.grokbookreader.app.memory.SharedPreferencesBookAppMappingPersistence(this),
         )
@@ -66,6 +70,7 @@ class GrokBookReaderApp : Application() {
             onProfileDeleted = { profileId ->
                 bookPageStore.clearBookPages(profileId)
                 comicStampCache.clearBook(profileId)
+                characterGraphStore.delete(profileId)
                 bookAppMappingStore.removeProfile(profileId)
             },
             onMigrationLog = { msg ->
@@ -78,6 +83,7 @@ class GrokBookReaderApp : Application() {
         )
         // v71: scrub stale Translation: blocks from context.json and denied names from scene.json on startup.
         bookMemoryRepository.current().profiles.forEach { profile ->
+            characterGraphStore.getOrMigrate(profile, settingsRepository.current().targetLanguage)
             val cleanedScene = com.grokbookreader.app.translation.SceneStore(java.io.File(filesDir, ComicStampCache.ROOT_DIR_NAME)).sanitize(profile.id, profile.deniedNames)
             val ctx = comicStampCache.getLastContext(profile.id)
             if (ctx.isNotBlank()) comicStampCache.setLastContext(profile.id, ctx)

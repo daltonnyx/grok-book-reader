@@ -114,7 +114,7 @@ object ComicTranslationPrompt {
 
     fun speakerInstructions(hasVisionImage: Boolean): String = if (hasVisionImage) {
         "SPEAKER TRACKING: before translating, decide for every bubble and extra entry who is speaking (\"speaker\") and who is being spoken to (\"listener\"). " +
-            "Use the cast names given below; otherwise write \"unknown\", or \"narration\" for narration boxes and \"sfx\" for sound effects. " +
+            "Use the character IDs (e.g. C1, C2) or cast names given below, and include \"names\":[\"C2\"] for any character named in the bubble; otherwise write \"?\" or \"unknown\", or \"narration\" for narration boxes and \"sfx\" for sound effects. " +
             "Decide from visual cues: the bubble tail direction and which character it points to; which character the bubble is closest to or shares a panel with; " +
             "reading order and turn-taking between characters; facial expressions and open mouths; speech versus thought bubble shape (thought bubbles belong to the character thinking); " +
             "the previous page's speakers; and the character appearance notes. " +
@@ -164,6 +164,7 @@ object ComicTranslationPrompt {
         val translations = LinkedHashMap<Int, String>()
         val returned = mutableListOf<ComicReturnedItem>()
         val speakers = LinkedHashMap<Int, ComicBubbleSpeaker>()
+        val bubbleNames = LinkedHashMap<Int, List<String>>()
         val array = root.optJSONArray("bubbles") ?: root.optJSONArray("translations")
         if (array != null) {
             for (i in 0 until array.length()) {
@@ -182,11 +183,21 @@ object ComicTranslationPrompt {
                     )
                 } else null
                 if (speakerInfo != null) speakers[id] = speakerInfo
+                val namesArr = item.optJSONArray("names")
+                val itemNames = buildList {
+                    if (namesArr != null) {
+                        for (j in 0 until namesArr.length()) {
+                            namesArr.optString(j).trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+                        }
+                    }
+                }
+                if (itemNames.isNotEmpty() && id >= 0) bubbleNames[id] = itemNames
                 returned += ComicReturnedItem(
                     rawId = rawId,
                     translation = translation,
                     echo = item.optString("src").takeIf { it != "null" }.orEmpty().trim(),
                     speaker = speakerInfo,
+                    names = itemNames,
                 )
             }
         }
@@ -209,6 +220,7 @@ object ComicTranslationPrompt {
             appearanceUpdates = if (nonComic) emptyList() else appearances,
             scene = if (nonComic) null else com.grokbookreader.app.translation.SceneContext.parseObject(root.optJSONObject("scene")),
             items = if (nonComic) emptyList() else returned.toList(),
+            bubbleNames = if (nonComic) emptyMap() else bubbleNames,
         )
     }
 

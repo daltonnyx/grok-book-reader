@@ -118,7 +118,7 @@ object ComicBubbleGrouper {
         // Side-by-side fragments of one horizontal line only sit a small gap apart (roughly a
         // word space), scaled to glyph thickness. The old maxWidth * 0.45 threshold glued
         // neighbouring bubbles and narration boxes together.
-        val sideBySide = horizontalGap > 0 &&
+        val sideBySide = horizontalGap >= 0 &&
             horizontalGap <= (line * 1.15f).toInt().coerceAtLeast(6) &&
             verticalOverlap.toFloat() / minHeight >= 0.55f
         val verticalColumns = ComicTextOrientation.isCjkVerticalColumn(a) &&

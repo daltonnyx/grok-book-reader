@@ -73,6 +73,10 @@ class ReaderEngine(
     private val sceneStore = com.grokbookreader.app.translation.SceneStore(
         java.io.File(context.filesDir, com.grokbookreader.app.comic.ComicStampCache.ROOT_DIR_NAME),
     )
+    /** v72: per-book character/relationship graph persisted next to scene.json. */
+    private val characterGraphStore = com.grokbookreader.app.memory.CharacterGraphStore(
+        java.io.File(context.filesDir, com.grokbookreader.app.comic.ComicStampCache.ROOT_DIR_NAME),
+    )
     @Volatile
     private var sceneChapterBreak = false
 
@@ -841,9 +845,21 @@ class ReaderEngine(
         val bookMemory = comicBookMemory(bookMemoryRepository.activeProfile(), pageText, comicContext, recentCastPages, settings.targetLanguage, settings.maxMemoryPromptChars)
         val sceneOn = settings.useSceneContext
         val sceneLine = sceneLineFor(bookIdAtStart, settings.targetLanguage, sceneOn)
-        val mandatory = BookMemoryPrompt.formatMandatoryGlossary(
-            BookMemoryPrompt.matchTermsForPage(bookMemoryRepository.activeProfile(), pageText),
-        )
+        val activeGraph = bookMemoryRepository.activeProfile()?.let { characterGraphStore.getOrMigrate(it, settings.targetLanguage) }
+        val comicSubgraph = activeGraph?.let {
+            com.grokbookreader.app.memory.CharacterGraphPrompt.formatSubgraph(
+                com.grokbookreader.app.memory.CharacterGraphPrompt.selectSubgraph(
+                    it,
+                    pageText,
+                    recentCastPages.flatten().distinct(),
+                ),
+                includeAppearance = imageDataUri != null,
+            )
+        }.orEmpty()
+        val mandatory = listOf(
+            BookMemoryPrompt.formatMandatoryGlossary(BookMemoryPrompt.matchTermsForPage(bookMemoryRepository.activeProfile(), pageText)),
+            comicSubgraph,
+        ).filter { it.isNotBlank() }.joinToString("\n\n")
         val recentCastText = ComicSpeakers.formatCast(
             bookMemoryRepository.activeProfile(),
             ComicSpeakers.recentCast(bookMemoryRepository.activeProfile(), recentCastPages, pageText),
@@ -987,17 +1003,43 @@ class ReaderEngine(
                     com.grokbookreader.app.memory.CharacterNamePolicy.leakedNicknames(profileNow),
                     settings.targetLanguage,
                 )
-                val named = restored.copy(notes = named0.notes + guarded.notes + restored.notes)
-                val speakerInfo = parsed.speakers[bubble.id]
-                val pronounced = com.grokbookreader.app.comic.ComicConsistency.fixPronouns(
-                    named.text,
-                    speakerInfo?.speaker.orEmpty(),
-                    speakerInfo?.listener.orEmpty(),
-                    speakerInfo?.confidence,
-                    profileNow,
-                    settings.targetLanguage,
-                    intimateScene = intimateScene,
+                val graphNamed = if (activeGraph != null) {
+                    com.grokbookreader.app.memory.CharacterGraphGuard.guardNames(
+                        source = bubble.sourceText,
+                        translation = restored.text,
+                        graph = activeGraph,
+                        returnedNodeIds = parsed.bubbleNames[bubble.id].orEmpty(),
+                        targetLanguage = settings.targetLanguage,
+                    )
+                } else null
+                val afterNameText = graphNamed?.text ?: restored.text
+                val named = restored.copy(
+                    text = afterNameText,
+                    notes = named0.notes + guarded.notes + restored.notes + graphNamed?.notes.orEmpty(),
                 )
+                val speakerInfo = parsed.speakers[bubble.id]
+                val edgeFix = if (activeGraph != null && speakerInfo != null) {
+                    com.grokbookreader.app.memory.CharacterGraphGuard.applyEdgePronouns(
+                        translation = named.text,
+                        speakerRef = speakerInfo.speaker,
+                        listenerRef = speakerInfo.listener,
+                        graph = activeGraph,
+                        targetLanguage = settings.targetLanguage,
+                    )
+                } else null
+                val pronounced = if (edgeFix != null) {
+                    com.grokbookreader.app.comic.ComicConsistency.Fix(edgeFix.text, edgeFix.notes)
+                } else {
+                    com.grokbookreader.app.comic.ComicConsistency.fixPronouns(
+                        named.text,
+                        speakerInfo?.speaker.orEmpty(),
+                        speakerInfo?.listener.orEmpty(),
+                        speakerInfo?.confidence,
+                        profileNow,
+                        settings.targetLanguage,
+                        intimateScene = intimateScene,
+                    )
+                }
                 notes += (named.notes + pronounced.notes).map { "bubble " + bubble.id + ": " + it }
                 fixedTranslations[bubble.id] = pronounced.text
             }
@@ -1247,9 +1289,20 @@ class ReaderEngine(
                             .filter { it.isNotBlank() }.joinToString("\n").ifBlank { null },
                     ),
                 ),
-                mandatoryGlossary = BookMemoryPrompt.formatMandatoryGlossary(
-                    BookMemoryPrompt.matchTermsForPage(bookMemoryRepository.activeProfile(), pageText),
-                ),
+                mandatoryGlossary = run {
+                    val activeProfile = bookMemoryRepository.activeProfile()
+                    val g = activeProfile?.let { characterGraphStore.getOrMigrate(it, settings.targetLanguage) }
+                    val sub = g?.let {
+                        com.grokbookreader.app.memory.CharacterGraphPrompt.formatSubgraph(
+                            com.grokbookreader.app.memory.CharacterGraphPrompt.selectSubgraph(it, pageText),
+                            includeAppearance = false,
+                        )
+                    }.orEmpty()
+                    listOf(
+                        BookMemoryPrompt.formatMandatoryGlossary(BookMemoryPrompt.matchTermsForPage(activeProfile, pageText)),
+                        sub,
+                    ).filter { it.isNotBlank() }.joinToString("\n\n")
+                },
                 sceneContext = sceneOn,
                 sceneLine = sceneLineFor(sceneBook, settings.targetLanguage, sceneOn),
             )
@@ -1260,7 +1313,19 @@ class ReaderEngine(
                 usage = result.usage,
             )
             commitPage { if (recordSceneResult) recordScene(sceneBook, result.scene, sceneOn) }
-            result.text
+            val (strippedText, chunkMeta) = com.grokbookreader.app.memory.BookChunkMeta.parseAndStrip(result.text)
+            val bookGraph = bookMemoryRepository.activeProfile()?.let { characterGraphStore.getOrMigrate(it, settings.targetLanguage) }
+            if (bookGraph != null) {
+                com.grokbookreader.app.memory.CharacterGraphGuard.guardNames(
+                    source = pageText,
+                    translation = strippedText,
+                    graph = bookGraph,
+                    returnedNodeIds = chunkMeta.names,
+                    targetLanguage = settings.targetLanguage,
+                ).text
+            } else {
+                strippedText
+            }
         }
     }
 
@@ -1304,8 +1369,32 @@ class ReaderEngine(
                     model = result.model,
                     usage = result.usage,
                 )
+                val ops = com.grokbookreader.app.memory.CharacterGraphOps.parseOps(result.text)
+                if (ops.isNotEmpty()) {
+                    val g0 = characterGraphStore.getOrMigrate(profile, settings.targetLanguage)
+                    val opRes = com.grokbookreader.app.memory.CharacterGraphOps.applyOps(g0, ops, sourceText, settings.targetLanguage)
+                    if (opRes.appliedCount > 0) {
+                        characterGraphStore.save(opRes.graph)
+                        bookMemoryRepository.mutate(profile.id) { cur ->
+                            com.grokbookreader.app.memory.CharacterGraphMigration.syncToBookProfile(cur, opRes.graph)
+                        }
+                    }
+                    if (opRes.rejections.isNotEmpty()) {
+                        recordFailure(
+                            source = ErrorLogSource.BOOK_MEMORY,
+                            message = "Graph ops rejected (" + opRes.rejections.size + "): " +
+                                opRes.rejections.joinToString("; ") { it.opType + ": " + it.reason },
+                            endpoint = "character-graph-ops",
+                        )
+                    }
+                }
                 val update = BookMemoryJson.parseUpdate(result.text) ?: return@launch
-                bookMemoryRepository.applyUpdate(profile.id, update, sourceText)
+                val merged = bookMemoryRepository.applyUpdate(profile.id, update, sourceText)
+                if (merged != null) {
+                    characterGraphStore.save(
+                        com.grokbookreader.app.memory.CharacterGraphMigration.fromBookProfile(merged, settings.targetLanguage),
+                    )
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

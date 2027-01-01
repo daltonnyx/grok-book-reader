@@ -455,6 +455,9 @@ object ComicStampLayout {
         val height = (box.height - inset * 2).coerceAtLeast(1)
         val charWidth = (fontPx * 0.56f).coerceAtLeast(1f)
         val charsPerLine = (width / charWidth).toInt().coerceAtLeast(1)
+        // v72: never break inside a Latin/Vietnamese word when wrapping; shrink font instead.
+        val longestWord = text.split(Regex("\\s+")).maxOfOrNull { it.length } ?: 0
+        if (longestWord > charsPerLine) return false
         val lines = countWrappedLines(text, charsPerLine)
         val needed = lines * fontPx * LINE_SPACING
         return needed <= height + 0.5f
