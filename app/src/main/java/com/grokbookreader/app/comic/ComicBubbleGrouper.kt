@@ -87,6 +87,8 @@ object ComicBubbleGrouper {
             ComicTextOrientation.isNearVertical(angleB)
         if (rotatedA != rotatedB) return false
         // v63: never merge a sound effect / FX note with speech text, even when they touch.
+        // v69: translator notes never join a speech bubble.
+        if (ComicStampGeometry.isTranslatorNote(a.text) || ComicStampGeometry.isTranslatorNote(b.text)) return false
         val fxA = ComicBubbleMatch.isFx(a.text, a.bounds)
         val fxB = ComicBubbleMatch.isFx(b.text, b.bounds)
         if (fxA != fxB) return false

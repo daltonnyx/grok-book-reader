@@ -78,6 +78,10 @@ object ComicStampLayout {
         val resolved = ComicTextOrientation.resolvedAngle(sourceText, bounds, angleDegrees)
         val centerX = (bounds.left + bounds.right) / 2f
         val centerY = (bounds.top + bounds.bottom) / 2f
+        // v69: never rotate a stamp unless the source is vertical CJK. Latin stays horizontal.
+        if (!ComicStampGeometry.allowRotation(sourceText, bounds, angleDegrees)) {
+            return ComicOrientedFrame(bounds, centerX, centerY, 0f, upright = true)
+        }
         if (isUprightAngle(resolved) && !ComicTextOrientation.isRotatedLatinBanner(sourceText, bounds, angleDegrees)) {
             return ComicOrientedFrame(bounds, centerX, centerY, 0f, upright = true)
         }

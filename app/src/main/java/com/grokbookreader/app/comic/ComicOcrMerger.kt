@@ -90,6 +90,7 @@ object ComicOcrMerger {
     /** v66: never merge a credit/watermark line with other text, so one credit line cannot drop a bubble. */
     fun shouldMerge(a: ComicOcrBlock, b: ComicOcrBlock): Boolean {
         if (ComicPageArt.isMarginText(a.text) != ComicPageArt.isMarginText(b.text)) return false
+        if (ComicStampGeometry.isTranslatorNote(a.text) != ComicStampGeometry.isTranslatorNote(b.text)) return false
         return shouldMerge(a.bounds, b.bounds)
     }
 

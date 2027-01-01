@@ -99,11 +99,10 @@ class ComicStampLayoutTest {
             originalLineHeightPx = 40,
             sourceText = "NEW SERIALIZATION OF A YOUTH ROMATIC LOVE COMEDY BEGINS!!",
         )
-        assertThat(frame.upright).isFalse()
-        assertThat(frame.renderAngle).isEqualTo(90f)
-        assertThat(frame.localBounds.width).isEqualTo(1230)
-        assertThat(frame.localBounds.height).isEqualTo(40)
-        assertThat(frame.localBounds.width).isGreaterThan(frame.localBounds.height)
+        // v69: horizontal Latin source always gets a horizontal stamp, even for a tall banner box.
+        assertThat(frame.upright).isTrue()
+        assertThat(frame.renderAngle).isEqualTo(0f)
+        assertThat(frame.localBounds).isEqualTo(banner)
 
         val plan = ComicStampLayout.plan(
             bounds = frame.localBounds,
