@@ -77,7 +77,7 @@ object ComicOcrMerger {
         }
         for (i in usable.indices) {
             for (j in i + 1 until usable.size) {
-                if (shouldMerge(usable[i].bounds, usable[j].bounds)) union(i, j)
+                if (shouldMerge(usable[i], usable[j])) union(i, j)
             }
         }
         return usable.indices
@@ -85,6 +85,12 @@ object ComicOcrMerger {
             .values
             .map { indices -> combine(indices.map { usable[it] }) }
             .sortedWith(compareBy<ComicOcrBlock> { it.bounds.top }.thenBy { it.bounds.left })
+    }
+
+    /** v66: never merge a credit/watermark line with other text, so one credit line cannot drop a bubble. */
+    fun shouldMerge(a: ComicOcrBlock, b: ComicOcrBlock): Boolean {
+        if (ComicPageArt.isMarginText(a.text) != ComicPageArt.isMarginText(b.text)) return false
+        return shouldMerge(a.bounds, b.bounds)
     }
 
     fun shouldMerge(a: ComicRect, b: ComicRect): Boolean {

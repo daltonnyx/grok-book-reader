@@ -71,7 +71,7 @@ class ComicPageArtV64Test {
 
     @Test fun bottomCreditsAndPageNumberAreExcluded() {
         val credits = listOf(
-            block("CASVAL-SUBS", 60, 1806, 260, 1836),
+            block("CASVAL-SUBS", 60, 1836, 260, 1866),
             block("This image is hosted at mangafox.com, we take no credit for the creation or editing of this image.", 120, 1840, 1120, 1870),
             block("All credit goes to the appropriate parties involved in the creation or editing of this image.", 160, 1878, 1080, 1904),
             block("7/10", 580, 1900, 660, 1960),

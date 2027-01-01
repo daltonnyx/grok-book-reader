@@ -113,7 +113,7 @@ object ComicPageArt {
     }
 
     private val domain = Regex("""(?i)(https?://|www\.)|\b[a-z0-9-]+\.(com|net|org|cn|cc|me|io|xyz|top|vip)\b""")
-    private val credit = Regex("""(?i)hosted\s+at|scanlat|\bsubs\b|-subs|no credit|credit(s)? to|download (it|this) """)
+    private val credit = Regex("""(?i)hosted\s+at|scanlat|\bsubs\b|-subs|no credit|credit(s)? (to|goes)|download (it|this) """)
     private val pageNumber = Regex("""^\s*\d{1,3}\s*[/|]\s*\d{1,3}\s*$""")
     private val watermarkPhrase = Regex("""最快更新|正版授权|极速无广告|追漫[画畫]|最新章节|无广告""")
 
@@ -136,8 +136,13 @@ object ComicPageArt {
     }
 
     /** True when the block must not be translated, stamped, or merged into a bubble. */
+    /**
+     * v66: drop a block only when it is clearly outside the page art AND matches a credit/watermark
+     * pattern. A real bubble is never dropped just because it sits near an edge or its text happens
+     * to contain a credit-like word. When no art frame was detected, fall back to the text pattern.
+     */
     fun isNonTranslatable(block: ComicOcrBlock, art: ArtArea): Boolean =
-        isMarginText(block.text) || isOutsideArt(block.bounds, art)
+        if (art.detected) isOutsideArt(block.bounds, art) && isMarginText(block.text) else isMarginText(block.text)
 
     fun filter(blocks: List<ComicOcrBlock>, art: ArtArea): List<ComicOcrBlock> =
         blocks.filterNot { isNonTranslatable(it, art) }

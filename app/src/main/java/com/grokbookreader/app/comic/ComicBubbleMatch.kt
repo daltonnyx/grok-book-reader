@@ -222,6 +222,13 @@ object ComicBubbleMatch {
             var target = claimed.id
             if (item.echo.isNotBlank()) {
                 val own = similarity(item.echo, claimed.sourceText)
+                // v66: the echoed source matches no local box at all, so this item belongs to a bubble
+                // that has no local box (e.g. missed by OCR or filtered). Never stamp it on another box.
+                val bestAny = bubbles.maxOf { similarity(item.echo, it.sourceText) }
+                if (own < 0.5 && bestAny < 0.5 && normalize(item.echo).length >= 6) {
+                    notes += "skipped translation whose src matches no local box (echo \"" + item.echo.take(SNIPPET_CHARS) + "\")"
+                    return@forEach
+                }
                 // Destination must be the same kind as the echoed text's own kind, so FX text may go back
                 // to an FX box even if it was returned under a speech id, but speech never lands on FX.
                 val echoFx = isFx(item.echo)
@@ -267,7 +274,12 @@ object ComicBubbleMatch {
         unplacedUnknown.forEach { item ->
             val empty = bubbles.filter { it.id !in placed.keys }
             val best = clearBest(item.echo, empty) ?: clearBest(item.echo, bubbles)
-            val target = best?.id ?: bubbles.first().id
+            // v66: an item with no local box is not stamped onto another bubble's box.
+            val target = best?.id
+            if (target == null) {
+                notes += "skipped unresolved item with no local box"
+                return@forEach
+            }
             put(target, item)
             notes += "unresolved item stamped on " + label[target]
         }
