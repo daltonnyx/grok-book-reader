@@ -37,6 +37,7 @@ import com.grokbookreader.app.capture.ScreenCapturePermissionActivity
 import com.grokbookreader.app.comic.ComicAutoTurnFilter
 import com.grokbookreader.app.comic.ComicBitmapSampler
 import com.grokbookreader.app.comic.ComicBoundaryDetector
+import com.grokbookreader.app.comic.ComicPageArt
 import com.grokbookreader.app.comic.ComicBubbleGrouper
 import com.grokbookreader.app.comic.ComicPageContext
 import com.grokbookreader.app.comic.ComicStamp
@@ -1784,11 +1785,27 @@ class OverlayService : Service() {
                 crop = crop,
                 script = settings.resolvedComicOcrScript(),
             )
+            // v64: drop margin text (watermarks, URLs, scanlator credits, page numbers) outside the page art.
+            val artArea = ComicPageArt.detect(bitmap)
+            val pageBlocks = ComicPageArt.filter(blocks, artArea)
             val bubbles = ComicBubbleGrouper.group(
-                blocks,
+                pageBlocks,
                 settings.comicReadsRightToLeft(),
                 hasBoundaryBetween = ComicBoundaryDetector.checker(bitmap),
-            )
+            ).map { bubble ->
+                // v64: a bubble box never extends outside the page art area.
+                if (!artArea.detected) bubble else {
+                    val a = artArea.bounds
+                    val b = bubble.boundsPx
+                    val c = com.grokbookreader.app.comic.ComicRect(
+                        left = maxOf(b.left, a.left),
+                        top = maxOf(b.top, a.top),
+                        right = minOf(b.right, a.right),
+                        bottom = minOf(b.bottom, a.bottom),
+                    )
+                    if (c.right - c.left >= 8 && c.bottom - c.top >= 8) bubble.copy(boundsPx = c) else bubble
+                }
+            }
             if (generation != comicGeneration) return
             com.grokbookreader.app.playback.ensurePageActive()
             setOverlayHiddenForCapture(false)
@@ -1933,7 +1950,22 @@ class OverlayService : Service() {
                 cropWidth = crop.width,
                 cropHeight = crop.height,
                 existingBubbles = bubbles.map { it.boundsPx },
-            ).forEach { (extra, bounds) ->
+            ).filter { pair ->
+                val extra = pair.first
+                val bounds = pair.second
+                // v64: Vision extras that are margin text, or sit outside the page art, are not stamped.
+                !ComicPageArt.isMarginText(extra.source) && !ComicPageArt.isOutsideArt(bounds, artArea)
+            }.map { pair ->
+                val extra = pair.first
+                val bounds = pair.second
+                // v64: clamp an oversized Vision box to the page art area.
+                if (!artArea.detected) extra to bounds else extra to com.grokbookreader.app.comic.ComicRect(
+                    left = maxOf(bounds.left, artArea.bounds.left),
+                    top = maxOf(bounds.top, artArea.bounds.top),
+                    right = minOf(bounds.right, artArea.bounds.right),
+                    bottom = minOf(bounds.bottom, artArea.bounds.bottom),
+                ).let { if (it.right - it.left >= 12 && it.bottom - it.top >= 12) it else bounds }
+            }.forEach { (extra, bounds) ->
                 val colors = ComicBitmapSampler.colorsFor(bitmap, bounds)
                 stamps += ComicStamp(
                     id = nextId++,

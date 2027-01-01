@@ -4,6 +4,7 @@ object ComicBubbleGrouper {
     private const val MIN_BOX_PX = 8
     private const val MIN_AREA_PX = 64
     private const val MAX_THICKNESS_RATIO = 2.6f
+    const val MAX_UNION_AREA_RATIO = 1.9f
 
     fun group(
         blocks: List<ComicOcrBlock>,
@@ -113,7 +114,19 @@ object ComicBubbleGrouper {
             ComicTextOrientation.isCjkVerticalColumn(b) &&
             horizontalGap <= (maxOf(a.bounds.width, b.bounds.width) * 0.85f).toInt().coerceAtLeast(8) &&
             verticalOverlap.toFloat() / minHeight >= 0.30f
-        return stacked || sideBySide || verticalColumns
+        if (!(stacked || sideBySide || verticalColumns)) return false
+        // v64: never join blocks separated by a large gap (more than ~1.5x the line height).
+        val lineGap = (line * 1.5f).toInt().coerceAtLeast(8)
+        if (verticalGap > lineGap || horizontalGap > lineGap && !verticalColumns) return false
+        if (verticalColumns && horizontalGap > (line * 1.5f).toInt().coerceAtLeast(8) &&
+            horizontalGap > (maxOf(a.bounds.width, b.bounds.width) * 0.85f).toInt()
+        ) return false
+        // v64: area-ratio guard. Lines of one bubble stack into a box close to the sum of their areas;
+        // a far or much wider stray line (margin watermark) makes the union much larger than the parts.
+        val union = a.bounds.union(b.bounds)
+        val parts = (a.bounds.area + b.bounds.area).coerceAtLeast(1)
+        if (union.area.toFloat() / parts.toFloat() > MAX_UNION_AREA_RATIO) return false
+        return true
     }
 
     private fun sortReadingOrder(

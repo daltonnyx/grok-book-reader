@@ -162,7 +162,8 @@ object ComicStampLayout {
             return ComicStampPlan(cover, fittedInCover, cover)
         }
 
-        val expanded = expandWithinLimit(cover, screenWidth, screenHeight)
+        // v64: a stamp never grows beyond its own bubble box plus the small cover padding; shrink the font instead.
+        val expanded = cover
         val fittedInExpanded = largestFittingFont(text, expanded, floor, cap)
         if (fittedInExpanded != null) {
             return ComicStampPlan(expanded, fittedInExpanded, cover)
