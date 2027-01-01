@@ -77,6 +77,8 @@ data class AppSettings(
     /** v73: model and page-batch size for the low-priority background metadata/memory job. */
     val backgroundMetadataModel: String = "grok-4.20-non-reasoning",
     val backgroundBatchSize: Int = 3,
+    /** v74: local post-translation pronoun rewrites. Off by default, including upgrades. */
+    val autoFixPronouns: Boolean = false,
 ) {
     fun effectiveVoiceId(): String = customVoiceId.trim().ifBlank { voiceId }
 

@@ -841,6 +841,8 @@ class ReaderEngine(
         /** v67: streamed progress (bubbles stamped so far). */
         onProgress: ((Int) -> Unit)? = null,
         timing: com.grokbookreader.app.comic.ComicPageTiming? = null,
+        /** v74: the same toggle value used for the overlay's stamp cache key. */
+        autoFixPronouns: Boolean? = null,
     ): ComicTranslationResult {
         val settings = settingsRepository.current()
         val bookIdAtStart = bookMemoryRepository.activeProfile()?.id
@@ -1029,28 +1031,17 @@ class ReaderEngine(
                     notes = named0.notes + guarded.notes + restored.notes + graphNamed?.notes.orEmpty(),
                 )
                 val speakerInfo = parsed.speakers[bubble.id]
-                val edgeFix = if (activeGraph != null && speakerInfo != null) {
-                    com.grokbookreader.app.memory.CharacterGraphGuard.applyEdgePronouns(
-                        translation = named.text,
-                        speakerRef = speakerInfo.speaker,
-                        listenerRef = speakerInfo.listener,
-                        graph = activeGraph,
-                        targetLanguage = settings.targetLanguage,
-                    )
-                } else null
-                val pronounced = if (edgeFix != null) {
-                    com.grokbookreader.app.comic.ComicConsistency.Fix(edgeFix.text, edgeFix.notes)
-                } else {
-                    com.grokbookreader.app.comic.ComicConsistency.fixPronouns(
-                        named.text,
-                        speakerInfo?.speaker.orEmpty(),
-                        speakerInfo?.listener.orEmpty(),
-                        speakerInfo?.confidence,
-                        profileNow,
-                        settings.targetLanguage,
-                        intimateScene = intimateScene,
-                    )
-                }
+                val pronounced = com.grokbookreader.app.comic.PronounAutoFix.apply(
+                    enabled = autoFixPronouns ?: settings.autoFixPronouns,
+                    translation = named.text,
+                    speaker = speakerInfo?.speaker.orEmpty(),
+                    listener = speakerInfo?.listener.orEmpty(),
+                    confidence = speakerInfo?.confidence,
+                    profile = profileNow,
+                    graph = if (speakerInfo != null) activeGraph else null,
+                    targetLanguage = settings.targetLanguage,
+                    intimateScene = intimateScene,
+                )
                 notes += (named.notes + pronounced.notes).map { "bubble " + bubble.id + ": " + it }
                 fixedTranslations[bubble.id] = pronounced.text
             }
@@ -1065,13 +1056,15 @@ class ReaderEngine(
                     settings.targetLanguage,
                 )
                 val named = restored.copy(notes = named0.notes + guarded.notes + restored.notes)
-                val pronounced = com.grokbookreader.app.comic.ComicConsistency.fixPronouns(
-                    named.text,
-                    extra.speaker,
-                    extra.listener,
-                    extra.speakerConfidence,
-                    profileNow,
-                    settings.targetLanguage,
+                val pronounced = com.grokbookreader.app.comic.PronounAutoFix.apply(
+                    enabled = autoFixPronouns ?: settings.autoFixPronouns,
+                    translation = named.text,
+                    speaker = extra.speaker,
+                    listener = extra.listener,
+                    confidence = extra.speakerConfidence,
+                    profile = profileNow,
+                    graph = null,
+                    targetLanguage = settings.targetLanguage,
                     intimateScene = intimateScene,
                 )
                 notes += (named.notes + pronounced.notes).map { "extra: " + it }

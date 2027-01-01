@@ -180,6 +180,11 @@ fun SettingsScreen(
                 },
             )
         }
+        ToggleRow(
+            label = "Auto-fix pronouns",
+            checked = settings.autoFixPronouns,
+            subtitle = "Rewrite pronouns after translation using relationships and seniority. Off = keep Grok's pronouns.",
+        ) { checked -> onSettingsChange { it.copy(autoFixPronouns = checked) } }
         Text("Voice", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         val pickerVoices = (voices + VoiceInfo.FALLBACK.filter { fallback ->
             voices.none { it.voiceId.equals(fallback.voiceId, ignoreCase = true) }

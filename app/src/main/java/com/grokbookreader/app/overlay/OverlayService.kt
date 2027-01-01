@@ -123,6 +123,7 @@ class OverlayService : Service() {
     private var lastComicPageFingerprint = ""
     private var lastComicPageText = ""
     private var lastComicStamps: List<ComicStamp> = emptyList()
+    private var lastComicAutoFixPronouns: Boolean = false
     private var lastComicContext = ""
     private val translationPaused = MutableStateFlow(false)
 
@@ -1889,6 +1890,7 @@ class OverlayService : Service() {
             if (fromAutoTurn &&
                 bubbles.isNotEmpty() &&
                 lastComicStamps.isNotEmpty() &&
+                lastComicAutoFixPronouns == settings.autoFixPronouns &&
                 ComicAutoTurnFilter.isSamePage(
                     previousFingerprint = lastComicPageFingerprint,
                     nextFingerprint = pageFingerprint,
@@ -1911,13 +1913,13 @@ class OverlayService : Service() {
             val profile = app.bookMemoryRepository.activeProfile()
             val cacheKey = ComicStampCacheKey(
                 bookId = profile?.id ?: "none",
-                ocrFingerprint = ComicStampCache.fingerprint(bubbles),
+                ocrFingerprint = ComicStampCache.fingerprint(bubbles, settings.autoFixPronouns),
                 targetLanguage = settings.targetLanguage,
                 userGlossaryRevision = profile?.userGlossaryRevision ?: 0L,
             )
             val cached = if (bubbles.isEmpty()) null else app.comicStampCache.get(cacheKey)
             if (cached != null) {
-                rememberComicPage(pageFingerprint, pageText, cached)
+                rememberComicPage(pageFingerprint, pageText, cached, settings.autoFixPronouns)
                 rememberComicContext(pageText, cached, cacheKey.bookId)
                 showComicStamps(cached)
                 timing.cached = true
@@ -1954,6 +1956,7 @@ class OverlayService : Service() {
                 previousContext = lastComicContext.ifBlank { null },
                 recentCastPages = app.comicStampCache.getRecentCast(cacheKey.bookId),
                 timing = timing,
+                autoFixPronouns = settings.autoFixPronouns,
                 onProgress = { done ->
                     if (generation == comicGeneration) {
                         mainHandler.post {
@@ -2088,7 +2091,7 @@ class OverlayService : Service() {
             val rememberedText = listOf(pageText, stamps.filter { stamp -> bubbles.none { it.id == stamp.id } }.joinToString("\n") { it.sourceText })
                 .filter { it.isNotBlank() }
                 .joinToString("\n")
-            rememberComicPage(pageFingerprint, rememberedText.ifBlank { pageText }, stamps)
+            rememberComicPage(pageFingerprint, rememberedText.ifBlank { pageText }, stamps, settings.autoFixPronouns)
             rememberComicContext(rememberedText.ifBlank { pageText }, stamps, cacheKey.bookId)
             app.comicStampCache.addRecentCastPage(
                 cacheKey.bookId,
@@ -2233,7 +2236,8 @@ class OverlayService : Service() {
         noteComicStampMutation()
     }
 
-    private fun rememberComicPage(fingerprint: String, pageText: String, stamps: List<ComicStamp>) {
+    private fun rememberComicPage(fingerprint: String, pageText: String, stamps: List<ComicStamp>, autoFixPronouns: Boolean) {
+        lastComicAutoFixPronouns = autoFixPronouns
         lastComicPageFingerprint = fingerprint
         lastComicPageText = pageText
         lastComicStamps = stamps
