@@ -19,7 +19,22 @@ object ComicConsistency {
         val spellings: List<String>,
         val expected: String,
         val isCharacter: Boolean,
-    )
+        val givenSourceForms: List<String> = emptyList(),
+        val givenExpected: String? = null,
+    ) {
+        fun allSourceSpellings(): List<String> =
+            (spellings + givenSourceForms).distinctBy { it.lowercase(Locale.ROOT) }
+
+        fun matchesSource(source: String): Boolean =
+            allSourceSpellings().any { GlossaryTermMatcher.appearsIn(source, it) }
+
+        fun expectedForSource(source: String): String {
+            val fullHit = spellings.any { GlossaryTermMatcher.appearsIn(source, it) }
+            if (fullHit || givenExpected.isNullOrBlank()) return expected
+            val givenHit = givenSourceForms.any { GlossaryTermMatcher.appearsIn(source, it) }
+            return if (givenHit) givenExpected else expected
+        }
+    }
 
     data class Fix(val text: String, val notes: List<String>)
 
@@ -52,12 +67,19 @@ object ComicConsistency {
         val out = LinkedHashMap<String, KnownName>()
         profile.charactersAndAddress.forEach { c ->
             if (isGenericTitle(c.name)) return@forEach
-            val spellings = listOf(c.name, c.targetName).map { it.trim() }.filter { it.length >= 2 }.distinctBy { it.lowercase(Locale.ROOT) }
+            val fullForms = com.grokbookreader.app.memory.CharacterNamePolicy.fullSourceForms(c)
+            val given = com.grokbookreader.app.memory.CharacterNamePolicy.givenNameMapping(c)
+            val spellings = (fullForms + listOf(c.targetName))
+                .map { it.trim() }
+                .filter { it.length >= 2 }
+                .distinctBy { it.lowercase(Locale.ROOT) }
             out[RelationshipRules.norm(c.name)] = KnownName(
                 canonical = c.name,
                 spellings = spellings,
                 expected = c.targetName.trim().ifBlank { c.name.trim() },
                 isCharacter = true,
+                givenSourceForms = given?.sourceForms.orEmpty(),
+                givenExpected = given?.targetGivenName,
             )
         }
         profile.glossary.forEach { g ->
@@ -91,8 +113,9 @@ object ComicConsistency {
     }
 
     private fun mentions(text: String, name: KnownName): Boolean =
-        name.spellings.any { GlossaryTermMatcher.appearsIn(text, it) } ||
+        name.allSourceSpellings().any { GlossaryTermMatcher.appearsIn(text, it) } ||
             GlossaryTermMatcher.appearsIn(text, name.expected) ||
+            (!name.givenExpected.isNullOrBlank() && GlossaryTermMatcher.appearsIn(text, name.givenExpected)) ||
             sinoVietnameseMention(text, name)
 
     /**
@@ -119,22 +142,8 @@ object ComicConsistency {
         "clan" to listOf("gia", "toc", "gia toc"),
     )
 
-    private fun sinoVietnamese(name: String): String? {
-        val words = fold(name).split(" ").filter { it.isNotEmpty() }
-        if (words.isEmpty() || words.size > 4) return null
-        val out = mutableListOf<String>()
-        for (w in words) {
-            val direct = sino[w]
-            if (direct != null) {
-                out += direct
-                continue
-            }
-            // fold() can drop the space inside a name (XINGHE); segment it with the syllable map.
-            val parts = segmentPinyin(w) ?: return null
-            out += parts
-        }
-        return out.joinToString(" ")
-    }
+    private fun sinoVietnamese(name: String): String? =
+        com.grokbookreader.app.memory.CharacterNamePolicy.sinoVietnameseName(name)?.let { fold(it) }
 
     private fun segmentPinyin(word: String): List<String>? {
         if (word.isEmpty()) return emptyList()
@@ -189,7 +198,7 @@ object ComicConsistency {
      */
     fun fixNames(source: String, translation: String, names: List<KnownName>): Fix {
         if (source.isBlank() || translation.isBlank() || names.isEmpty()) return Fix(translation, emptyList())
-        val inSource = names.filter { n -> n.spellings.any { GlossaryTermMatcher.appearsIn(source, it) } }
+        val inSource = names.filter { n -> n.matchesSource(source) }
         if (inSource.isEmpty()) return Fix(translation, emptyList())
         val missing = inSource.filterNot { mentions(translation, it) }
         if (missing.isEmpty()) return Fix(translation, emptyList())
@@ -208,7 +217,7 @@ object ComicConsistency {
         }.distinctBy { it.range }.sortedBy { it.range.first }
         val wrongNames = hits.map { it.name.canonical }.distinct()
         if (missing.size == 1 && wrongNames.size == 1) {
-            val replacement = missing.single().expected
+            val replacement = missing.single().expectedForSource(source)
             val sb = StringBuilder(translation)
             hits.sortedByDescending { it.range.first }.forEach { h ->
                 val original = translation.substring(h.range)
@@ -265,11 +274,11 @@ object ComicConsistency {
         val tokens = sourceNameTokens(source)
         if (tokens.isEmpty()) return Fix(translation, emptyList())
         fun rendering(token: String): String {
-            val known = names.firstOrNull { n -> n.spellings.any { it.equals(token, ignoreCase = true) } }
-            return known?.expected ?: token.lowercase(Locale.ROOT).replaceFirstChar { it.uppercase(Locale.ROOT) }
+            val known = names.firstOrNull { n -> n.allSourceSpellings().any { it.equals(token, ignoreCase = true) } }
+            return known?.expectedForSource(source) ?: token.lowercase(Locale.ROOT).replaceFirstChar { it.uppercase(Locale.ROOT) }
         }
         val sourceRenderings = tokens.map { rendering(it) }
-        val sourceKnown = names.filter { n -> n.spellings.any { GlossaryTermMatcher.appearsIn(source, it) } }
+        val sourceKnown = names.filter { n -> n.matchesSource(source) }
         val allowed = (sourceRenderings + sourceKnown.flatMap { it.spellings + it.expected } + tokens)
             .map { fold(it) }.filter { it.isNotEmpty() }.toSet()
         // Source names whose rendering is absent from the translation.
@@ -314,7 +323,7 @@ object ComicConsistency {
         targetLanguage: String,
     ): Fix {
         if (source.isBlank() || translation.isBlank()) return Fix(translation, emptyList())
-        val named = names.filter { n -> n.spellings.any { GlossaryTermMatcher.appearsIn(source, it) } || GlossaryTermMatcher.appearsIn(source, n.canonical) }
+        val named = names.filter { n -> n.matchesSource(source) || GlossaryTermMatcher.appearsIn(source, n.canonical) }
         val sourceNames = if (named.isNotEmpty()) named else {
             sourceNameTokens(source).map { token ->
                 KnownName(token, listOf(token), token, true)
@@ -324,7 +333,7 @@ object ComicConsistency {
         val who = sourceNames.single()
         if (mentions(translation, who)) return Fix(translation, emptyList())
         val policy = com.grokbookreader.app.memory.CharacterNamePolicy
-        val expected = who.expected.trim().ifBlank { who.canonical }
+        val expected = who.expectedForSource(source).trim().ifBlank { who.canonical }
         val rendered = if (policy.isUntranslated(who.canonical, expected) && policy.isVietnamese(targetLanguage)) {
             policy.sinoVietnameseName(who.canonical) ?: expected
         } else expected

@@ -120,12 +120,14 @@ object ComicTranslationPrompt {
             "the previous page's speakers; and the character appearance notes. " +
             "Add \"confidence\" from 0 to 1. " +
             "Prefer a name written in the bubble or a tail pointing at a character; recent cast and appearance are only hints. If unsure, write \"unknown\". " +
+            "Character names: translate only using the Name table; never invent nicknames; a name in the source must appear as its listed rendering. " +
             "Keep every character name written in a bubble (or that name's glossary form); never swap in another character. " +
             "Use the confirmed form for speaker→listener, otherwise the seniority default in the address guide." +
             "Also return \"appearanceUpdates\": short appearance notes (under 80 characters, e.g. hair, clothing, distinctive marks) for cast characters you can see on this page."
     } else {
         "SPEAKER TRACKING: no image is available, so give your best guess of \"speaker\" and \"listener\" for every bubble from the dialogue, turn-taking, the previous page excerpt, and book memory, using cast names or \"unknown\", \"narration\", or \"sfx\". " +
             "Prefer a name written in the bubble; if unsure, write \"unknown\". " +
+            "Character names: translate only using the Name table; never invent nicknames; a name in the source must appear as its listed rendering. " +
             "Keep every character name written in a bubble (or that name's glossary form); never swap in another character. " +
             "Use the confirmed form for speaker→listener, otherwise the seniority default in the address guide."
     }

@@ -81,7 +81,7 @@ class ComicStampCache(
         diskContexts[bookId]?.let { return it }
         val file = File(bookDir(bookId), CONTEXT_FILE)
         val context = try {
-            if (file.isFile) JSONObject(file.readText(Charsets.UTF_8)).optString("context", "") else ""
+            if (file.isFile) ComicPageContext.stripTranslationSection(JSONObject(file.readText(Charsets.UTF_8)).optString("context", "")) else ""
         } catch (_: Exception) {
             ""
         }
@@ -91,7 +91,7 @@ class ComicStampCache(
 
     @Synchronized
     fun setLastContext(bookId: String, context: String) {
-        diskContexts[bookId] = context
+        diskContexts[bookId] = ComicPageContext.stripTranslationSection(context)
         writeContextFile(bookId)
     }
 
@@ -289,8 +289,8 @@ class ComicStampCache(
         }
 
         fun fingerprint(bubbles: List<ComicBubble>): String {
-            // v70: version prefix so stamps saved by v69 are not reused.
-            val raw = "v70\n" + bubbles.joinToString("\n") { bubble ->
+            // v71: version prefix so stamps saved by v70 are not reused.
+            val raw = "v71\n" + bubbles.joinToString("\n") { bubble ->
                 "${bubble.id}|${bubble.boundsPx.left},${bubble.boundsPx.top},${bubble.boundsPx.right},${bubble.boundsPx.bottom}|${bubble.sourceText}"
             }
             val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))

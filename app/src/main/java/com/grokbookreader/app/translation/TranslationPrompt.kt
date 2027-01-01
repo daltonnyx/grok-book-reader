@@ -18,6 +18,7 @@ object TranslationPrompt {
             append("\n\n")
             append(styleHint)
             append(" Preserve the author's tone, writing style, character names, and paragraph breaks. ")
+            append("Character names: translate only using the Name table; never invent nicknames; a name in the source must appear as its listed rendering. ")
             append("Keep pronouns, honorifics, and forms of address consistent in ")
             append(targetName)
             append(" across pages unless the source clearly changes them. ")

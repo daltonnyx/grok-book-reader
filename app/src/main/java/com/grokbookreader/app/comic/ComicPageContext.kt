@@ -4,22 +4,26 @@ object ComicPageContext {
     const val MAX_LINES = 16
     const val MAX_CHARS = 900
 
-    fun format(source: String, translated: String): String {
+    /**
+     * v71: previous-page comic context carries source-language dialogue ONLY so a wrong translation
+     * on page N can never poison character names on page N+1.
+     */
+    fun format(source: String, translated: String = ""): String {
         val sourceLines = cleanLines(source)
-        val translatedLines = cleanLines(translated)
-        if (sourceLines.isEmpty() && translatedLines.isEmpty()) return ""
-        val body = buildString {
-            if (sourceLines.isNotEmpty()) {
-                append("Source:\n")
-                append(sourceLines.joinToString("\n"))
-            }
-            if (translatedLines.isNotEmpty()) {
-                if (isNotEmpty()) append("\n\n")
-                append("Translation:\n")
-                append(translatedLines.joinToString("\n"))
-            }
+        if (sourceLines.isEmpty()) return ""
+        return bound("Source:\n" + sourceLines.joinToString("\n"))
+    }
+
+    /** Strips any legacy "Translation:" section persisted by pre-v71 versions in context.json. */
+    fun stripTranslationSection(context: String): String {
+        if (context.isBlank()) return ""
+        val idx = context.indexOf("\nTranslation:\n")
+        val trimmed = when {
+            idx >= 0 -> context.substring(0, idx).trim()
+            context.startsWith("Translation:\n") -> ""
+            else -> context.trim()
         }
-        return bound(body)
+        return bound(trimmed)
     }
 
     fun cleanLines(text: String, maxLines: Int = MAX_LINES): List<String> {

@@ -45,6 +45,8 @@ data class BookProfile(
     val customTranslationRule: String = "",
     val userGlossaryRevision: Long = 0L,
     val relationships: List<RelationshipEntry> = emptyList(),
+    /** v71: previously cleaned / conflicting bad target names for this book, used by sanitizer and name guard. */
+    val deniedNames: List<String> = emptyList(),
 ) {
     val hasMemory: Boolean
         get() = glossary.isNotEmpty() ||
@@ -66,6 +68,7 @@ data class BookProfile(
         summaryLocked = false,
         customTranslationRule = "",
         userGlossaryRevision = userGlossaryRevision,
+        deniedNames = emptyList(),
     )
 }
 
@@ -222,6 +225,7 @@ object BookMemoryJson {
             .put("summaryLocked", profile.summaryLocked)
             .put("customTranslationRule", profile.customTranslationRule)
             .put("userGlossaryRevision", profile.userGlossaryRevision.coerceAtLeast(0L))
+            .put("deniedNames", JSONArray(profile.deniedNames))
     }
 
     private fun decodeProfile(json: JSONObject): BookProfile? {
@@ -242,6 +246,7 @@ object BookMemoryJson {
             summaryLocked = json.optBoolean("summaryLocked", false),
             customTranslationRule = json.optString("customTranslationRule").trim(),
             userGlossaryRevision = json.optLong("userGlossaryRevision", 0L).coerceAtLeast(0L),
+            deniedNames = buildList { val a = json.optJSONArray("deniedNames"); if (a != null) for (i in 0 until a.length()) a.optString(i).trim().takeIf { it.isNotEmpty() }?.let { add(it) } },
         )
     }
 
@@ -433,7 +438,7 @@ object BookMemoryMerger {
             relationships = mergedProfile.relationships.map {
                 CharacterNamePolicy.cleanRelationship(it, sourceText)
             },
-        )
+        ).let { CharacterNamePolicy.sanitizeProfile(it, targetLanguage).profile }
     }
 
     fun mergeGlossary(
@@ -794,8 +799,10 @@ object BookMemoryPrompt {
             glossary = prioritizeGlossary(profile.glossary).filter {
                 GlossaryTermMatcher.appearsIn(pageText, it.sourceTerm)
             },
-            characters = prioritizeCharacters(profile.charactersAndAddress).filter {
-                GlossaryTermMatcher.appearsIn(pageText, it.name)
+            characters = prioritizeCharacters(profile.charactersAndAddress).filter { note ->
+                CharacterNamePolicy.allSourceForms(note).any { form ->
+                    GlossaryTermMatcher.appearsIn(pageText, form)
+                }
             },
         )
     }
@@ -826,6 +833,14 @@ object BookMemoryPrompt {
                 append(note.name)
                 append(" => ")
                 append(note.targetName)
+                val given = CharacterNamePolicy.givenNameMapping(note)
+                if (given != null && given.sourceForms.isNotEmpty()) {
+                    append(" (short/given: ")
+                    append(given.sourceForms.first())
+                    append(" => ")
+                    append(given.targetGivenName)
+                    append(")")
+                }
                 if (note.addressStyle.isNotBlank()) {
                     append("; ")
                     append(CharacterNamePolicy.cleanAddressText(note.addressStyle).text)
@@ -998,15 +1013,11 @@ object BookMemoryExtractorPrompt {
                     append("- ").append(RelationshipRules.formatLine(it, targetLanguage)).append('\n')
                 }
             }
-            append("\n\nNewly translated page source (")
+            append("\n\nNew page source text (")
             append(sourceName)
-            append("):\n")
+            append(") — extract character names, aliases, glossary terms, and relationships strictly from this source text; never invent nicknames:\n")
             append(sourceText.trim())
-            append("\n\nNewly translated page (")
-            append(targetName)
-            append("):\n")
-            append(translatedText.trim())
-            append("\n\nIf speakers' relative ages, peer status, or forms of address are clear, include them in characterUpdates.addressStyle.")
+            append("\n\nIf speakers' relative ages, peer status, or forms of address are clear from the source text, include them in characterUpdates.addressStyle.")
         }
     }
 }

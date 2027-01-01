@@ -102,7 +102,7 @@ class ComicPersistenceTest {
         cache.setLastContext("none", "no profile context")
 
         val restarted = ComicStampCache(storageDir = dir)
-        assertThat(restarted.getLastContext("book-a")).isEqualTo("Source:\nA says hi\n\nTranslation:\nA chào")
+        assertThat(restarted.getLastContext("book-a")).isEqualTo("Source:\nA says hi")
         assertThat(restarted.getLastContext("book-b")).isEqualTo("Source:\nB says bye")
         assertThat(restarted.getLastContext("none")).isEqualTo("no profile context")
         assertThat(restarted.getLastContext("book-c")).isEmpty()

@@ -48,6 +48,7 @@ class BookMemoryRepository(
     private val maxRelationships: () -> Int = { RelationshipRules.DEFAULT_MAX_RELATIONSHIPS },
     private val onProfileDeleted: (String) -> Unit = {},
     private val targetLanguage: () -> String = { "vi" },
+    private val onMigrationLog: (String) -> Unit = {},
 ) {
     private val mutex = Mutex()
     private val profileMutexes = mutableMapOf<String, Mutex>()
@@ -190,11 +191,13 @@ class BookMemoryRepository(
     private fun loadOrCreate(): BookMemorySnapshot {
         val decoded = BookMemoryJson.decode(persistence.read())
         if (decoded != null && decoded.profiles.isNotEmpty()) {
-            val migrated = CharacterNamePolicy.migrate(
-                RelationshipFormsMigration.migrate(decoded, targetLanguage()),
-                targetLanguage(),
-            )
+            val formsMigrated = RelationshipFormsMigration.migrate(decoded, targetLanguage())
+            val nameResult = CharacterNamePolicy.migrateWithReport(formsMigrated, targetLanguage())
+            val migrated = nameResult.snapshot
             if (migrated !== decoded) persistence.write(BookMemoryJson.encode(migrated))
+            if (nameResult.logLines.isNotEmpty()) {
+                onMigrationLog("Name sanitizer cleaned book memory: " + nameResult.logLines.joinToString(" | "))
+            }
             return migrated
         }
         val profile = BookProfile(

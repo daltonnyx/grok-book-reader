@@ -1,10 +1,12 @@
 package com.grokbookreader.app.memory
 
+import com.grokbookreader.app.comic.ComicConsistency
 import java.text.Normalizer
 import java.util.Locale
 
 /**
- * v68: character target names, and keeping nicknames out of address style / relationships.
+ * v68/v71: single source of truth for character target names, partial/given-name aliases,
+ * duplicate-character merging, per-book bad-name denylist, and stored-data sanitization.
  */
 object CharacterNamePolicy {
     fun fold(text: String): String =
@@ -21,7 +23,7 @@ object CharacterNamePolicy {
         return lang == "vi" || lang.startsWith("vi-") || lang == "vietnamese"
     }
 
-    private fun compact(text: String): String = fold(text).replace(" ", "")
+    fun compact(text: String): String = fold(text).replace(" ", "")
 
     /** True when the stored target name is just the source romanization (or blank). */
     fun isUntranslated(name: String, targetName: String): Boolean {
@@ -41,30 +43,35 @@ object CharacterNamePolicy {
         "hai" to "Hải", "fei" to "Phi", "lei" to "Lôi", "jian" to "Kiếm", "dao" to "Đao", "xuan" to "Huyền",
         "mo" to "Mạc", "gu" to "Cố", "qin" to "Tần", "wei" to "Vệ", "jiang" to "Giang", "shen" to "Thẩm",
         "lu" to "Lô", "ding" to "Đinh", "ren" to "Nhậm", "yao" to "Diêu", "yang" to "Dương", "huang" to "Hoàng",
-        "cheng" to "Thành", "lei" to "Lôi", "yan" to "Yên", "yi" to "Dịch", "fan" to "Phạm", "peng" to "Bành",
+        "cheng" to "Thành", "yan" to "Yên", "yi" to "Dịch", "fan" to "Phạm", "peng" to "Bành",
         "cai" to "Thái", "yuan" to "Nguyên", "dong" to "Đông", "nan" to "Nam", "bei" to "Bắc", "xi" to "Tây",
         "meng" to "Mộng", "ling" to "Linh", "lan" to "Lan", "mei" to "Mai", "lian" to "Liên", "hong" to "Hồng",
-        "zi" to "Tử", "wen" to "Văn", "wu" to "Vũ", "jun" to "Quân", "hao" to "Hạo", "lei" to "Lôi",
-        "qian" to "Tiền", "kong" to "Khổng", "cao" to "Tào", "deng" to "Đặng", "xiao" to "Tiêu",
-        "ning" to "Ninh", "ruo" to "Nhược", "xi" to "Hi", "ya" to "Nhã", "xin" to "Hân", "yue" to "Nguyệt",
+        "zi" to "Tử", "wen" to "Văn", "jun" to "Quân", "hao" to "Hạo",
+        "qian" to "Tiền", "kong" to "Khổng", "cao" to "Tào", "deng" to "Đặng",
+        "ning" to "Ninh", "ruo" to "Nhược", "ya" to "Nhã", "xin" to "Hân", "yue" to "Nguyệt",
         "shu" to "Thục", "qi" to "Kỳ", "rui" to "Duệ", "ze" to "Trạch", "bo" to "Bá", "chao" to "Siêu",
-        "gang" to "Cương", "lei" to "Lôi", "sheng" to "Thánh", "de" to "Đức", "zhi" to "Chí", "ping" to "Bình",
+        "gang" to "Cương", "sheng" to "Thánh", "de" to "Đức", "zhi" to "Chí", "ping" to "Bình",
     )
 
-    private fun segment(word: String): List<String>? {
+    private fun segmentSyllables(word: String): List<String>? {
         if (word.isEmpty()) return emptyList()
         for (len in minOf(6, word.length) downTo 1) {
             val head = word.substring(0, len)
-            val mapped = sino[head] ?: continue
-            val rest = segment(word.substring(len)) ?: continue
-            return listOf(mapped) + rest
+            if (head !in sino) continue
+            val rest = segmentSyllables(word.substring(len)) ?: continue
+            return listOf(head) + rest
         }
         return null
     }
 
+    private fun segment(word: String): List<String>? {
+        val parts = segmentSyllables(word) ?: return null
+        return parts.map { sino.getValue(it) }
+    }
+
     /**
      * Sino-Vietnamese rendering of a romanized Chinese name, or null when any syllable is unknown.
-     * "YE XINGHE" -> "Diệp Tinh Hà", "AN XUEYUN" -> "An Tuyết Vân".
+     * "YE XINGHE" -> "Diệp Tinh Hà", "AN XUEYUN" -> "An Tuyết Vân", "XUEYUN" -> "Tuyết Vân".
      */
     fun sinoVietnameseName(name: String): String? {
         val words = fold(name).split(" ").filter { it.isNotEmpty() }
@@ -79,7 +86,6 @@ object CharacterNamePolicy {
             }
         }
         if (out.isEmpty()) return null
-        // If nothing changed, it is not a rendering.
         if (compact(out.joinToString(" ")) == compact(name)) return null
         return out.joinToString(" ")
     }
@@ -90,6 +96,94 @@ object CharacterNamePolicy {
         return sinoVietnameseName(name)
     }
 
+    /**
+     * v71: spacing/hyphen variants for a name form (e.g. "AN XUEYUN" -> "AN XUEYUN", "AN XUE YUN", "AN XUE-YUN";
+     * "XUEYUN" -> "XUEYUN", "XUE YUN", "XUE-YUN").
+     */
+    fun spacingVariants(form: String): List<String> {
+        val trimmed = form.trim()
+        if (trimmed.length < 2) return emptyList()
+        val out = LinkedHashSet<String>()
+        out += trimmed
+        val words = trimmed.split(Regex("[\\s-]+")).filter { it.isNotEmpty() }
+        if (words.size >= 2) {
+            out += words.joinToString(" ")
+            out += words.joinToString("-")
+            // Surname + joined given name (e.g. "AN XUE YUN" -> "AN XUEYUN")
+            if (words.size == 3) {
+                out += words[0] + " " + words[1] + words[2]
+                out += words[0] + " " + words[1] + "-" + words[2]
+            }
+        }
+        // Pinyin syllable split for joined given names (e.g. "XUEYUN" -> "XUE YUN", "XUE-YUN")
+        val splitParts = mutableListOf<String>()
+        var splitHappened = false
+        for (w in words) {
+            val folded = fold(w)
+            val seg = if (folded.length >= 4 && folded !in sino) segmentSyllables(folded) else null
+            if (seg != null && seg.size >= 2) {
+                splitParts += seg
+                splitHappened = true
+            } else {
+                splitParts += w
+            }
+        }
+        if (splitHappened) {
+            out += splitParts.joinToString(" ")
+            if (splitParts.size == 2) out += splitParts.joinToString("-")
+            if (splitParts.size == 3) out += splitParts[0] + " " + splitParts[1] + "-" + splitParts[2]
+        }
+        return out.filter { it.length >= 2 }.distinctBy { it.lowercase(Locale.ROOT) }
+    }
+
+    data class GivenNameMapping(
+        val sourceForms: List<String>,
+        val targetGivenName: String,
+    )
+
+    /**
+     * v71: extracts the given-name source forms and corresponding target given name for a multi-word character.
+     * Example: CharacterNote("AN XUEYUN", "An Tuyết Vân") -> sourceForms=["XUEYUN", "xue yun", "xue-yun"], targetGivenName="Tuyết Vân".
+     */
+    fun givenNameMapping(note: CharacterNote): GivenNameMapping? {
+        val srcWords = note.name.trim().split(Regex("[\\s-]+")).filter { it.isNotEmpty() }
+        if (srcWords.size < 2) return null
+        val givenSrc = srcWords.drop(1).joinToString(" ").trim()
+        if (givenSrc.length < 3 || ComicConsistency.isGenericTitle(givenSrc)) return null
+        val fullTarget = note.targetName.trim().ifBlank { note.name.trim() }
+        val targetWords = fullTarget.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val targetGiven = if (targetWords.size >= 2) targetWords.drop(1).joinToString(" ") else fullTarget
+        val forms = LinkedHashSet<String>()
+        forms += spacingVariants(givenSrc)
+        val joined = srcWords.drop(1).joinToString("")
+        if (joined.length >= 3) forms += spacingVariants(joined)
+        return GivenNameMapping(
+            sourceForms = forms.filter { it.length >= 3 && !ComicConsistency.isGenericTitle(it) }.distinctBy { it.lowercase(Locale.ROOT) },
+            targetGivenName = targetGiven,
+        )
+    }
+
+    /** All full-name source forms (canonical + spacing variants + explicit source aliases). */
+    fun fullSourceForms(note: CharacterNote): List<String> {
+        val forms = LinkedHashSet<String>()
+        forms += spacingVariants(note.name)
+        note.aliases.forEach { a ->
+            val clean = a.trim()
+            if (clean.length >= 2 && !ComicConsistency.isGenericTitle(clean)) {
+                forms += spacingVariants(clean)
+            }
+        }
+        return forms.distinctBy { it.lowercase(Locale.ROOT) }
+    }
+
+    /** All source forms (full + given + aliases) that identify [note] in source text. */
+    fun allSourceForms(note: CharacterNote): List<String> {
+        val forms = LinkedHashSet<String>()
+        forms += fullSourceForms(note)
+        givenNameMapping(note)?.sourceForms?.let { forms += it }
+        return forms.distinctBy { it.lowercase(Locale.ROOT) }
+    }
+
     private val quoted = Regex("[\"“”'‘’]([^\"“”'‘’]{1,40})[\"“”'‘’]")
 
     private fun looksLikeNamePhrase(text: String): Boolean {
@@ -98,27 +192,36 @@ object CharacterNamePolicy {
         return words.all { w -> w.first().isUpperCase() }
     }
 
-    data class Cleaned(val text: String, val aliases: List<String>)
+    data class Cleaned(val text: String, val aliases: List<String>, val removedNames: List<String> = emptyList())
 
     /**
-     * Removes quoted name-like strings from address style or relationship text.
-     * A quoted phrase becomes an alias only when it literally appears in [sourceText].
+     * Removes quoted or "addressed as X" name-like strings from address style or relationship text.
+     * A phrase becomes an alias only when it literally appears in [sourceText]; otherwise it is
+     * recorded in [Cleaned.removedNames] so it can be added to the book's denylist.
      */
     fun cleanAddressText(text: String, sourceText: String = ""): Cleaned {
-        if (text.isBlank()) return Cleaned(text, emptyList())
+        if (text.isBlank()) return Cleaned(text, emptyList(), emptyList())
         val aliases = mutableListOf<String>()
+        val removed = mutableListOf<String>()
         var cleaned = quoted.replace(text) { m ->
             val inner = m.groupValues[1].trim()
             if (!looksLikeNamePhrase(inner)) return@replace m.value
-            if (sourceText.isNotBlank() && sourceText.contains(inner, ignoreCase = true)) aliases += inner
+            if (sourceText.isNotBlank() && sourceText.contains(inner, ignoreCase = true)) {
+                aliases += inner
+            } else {
+                removed += inner
+            }
             ""
         }
-        // "addressed ... as Hành Hạ by ..." without quotes.
         cleaned = cleaned.replace(
             Regex("(?i)\\b(addressed|called|nicknamed|known)\\b[^.;,]{0,40}?\\bas\\s+([A-ZĐ][\\p{L}]+(?:\\s+[A-ZĐ][\\p{L}]+){0,3})"),
         ) { m ->
             val inner = m.groupValues[2].trim()
-            if (sourceText.isNotBlank() && sourceText.contains(inner, ignoreCase = true)) aliases += inner
+            if (sourceText.isNotBlank() && sourceText.contains(inner, ignoreCase = true)) {
+                aliases += inner
+            } else {
+                removed += inner
+            }
             ""
         }
         cleaned = cleaned
@@ -126,7 +229,11 @@ object CharacterNamePolicy {
             .replace(Regex("\\s*;\\s*;"), ";")
             .replace(Regex("^[\\s;,.]+|[\\s;,.]+$"), "")
             .trim()
-        return Cleaned(cleaned, aliases.distinctBy { it.lowercase(Locale.ROOT) })
+        return Cleaned(
+            text = cleaned,
+            aliases = aliases.distinctBy { it.lowercase(Locale.ROOT) },
+            removedNames = removed.distinctBy { fold(it) },
+        )
     }
 
     fun cleanCharacter(note: CharacterNote, targetLanguage: String, sourceText: String = ""): CharacterNote {
@@ -148,28 +255,247 @@ object CharacterNamePolicy {
         )
     }
 
-    fun cleanProfile(profile: BookProfile, targetLanguage: String): BookProfile = profile.copy(
-        charactersAndAddress = profile.charactersAndAddress.map { cleanCharacter(it, targetLanguage) },
-        relationships = profile.relationships.map { cleanRelationship(it) },
-    )
-
-    const val VERSION = 1
-
-    /** One-time cleanup of stored characters: target names and nicknames in address text. */
-    fun migrate(snapshot: BookMemorySnapshot, targetLanguage: String): BookMemorySnapshot {
-        if (snapshot.characterNameVersion >= VERSION) return snapshot
-        val profiles = snapshot.profiles.map { profile ->
-            val cleaned = cleanProfile(profile, targetLanguage)
-            if (cleaned == profile) profile
-            else cleaned.copy(userGlossaryRevision = profile.userGlossaryRevision + 1)
-        }
-        return snapshot.copy(profiles = profiles, characterNameVersion = VERSION)
+    /** True when two character notes refer to the same person (exact, spacing variant, or given-name subset). */
+    fun isDuplicateCharacter(a: CharacterNote, b: CharacterNote): Boolean {
+        val ca = compact(a.name)
+        val cb = compact(b.name)
+        if (ca.isEmpty() || cb.isEmpty()) return false
+        if (ca == cb) return true
+        val formsA = allSourceForms(a).map { compact(it) }.toSet()
+        val formsB = allSourceForms(b).map { compact(it) }.toSet()
+        if (ca in formsB || cb in formsA) return true
+        return false
     }
 
-    /** Nicknames leaked into address/relationship text, used by the name guard. */
+    data class DedupResult(
+        val characters: List<CharacterNote>,
+        val droppedBadTargets: List<String>,
+        val mergedCount: Int,
+    )
+
+    /**
+     * v71: merges duplicate character entries (e.g. "AN XUEYUN" and "XUEYUN") into one canonical entry.
+     * Preference order for targetName: userEdited > non-untranslated full-name entry > Sino-Vietnamese.
+     */
+    fun mergeDuplicateCharacters(characters: List<CharacterNote>, targetLanguage: String): DedupResult {
+        if (characters.size <= 1) return DedupResult(characters, emptyList(), 0)
+        val groups = mutableListOf<MutableList<CharacterNote>>()
+        for (c in characters) {
+            val group = groups.firstOrNull { g -> g.any { isDuplicateCharacter(it, c) } }
+            if (group != null) group += c else groups += mutableListOf(c)
+        }
+        val droppedBad = mutableListOf<String>()
+        var mergedCount = 0
+        val result = groups.map { group ->
+            if (group.size == 1) return@map group.single()
+            mergedCount += group.size - 1
+            // Canonical entry: prefer full name (more words / longer), then userEdited.
+            val canonical = group.sortedWith(
+                compareByDescending<CharacterNote> { it.userEdited }
+                    .thenByDescending { it.name.trim().split(Regex("\\s+")).size }
+                    .thenByDescending { it.name.trim().length },
+            ).first()
+            val bestTarget = group
+                .filter { !isUntranslated(it.name, it.targetName) }
+                .sortedWith(
+                    compareByDescending<CharacterNote> { it.userEdited }
+                        .thenByDescending { it.name.trim().split(Regex("\\s+")).size }
+                        .thenByDescending { it.updatedAtMs },
+                )
+                .firstOrNull()?.targetName
+                ?: suggestedTargetName(canonical.name, targetLanguage)
+                ?: canonical.targetName
+            val bestTargetFold = fold(bestTarget)
+            val givenFold = givenNameMapping(canonical.copy(targetName = bestTarget))?.targetGivenName?.let { fold(it) }
+            group.forEach { entry ->
+                val t = entry.targetName.trim()
+                val tf = fold(t)
+                if (t.isNotEmpty() && !isUntranslated(entry.name, t) && tf != bestTargetFold && tf != givenFold) {
+                    droppedBad += t
+                }
+            }
+            val mergedAliases = (group.flatMap { it.aliases } + group.map { it.name })
+                .map { it.trim() }
+                .filter { it.length >= 2 && compact(it) != compact(canonical.name) && !ComicConsistency.isGenericTitle(it) }
+                .distinctBy { it.lowercase(Locale.ROOT) }
+            val mergedAddress = group.map { it.addressStyle.trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
+            val mergedAppearance = group.map { it.appearance.trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
+            val mergedPron = group.firstOrNull { it.pronunciationUserEdited && it.pronunciation.isNotBlank() }?.pronunciation
+                ?: group.map { it.pronunciation.trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
+            canonical.copy(
+                targetName = bestTarget,
+                addressStyle = mergedAddress,
+                appearance = mergedAppearance,
+                pronunciation = mergedPron,
+                pronunciationUserEdited = group.any { it.pronunciationUserEdited },
+                userEdited = group.any { it.userEdited },
+                aliases = mergedAliases,
+                updatedAtMs = group.maxOf { it.updatedAtMs },
+            )
+        }
+        return DedupResult(result, droppedBad.distinctBy { fold(it) }, mergedCount)
+    }
+
+    /** Strips any denied name occurrences from non-authoritative text (rollingSummary, scene setting, etc.). */
+    fun stripDeniedFromText(text: String, deniedNames: List<String>): String {
+        if (text.isBlank() || deniedNames.isEmpty()) return text
+        var out = text
+        for (bad in deniedNames.sortedByDescending { it.length }) {
+            if (bad.length < 2) continue
+            val regex = Regex("(?i)(?<!\\p{L})" + Regex.escape(bad) + "(?!\\p{L})")
+            out = regex.replace(out, "")
+        }
+        return out
+            .replace(Regex("[ \t]{2,}"), " ")
+            .replace(Regex("\\s+([,.;:!?])"), "$1")
+            .trim()
+    }
+
+    data class SanitizeReport(
+        val profile: BookProfile,
+        val notes: List<String>,
+        val changed: Boolean,
+    )
+
+    /**
+     * v71: full profile sanitization. Cleans address/relationships, merges duplicate characters,
+     * drops non-user glossary terms shadowing a character with a conflicting target, records all
+     * removed bad names in [BookProfile.deniedNames], and cleans rollingSummary/toneAndStyle.
+     */
+    fun sanitizeProfile(profile: BookProfile, targetLanguage: String): SanitizeReport {
+        val notes = mutableListOf<String>()
+        val newlyDenied = mutableListOf<String>()
+
+        val cleanedChars0 = profile.charactersAndAddress.map { note ->
+            val addr = cleanAddressText(note.addressStyle)
+            newlyDenied += addr.removedNames
+            val cleaned = cleanCharacter(note, targetLanguage)
+            if (cleaned.targetName != note.targetName) {
+                notes += "targetName(${note.name}): '${note.targetName}' -> '${cleaned.targetName}'"
+            }
+            if (addr.removedNames.isNotEmpty()) {
+                notes += "stripped address nickname(s) from ${note.name}: ${addr.removedNames.joinToString()}"
+            }
+            cleaned
+        }
+
+        val dedup = mergeDuplicateCharacters(cleanedChars0, targetLanguage)
+        if (dedup.mergedCount > 0) {
+            notes += "merged ${dedup.mergedCount} duplicate character(s)"
+        }
+        if (dedup.droppedBadTargets.isNotEmpty()) {
+            newlyDenied += dedup.droppedBadTargets
+            notes += "denied conflicting duplicate target(s): ${dedup.droppedBadTargets.joinToString()}"
+        }
+        val chars = dedup.characters
+
+        val cleanedRels = profile.relationships.map { rel ->
+            if (rel.userEdited) return@map rel
+            val r1 = cleanAddressText(rel.relation)
+            val r2 = cleanAddressText(rel.ageOrStatus)
+            val r3 = cleanAddressText(rel.since)
+            val removed = r1.removedNames + r2.removedNames + r3.removedNames
+            if (removed.isNotEmpty()) {
+                newlyDenied += removed
+                notes += "stripped relationship nickname(s) (${rel.from}->${rel.to}): ${removed.joinToString()}"
+            }
+            rel.copy(relation = r1.text, ageOrStatus = r2.text, since = r3.text)
+        }
+
+        // Drop non-user-edited glossary entries that shadow a character with a conflicting target.
+        val charTargetsByForm = mutableMapOf<String, Set<String>>()
+        chars.forEach { c ->
+            val validTargets = buildSet {
+                add(fold(c.targetName))
+                givenNameMapping(c)?.targetGivenName?.let { add(fold(it)) }
+            }
+            allSourceForms(c).forEach { form ->
+                charTargetsByForm[compact(form)] = validTargets
+            }
+        }
+        val cleanedGlossary = profile.glossary.filter { g ->
+            if (g.userEdited) return@filter true
+            val valid = charTargetsByForm[compact(g.sourceTerm)] ?: return@filter true
+            if (fold(g.targetTerm) in valid) return@filter true
+            newlyDenied += g.targetTerm.trim()
+            notes += "dropped shadowing glossary '${g.sourceTerm} => ${g.targetTerm}'"
+            false
+        }
+
+        // Authoritative target names must never be in deniedNames.
+        val authoritativeFolds = chars.flatMap { c ->
+            listOfNotNull(fold(c.targetName), givenNameMapping(c)?.targetGivenName?.let { fold(it) })
+        }.toSet()
+        val allDenied = (profile.deniedNames + newlyDenied)
+            .map { it.trim() }
+            .filter { it.length >= 2 && fold(it) !in authoritativeFolds && !ComicConsistency.isGenericTitle(it) }
+            .distinctBy { fold(it) }
+
+        val cleanedSummary = if (!profile.summaryLocked && allDenied.isNotEmpty()) {
+            stripDeniedFromText(profile.rollingSummary, allDenied)
+        } else {
+            profile.rollingSummary
+        }
+        if (cleanedSummary != profile.rollingSummary) {
+            notes += "cleaned denied name(s) from rollingSummary"
+        }
+        val cleanedTone = if (!profile.toneLocked && allDenied.isNotEmpty()) {
+            stripDeniedFromText(profile.toneAndStyle, allDenied)
+        } else {
+            profile.toneAndStyle
+        }
+        val finalChars = chars.map { c ->
+            if (c.userEdited || allDenied.isEmpty()) c
+            else c.copy(appearance = stripDeniedFromText(c.appearance, allDenied))
+        }
+
+        val updated = profile.copy(
+            glossary = cleanedGlossary,
+            charactersAndAddress = finalChars,
+            relationships = cleanedRels,
+            rollingSummary = cleanedSummary,
+            toneAndStyle = cleanedTone,
+            deniedNames = allDenied,
+        )
+        return SanitizeReport(profile = updated, notes = notes, changed = updated != profile)
+    }
+
+    fun cleanProfile(profile: BookProfile, targetLanguage: String): BookProfile =
+        sanitizeProfile(profile, targetLanguage).profile
+
+    const val VERSION = 2
+
+    data class MigrationResult(
+        val snapshot: BookMemorySnapshot,
+        val logLines: List<String>,
+    )
+
+    /** One-time cleanup of stored profiles: target names, duplicates, shadowing glossary, and deniedNames. */
+    fun migrateWithReport(snapshot: BookMemorySnapshot, targetLanguage: String): MigrationResult {
+        if (snapshot.characterNameVersion >= VERSION) return MigrationResult(snapshot, emptyList())
+        val logs = mutableListOf<String>()
+        val profiles = snapshot.profiles.map { profile ->
+            val report = sanitizeProfile(profile, targetLanguage)
+            if (report.notes.isNotEmpty()) {
+                logs += "[${profile.title}] " + report.notes.joinToString("; ")
+            }
+            if (!report.changed) profile
+            else report.profile.copy(userGlossaryRevision = profile.userGlossaryRevision + 1)
+        }
+        return MigrationResult(
+            snapshot = snapshot.copy(profiles = profiles, characterNameVersion = VERSION),
+            logLines = logs,
+        )
+    }
+
+    fun migrate(snapshot: BookMemorySnapshot, targetLanguage: String): BookMemorySnapshot =
+        migrateWithReport(snapshot, targetLanguage).snapshot
+
+    /** Known-bad nicknames (from profile.deniedNames + any uncleaned address/relationship quotes), used by the name guard. */
     fun leakedNicknames(profile: BookProfile?): List<String> {
         if (profile == null) return emptyList()
         val out = mutableListOf<String>()
+        out += profile.deniedNames
         fun collect(text: String) {
             quoted.findAll(text).forEach { m ->
                 val inner = m.groupValues[1].trim()
@@ -178,13 +504,18 @@ object CharacterNamePolicy {
         }
         profile.charactersAndAddress.forEach {
             collect(it.addressStyle)
-            out += it.aliases
         }
         profile.relationships.forEach {
             collect(it.relation)
             collect(it.ageOrStatus)
             collect(it.since)
         }
-        return out.distinctBy { fold(it) }
+        val authoritative = profile.charactersAndAddress.flatMap { c ->
+            listOfNotNull(fold(c.targetName), givenNameMapping(c)?.targetGivenName?.let { fold(it) })
+        }.toSet()
+        return out
+            .map { it.trim() }
+            .filter { it.length >= 2 && fold(it) !in authoritative && !ComicConsistency.isGenericTitle(it) }
+            .distinctBy { fold(it) }
     }
 }

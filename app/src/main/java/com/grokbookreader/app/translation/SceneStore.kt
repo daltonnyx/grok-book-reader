@@ -48,6 +48,24 @@ class SceneStore(private val storageDir: File?) {
         return next
     }
 
+    /** v71: strips any denied/poisoned character names from persisted scene settings. */
+    @Synchronized
+    fun sanitize(bookId: String, deniedNames: List<String>): Boolean {
+        if (deniedNames.isEmpty()) return false
+        val (cur, prev) = load(bookId)
+        val cleanCur = cur?.let { c ->
+            val nextSetting = com.grokbookreader.app.memory.CharacterNamePolicy.stripDeniedFromText(c.setting, deniedNames)
+            if (nextSetting != c.setting) c.copy(setting = nextSetting) else c
+        }
+        val cleanPrev = prev?.let { pScene ->
+            val nextSetting = com.grokbookreader.app.memory.CharacterNamePolicy.stripDeniedFromText(pScene.setting, deniedNames)
+            if (nextSetting != pScene.setting) pScene.copy(setting = nextSetting) else pScene
+        }
+        if (cleanCur == cur && cleanPrev == prev) return false
+        save(bookId, cleanCur, cleanPrev)
+        return true
+    }
+
     @Synchronized
     fun reset(bookId: String) {
         save(bookId, null, null)

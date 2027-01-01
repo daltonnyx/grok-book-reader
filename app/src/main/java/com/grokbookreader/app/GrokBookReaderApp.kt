@@ -55,6 +55,9 @@ class GrokBookReaderApp : Application() {
         bookAppMappingStore = com.grokbookreader.app.memory.BookAppMappingStore(
             com.grokbookreader.app.memory.SharedPreferencesBookAppMappingPersistence(this),
         )
+        errorLogRepository = ErrorLogRepository(
+            FileErrorLogPersistence(java.io.File(filesDir, ErrorLogRepository.FILE_NAME)),
+        )
         bookMemoryRepository = BookMemoryRepository(
             persistence = SharedPreferencesBookMemoryPersistence(this),
             targetLanguage = { settingsRepository.current().targetLanguage },
@@ -65,11 +68,28 @@ class GrokBookReaderApp : Application() {
                 comicStampCache.clearBook(profileId)
                 bookAppMappingStore.removeProfile(profileId)
             },
+            onMigrationLog = { msg ->
+                errorLogRepository.record(
+                    source = com.grokbookreader.app.errors.ErrorLogSource.TRANSLATION,
+                    message = msg,
+                    endpoint = "name-sanitizer",
+                )
+            },
         )
+        // v71: scrub stale Translation: blocks from context.json and denied names from scene.json on startup.
+        bookMemoryRepository.current().profiles.forEach { profile ->
+            val cleanedScene = com.grokbookreader.app.translation.SceneStore(java.io.File(filesDir, ComicStampCache.ROOT_DIR_NAME)).sanitize(profile.id, profile.deniedNames)
+            val ctx = comicStampCache.getLastContext(profile.id)
+            if (ctx.isNotBlank()) comicStampCache.setLastContext(profile.id, ctx)
+            if (cleanedScene) {
+                errorLogRepository.record(
+                    source = com.grokbookreader.app.errors.ErrorLogSource.TRANSLATION,
+                    message = "Name sanitizer cleaned scene.json for " + profile.title,
+                    endpoint = "name-sanitizer",
+                )
+            }
+        }
         usageStatsRepository = UsageStatsRepository(SharedPreferencesUsageStatsPersistence(this))
-        errorLogRepository = ErrorLogRepository(
-            FileErrorLogPersistence(java.io.File(filesDir, ErrorLogRepository.FILE_NAME)),
-        )
         grokApiClient.reasoningEfforts = { settingsRepository.current().reasoningEfforts }
         grokApiClient.onStreamFailure = { status, endpoint, body ->
             errorLogRepository.record(

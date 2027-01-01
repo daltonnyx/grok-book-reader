@@ -201,7 +201,7 @@ class ComicSpeakerTrackingTest {
 
         val line = ComicSpeakers.annotateContextLine("Naruto", "Sasuke", "Ê Sasuke")
         assertEquals("[Naruto→Sasuke] Ê Sasuke", line)
-        assertTrue(ComicPageContext.format("a", line).contains("[Naruto→Sasuke] Ê Sasuke"))
+        assertTrue(ComicPageContext.format(line, "translated").contains("[Naruto→Sasuke] Ê Sasuke"))
         assertEquals("plain", ComicSpeakers.annotateContextLine("narration", "", "plain"))
     }
 
