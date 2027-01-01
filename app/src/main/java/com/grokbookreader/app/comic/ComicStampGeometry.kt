@@ -1,15 +1,32 @@
 package com.grokbookreader.app.comic
 
+import android.graphics.Bitmap
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * v69: stamp geometry guards.
- * Horizontal Latin source text must get a horizontal stamp. A Latin bubble whose box is
- * far too narrow for its text (a clipped sliver) is widened to fit the text.
+ * v70: single owner for comic stamp geometry, filtering, orientation, white-bubble interior
+ * detection, bounded local growth, and non-nudging overlap resolution.
+ *
+ * Used identically by both streaming early stamps and the final pass.
  */
 object ComicStampGeometry {
-    const val NARROW_RATIO = 1.6f
+    const val MAX_GROW_FACTOR = 1.6f
+    private const val FLOOD_STEP_PX = 4
+    private const val MAX_FLOOD_CELLS = 2500
+    private const val WHITE_LUM_MIN = 205
+    private const val WHITE_CHROMA_MAX = 45
+    private const val NEIGHBOR_GAP_PX = 4
+    private const val INTERIOR_INSET_PX = 2
+
+    data class PlacedStamp(
+        val box: ComicRect,
+        val coreBox: ComicRect,
+        val fontSizePx: Float,
+        val upright: Boolean,
+        val renderAngle: Float,
+    )
 
     fun isLatin(text: String): Boolean {
         val glyphs = text.filter { it.isLetterOrDigit() }
@@ -17,7 +34,7 @@ object ComicStampGeometry {
         return glyphs.none { ComicTextOrientation.isCjk(it) }
     }
 
-    /** True when a stamp for [sourceText] may be drawn rotated or vertical. */
+    /** Rotation is allowed ONLY for vertical CJK source. Horizontal Latin always gets a horizontal stamp. */
     fun allowRotation(sourceText: String, bounds: ComicRect, angleDegrees: Float): Boolean {
         if (isLatin(sourceText)) return false
         if (!ComicTextOrientation.isMostlyCjk(sourceText)) return false
@@ -42,44 +59,451 @@ object ComicStampGeometry {
         return short && patterns.any { it in s }
     }
 
+    /** Android wrapper for [detectBubbleInterior]. */
+    fun detectBubbleInterior(
+        bitmap: Bitmap,
+        seed: ComicRect,
+        artBounds: ComicRect? = null,
+        neighbors: List<ComicRect> = emptyList(),
+    ): ComicRect? {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
+        val w = bitmap.width
+        val h = bitmap.height
+        return detectBubbleInterior(seed, w, h, artBounds, neighbors) { x, y -> bitmap.getPixel(x, y) }
+    }
+
     /**
-     * Widen a Latin bubble box that is too narrow for its text.
-     * Keeps the box centre when possible and clamps to the page.
+     * Cheap, bounded coarse-grid flood fill over near-white pixels starting from [seed].
+     * Stops at dark bubble outlines, colored art, [artBounds], [neighbors], and the 1.6x hard cap.
+     * Returns null when [seed] does not sit on a near-white background (e.g. FX over artwork).
      */
-    fun repairLatinBox(sourceText: String, bounds: ComicRect, lineHeightPx: Int, pageWidth: Int): ComicRect {
-        if (!isLatin(sourceText)) return bounds
-        val text = sourceText.trim()
-        if (text.length < 6) return bounds
-        val narrow = bounds.height > bounds.width * NARROW_RATIO
-        val line = when {
-            lineHeightPx > 0 && !narrow -> lineHeightPx
-            narrow -> bounds.width.coerceAtLeast(8)
-            else -> bounds.height.coerceAtLeast(8)
+    fun detectBubbleInterior(
+        seed: ComicRect,
+        width: Int,
+        height: Int,
+        artBounds: ComicRect? = null,
+        neighbors: List<ComicRect> = emptyList(),
+        pixelAt: (Int, Int) -> Int,
+    ): ComicRect? {
+        if (width <= 0 || height <= 0 || seed.width <= 0 || seed.height <= 0) return null
+        val clampedSeed = seed.clamp(width, height)
+        if (clampedSeed.width <= 0 || clampedSeed.height <= 0) return null
+
+        // Verify the bubble actually has a near-white interior before flood-filling.
+        var samples = 0
+        var whiteSamples = 0
+        val sxStep = max(1, clampedSeed.width / 6)
+        val syStep = max(1, clampedSeed.height / 6)
+        var sy = clampedSeed.top
+        while (sy < clampedSeed.bottom) {
+            var sx = clampedSeed.left
+            while (sx < clampedSeed.right) {
+                samples++
+                if (isNearWhite(pixelAt(sx, sy))) whiteSamples++
+                sx += sxStep
+            }
+            sy += syStep
         }
-        val chars = text.count { !it.isWhitespace() }
-        val lines = if (narrow) {
-            max(1, (bounds.height.toFloat() / line).roundToInt())
+        if (samples == 0 || whiteSamples * 4 < samples) return null
+
+        val maxGrowX = max(16, (clampedSeed.width * (MAX_GROW_FACTOR - 1f) / 2f).roundToInt())
+        val maxGrowY = max(16, (clampedSeed.height * (MAX_GROW_FACTOR - 1f) / 2f).roundToInt())
+        var winLeft = (clampedSeed.left - maxGrowX).coerceAtLeast(0)
+        var winTop = (clampedSeed.top - maxGrowY).coerceAtLeast(0)
+        var winRight = (clampedSeed.right + maxGrowX).coerceAtMost(width)
+        var winBottom = (clampedSeed.bottom + maxGrowY).coerceAtMost(height)
+        if (artBounds != null) {
+            winLeft = max(winLeft, artBounds.left)
+            winTop = max(winTop, artBounds.top)
+            winRight = min(winRight, artBounds.right)
+            winBottom = min(winBottom, artBounds.bottom)
+        }
+        if (winRight <= winLeft || winBottom <= winTop) return null
+
+        val step = FLOOD_STEP_PX
+        val cols = ((winRight - winLeft + step - 1) / step).coerceAtLeast(1)
+        val rows = ((winBottom - winTop + step - 1) / step).coerceAtLeast(1)
+        if (cols * rows > MAX_FLOOD_CELLS * 4) return null
+
+        val visited = BooleanArray(cols * rows)
+        val queue = IntArray(min(cols * rows, MAX_FLOOD_CELLS + cols * rows))
+        var head = 0
+        var tail = 0
+
+        fun cellX(c: Int) = (winLeft + c * step + step / 2).coerceIn(0, width - 1)
+        fun cellY(r: Int) = (winTop + r * step + step / 2).coerceIn(0, height - 1)
+
+        fun hitsNeighbor(px: Int, py: Int): Boolean {
+            for (n in neighbors) {
+                if (px >= n.left - NEIGHBOR_GAP_PX && px < n.right + NEIGHBOR_GAP_PX &&
+                    py >= n.top - NEIGHBOR_GAP_PX && py < n.bottom + NEIGHBOR_GAP_PX
+                ) return true
+            }
+            return false
+        }
+
+        // Seed all grid cells inside the OCR box (ignoring dark text strokes inside the seed).
+        val c0 = ((clampedSeed.left - winLeft) / step).coerceIn(0, cols - 1)
+        val c1 = ((clampedSeed.right - 1 - winLeft) / step).coerceIn(0, cols - 1)
+        val r0 = ((clampedSeed.top - winTop) / step).coerceIn(0, rows - 1)
+        val r1 = ((clampedSeed.bottom - 1 - winTop) / step).coerceIn(0, rows - 1)
+        for (r in r0..r1) {
+            for (c in c0..c1) {
+                val idx = r * cols + c
+                if (!visited[idx]) {
+                    visited[idx] = true
+                    queue[tail++] = idx
+                }
+            }
+        }
+
+        var minC = c0
+        var maxC = c1
+        var minR = r0
+        var maxR = r1
+        var expanded = 0
+
+        val dc = intArrayOf(-1, 1, 0, 0)
+        val dr = intArrayOf(0, 0, -1, 1)
+
+        while (head < tail && expanded < MAX_FLOOD_CELLS) {
+            val idx = queue[head++]
+            val r = idx / cols
+            val c = idx % cols
+            for (k in 0..3) {
+                val nc = c + dc[k]
+                val nr = r + dr[k]
+                if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) continue
+                val nIdx = nr * cols + nc
+                if (visited[nIdx]) continue
+                val px = cellX(nc)
+                val py = cellY(nr)
+                if (hitsNeighbor(px, py)) continue
+                if (!isNearWhite(pixelAt(px, py))) continue
+                visited[nIdx] = true
+                queue[tail++] = nIdx
+                expanded++
+                if (nc < minC) minC = nc
+                if (nc > maxC) maxC = nc
+                if (nr < minR) minR = nr
+                if (nr > maxR) maxR = nr
+            }
+        }
+
+        val rawLeft = (winLeft + minC * step).coerceAtLeast(winLeft)
+        val rawTop = (winTop + minR * step).coerceAtLeast(winTop)
+        val rawRight = (winLeft + (maxC + 1) * step).coerceAtMost(winRight)
+        val rawBottom = (winTop + (maxR + 1) * step).coerceAtMost(winBottom)
+
+        // Inset grown edges slightly so we don't paint over the black bubble border, while always covering seed.
+        val left = if (rawLeft < clampedSeed.left) min(clampedSeed.left, rawLeft + INTERIOR_INSET_PX) else clampedSeed.left
+        val top = if (rawTop < clampedSeed.top) min(clampedSeed.top, rawTop + INTERIOR_INSET_PX) else clampedSeed.top
+        val right = if (rawRight > clampedSeed.right) max(clampedSeed.right, rawRight - INTERIOR_INSET_PX) else clampedSeed.right
+        val bottom = if (rawBottom > clampedSeed.bottom) max(clampedSeed.bottom, rawBottom - INTERIOR_INSET_PX) else clampedSeed.bottom
+        return ComicRect(left, top, right, bottom)
+    }
+
+    private fun isNearWhite(pixel: Int): Boolean {
+        val r = (pixel shr 16) and 0xFF
+        val g = (pixel shr 8) and 0xFF
+        val b = pixel and 0xFF
+        val lum = (r * 299 + g * 587 + b * 114) / 1000
+        if (lum < WHITE_LUM_MIN) return false
+        val maxC = max(r, max(g, b))
+        val minC = min(r, min(g, b))
+        return (maxC - minC) <= WHITE_CHROMA_MAX
+    }
+
+    /** Clamps [box] to page bounds and, when detected, to [artArea] (unless that would collapse it). */
+    fun clampToArt(box: ComicRect, artArea: ComicPageArt.ArtArea?, pageWidth: Int, pageHeight: Int): ComicRect {
+        val onPage = box.clamp(pageWidth, pageHeight)
+        if (artArea == null || !artArea.detected) return onPage
+        val a = artArea.bounds
+        val clipped = ComicRect(
+            left = max(onPage.left, a.left),
+            top = max(onPage.top, a.top),
+            right = min(onPage.right, a.right),
+            bottom = min(onPage.bottom, a.bottom),
+        )
+        return if (clipped.width >= 8 && clipped.height >= 8) clipped else onPage
+    }
+
+    /**
+     * Single geometry owner for one stamp box.
+     *
+     * 1. Starts from [ocrBounds] (union of OCR lines) + small padding.
+     * 2. Shrinks font down to min and wraps text.
+     * 3. Only if text still doesn't fit at the comfortable floor, grows within local free area:
+     *    bounded by [bubbleInterior], [neighborBounds], [artArea]/page bounds, and 1.6x hard cap.
+     * 4. Never rotates horizontal Latin source.
+     */
+    fun computeStampBox(
+        ocrBounds: ComicRect,
+        sourceText: String,
+        translatedText: String,
+        originalLineHeightPx: Int,
+        angleDegrees: Float,
+        pageWidth: Int,
+        pageHeight: Int,
+        artArea: ComicPageArt.ArtArea? = null,
+        neighborBounds: List<ComicRect> = emptyList(),
+        bubbleInterior: ComicRect? = null,
+        padHPx: Int = 8,
+        padVPx: Int = 6,
+        density: Float = 1f,
+    ): PlacedStamp {
+        val coreBox = clampToArt(ocrBounds, artArea, pageWidth, pageHeight)
+        val padded = trimAgainstNeighbors(
+            box = clampToArt(
+                ComicRect(
+                    left = coreBox.left - padHPx,
+                    top = coreBox.top - padVPx,
+                    right = coreBox.right + padHPx,
+                    bottom = coreBox.bottom + padVPx,
+                ),
+                artArea,
+                pageWidth,
+                pageHeight,
+            ),
+            coreBox = coreBox,
+            neighbors = neighborBounds,
+            gapPx = 2,
+        )
+
+        val rotate = allowRotation(sourceText, coreBox, angleDegrees)
+        val renderAngle = if (rotate) {
+            ComicStampLayout.renderAngle(ComicTextOrientation.resolvedAngle(sourceText, coreBox, angleDegrees))
         } else {
-            max(1, (bounds.height.toFloat() / line.coerceAtLeast(1)).roundToInt())
+            0f
         }
-        val charsPerLine = max(1, chars / lines)
-        val estimatedWidth = (charsPerLine * line * 0.62f).roundToInt()
-        val tooSmall = bounds.width < estimatedWidth * 0.55f
-        if (!narrow && !tooSmall) return bounds
-        val targetWidth = max(bounds.width, estimatedWidth).coerceAtMost(pageWidth.coerceAtLeast(bounds.width))
-        if (targetWidth <= bounds.width) return bounds
-        val extra = targetWidth - bounds.width
-        var left = bounds.left - extra / 2
-        var right = left + targetWidth
-        if (left < 0) {
-            right -= left
-            left = 0
+
+        val line = originalLineHeightPx.takeIf { it > 0 }?.toFloat()
+            ?: coreBox.height.toFloat().coerceAtLeast(1f)
+        val cap = ComicStampLayout.fontCapPx(line, density)
+        val floor = ComicStampLayout.fontFloorPx(line, density)
+        val absFloor = ComicStampLayout.ABSOLUTE_MIN_FONT_SP * density
+        val text = translatedText.trim().ifBlank { " " }
+
+        val fitBase = ComicStampLayout.largestFittingFont(text, padded, floor, cap)
+        if (fitBase != null || rotate) {
+            val font = fitBase ?: ComicStampLayout.largestFittingFont(text, padded, absFloor, floor) ?: absFloor
+            return PlacedStamp(padded, coreBox, font, upright = !rotate, renderAngle = renderAngle)
         }
-        if (right > pageWidth) {
-            val shift = right - pageWidth
-            left = (left - shift).coerceAtLeast(0)
-            right = pageWidth
+
+        // Text didn't fit at the comfortable floor in the padded OCR box: compute bounded local growth.
+        val maxGrowX = (coreBox.width * (MAX_GROW_FACTOR - 1f) / 2f).roundToInt()
+        val maxGrowY = (coreBox.height * (MAX_GROW_FACTOR - 1f) / 2f).roundToInt()
+        var allowed = clampToArt(
+            ComicRect(
+                left = min(padded.left, coreBox.left - maxGrowX),
+                top = min(padded.top, coreBox.top - maxGrowY),
+                right = max(padded.right, coreBox.right + maxGrowX),
+                bottom = max(padded.bottom, coreBox.bottom + maxGrowY),
+            ),
+            artArea,
+            pageWidth,
+            pageHeight,
+        )
+        if (bubbleInterior != null) {
+            val inside = bubbleInterior.union(padded)
+            allowed = ComicRect(
+                left = max(allowed.left, inside.left),
+                top = max(allowed.top, inside.top),
+                right = min(allowed.right, inside.right),
+                bottom = min(allowed.bottom, inside.bottom),
+            ).union(padded)
         }
-        return bounds.copy(left = left, right = right)
+        allowed = trimAgainstNeighbors(allowed, padded, neighborBounds, gapPx = NEIGHBOR_GAP_PX)
+
+        // Grow smoothly within allowed area only as much as needed to fit at >= floor.
+        if (allowed.width > padded.width || allowed.height > padded.height) {
+            for (step in 1..4) {
+                val frac = step / 4f
+                val candidate = ComicRect(
+                    left = padded.left - ((padded.left - allowed.left) * frac).roundToInt(),
+                    top = padded.top - ((padded.top - allowed.top) * frac).roundToInt(),
+                    right = padded.right + ((allowed.right - padded.right) * frac).roundToInt(),
+                    bottom = padded.bottom + ((allowed.bottom - padded.bottom) * frac).roundToInt(),
+                )
+                val fitted = ComicStampLayout.largestFittingFont(text, candidate, floor, cap)
+                if (fitted != null) {
+                    return PlacedStamp(candidate, coreBox, fitted, upright = true, renderAngle = 0f)
+                }
+            }
+        }
+
+        // Still doesn't fit at floor: compare shrunk font in padded vs allowed.
+        val shrunkPadded = ComicStampLayout.largestFittingFont(text, padded, absFloor, floor)
+        val shrunkAllowed = ComicStampLayout.largestFittingFont(text, allowed, absFloor, floor)
+        return when {
+            shrunkAllowed != null && (shrunkPadded == null || shrunkAllowed >= shrunkPadded + 2f) ->
+                PlacedStamp(allowed, coreBox, shrunkAllowed, upright = true, renderAngle = 0f)
+            shrunkPadded != null ->
+                PlacedStamp(padded, coreBox, shrunkPadded, upright = true, renderAngle = 0f)
+            else ->
+                PlacedStamp(allowed, coreBox, absFloor, upright = true, renderAngle = 0f)
+        }
+    }
+
+    /** Trims [box] edges that intrude into any neighbor, never shrinking inside [coreBox]. */
+    private fun trimAgainstNeighbors(
+        box: ComicRect,
+        coreBox: ComicRect,
+        neighbors: List<ComicRect>,
+        gapPx: Int,
+    ): ComicRect {
+        var left = box.left
+        var top = box.top
+        var right = box.right
+        var bottom = box.bottom
+        for (n in neighbors) {
+            val ox = min(right, n.right) - max(left, n.left) + gapPx
+            val oy = min(bottom, n.bottom) - max(top, n.top) + gapPx
+            if (ox <= 0 || oy <= 0) continue
+            if (ox <= oy) {
+                if (coreBox.centerX <= n.centerX) {
+                    right = max(coreBox.right, min(right, n.left - gapPx))
+                } else {
+                    left = min(coreBox.left, max(left, n.right + gapPx))
+                }
+            } else {
+                if (coreBox.centerY <= n.centerY) {
+                    bottom = max(coreBox.bottom, min(bottom, n.top - gapPx))
+                } else {
+                    top = min(coreBox.top, max(top, n.bottom + gapPx))
+                }
+            }
+        }
+        return ComicRect(left, top, max(left + 1, right), max(top + 1, bottom))
+    }
+
+    /**
+     * Resolves pairwise overlaps between upright stamp plans WITHOUT moving boxes onto art.
+     * Trims only the overlapping edges toward each stamp's own center and refits the font.
+     */
+    fun resolveOverlapsWithoutMoving(
+        plans: List<ComicStampPlan>,
+        texts: List<String>,
+        density: Float,
+        gapPx: Int = 2,
+    ): List<ComicStampPlan> {
+        if (plans.size <= 1) return plans
+        val safeGap = gapPx.coerceAtLeast(0)
+        val boxes = plans.map { it.box }.toMutableList()
+        val minDim = 24
+
+        repeat(4) {
+            var changed = false
+            for (i in boxes.indices) {
+                for (j in i + 1 until boxes.size) {
+                    val a = boxes[i]
+                    val b = boxes[j]
+                    val ox = min(a.right, b.right) - max(a.left, b.left) + safeGap
+                    val oy = min(a.bottom, b.bottom) - max(a.top, b.top) + safeGap
+                    if (ox <= 0 || oy <= 0) continue
+                    if (ox <= oy) {
+                        val (li, ri) = if (a.centerX <= b.centerX) i to j else j to i
+                        val lb = boxes[li]
+                        val rb = boxes[ri]
+                        val canL = (lb.width - min(minDim, lb.width)).coerceAtLeast(0)
+                        val canR = (rb.width - min(minDim, rb.width)).coerceAtLeast(0)
+                        var tL = min(ox / 2, canL)
+                        var tR = min(ox - tL, canR)
+                        val rem = ox - tL - tR
+                        if (rem > 0 && canL > tL) tL += min(rem, canL - tL)
+                        else if (rem > 0 && canR > tR) tR += min(rem, canR - tR)
+                        if (tL > 0) { boxes[li] = lb.copy(right = lb.right - tL); changed = true }
+                        if (tR > 0) { boxes[ri] = rb.copy(left = rb.left + tR); changed = true }
+                    } else {
+                        val (ti, bi) = if (a.centerY <= b.centerY) i to j else j to i
+                        val tb = boxes[ti]
+                        val bb = boxes[bi]
+                        val canT = (tb.height - min(minDim, tb.height)).coerceAtLeast(0)
+                        val canB = (bb.height - min(minDim, bb.height)).coerceAtLeast(0)
+                        var tT = min(oy / 2, canT)
+                        var tB = min(oy - tT, canB)
+                        val rem = oy - tT - tB
+                        if (rem > 0 && canT > tT) tT += min(rem, canT - tT)
+                        else if (rem > 0 && canB > tB) tB += min(rem, canB - tB)
+                        if (tT > 0) { boxes[ti] = tb.copy(bottom = tb.bottom - tT); changed = true }
+                        if (tB > 0) { boxes[bi] = bb.copy(top = bb.top + tB); changed = true }
+                    }
+                }
+            }
+            if (!changed) return@repeat
+        }
+
+        val absFloor = ComicStampLayout.ABSOLUTE_MIN_FONT_SP * density
+        return plans.mapIndexed { i, plan ->
+            val b = boxes[i]
+            if (b == plan.box) plan
+            else {
+                val text = texts.getOrNull(i)?.trim().orEmpty().ifBlank { " " }
+                val cap = plan.fontSizePx.coerceAtLeast(absFloor)
+                val refit = ComicStampLayout.largestFittingFont(text, b, absFloor, cap) ?: absFloor
+                plan.copy(box = b, fontSizePx = refit)
+            }
+        }
+    }
+
+    /**
+     * Shared stamp builder called by BOTH streaming early stamps and the final pass in OverlayService.
+     * Returns null when the item is non-dialogue (translator note or short voice note).
+     */
+    fun buildStamp(
+        id: Int,
+        sourceText: String,
+        translatedText: String,
+        ocrBounds: ComicRect,
+        originalLineHeightPx: Int,
+        angleDegrees: Float,
+        bitmap: Bitmap,
+        artArea: ComicPageArt.ArtArea?,
+        neighborBounds: List<ComicRect>,
+        density: Float,
+        speaker: String = "",
+        listener: String = "",
+        speakerConfidence: Double? = null,
+    ): ComicStamp? {
+        val clean = translatedText.trim()
+        if (clean.isEmpty()) return null
+        if (isTranslatorNote(sourceText) || isVoiceNote(sourceText, clean)) return null
+        val interior = detectBubbleInterior(
+            bitmap = bitmap,
+            seed = ocrBounds,
+            artBounds = artArea?.takeIf { it.detected }?.bounds,
+            neighbors = neighborBounds,
+        )
+        val padH = (ComicStampLayout.COVER_PAD_H_DP * density).toInt().coerceAtLeast(6)
+        val padV = (ComicStampLayout.COVER_PAD_V_DP * density).toInt().coerceAtLeast(4)
+        val placed = computeStampBox(
+            ocrBounds = ocrBounds,
+            sourceText = sourceText,
+            translatedText = clean,
+            originalLineHeightPx = originalLineHeightPx,
+            angleDegrees = angleDegrees,
+            pageWidth = bitmap.width,
+            pageHeight = bitmap.height,
+            artArea = artArea,
+            neighborBounds = neighborBounds,
+            bubbleInterior = interior,
+            padHPx = padH,
+            padVPx = padV,
+            density = density,
+        )
+        val colors = ComicBitmapSampler.colorsFor(bitmap, placed.coreBox)
+        return ComicStamp(
+            id = id,
+            sourceText = sourceText,
+            translatedText = clean,
+            boundsPx = placed.box,
+            backgroundColor = colors.backgroundColor,
+            textColor = colors.textColor,
+            originalLineHeightPx = originalLineHeightPx,
+            angleDegrees = if (placed.upright) 0f else placed.renderAngle,
+            speaker = speaker,
+            listener = listener,
+            speakerConfidence = speakerConfidence,
+        )
     }
 }

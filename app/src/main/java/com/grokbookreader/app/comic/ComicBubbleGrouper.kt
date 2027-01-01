@@ -13,7 +13,7 @@ object ComicBubbleGrouper {
     ): List<ComicBubble> {
         val usable = blocks.filter { isUsable(it) }
         if (usable.isEmpty()) return emptyList()
-        val clusters = mergeClusters(usable, hasBoundaryBetween)
+        val clusters = absorbEdgeFragments(mergeClusters(usable, hasBoundaryBetween), hasBoundaryBetween)
         val ordered = sortReadingOrder(clusters, rightToLeft)
         return ordered.mapIndexed { index, cluster ->
             ComicBubble(
@@ -104,7 +104,16 @@ object ComicBubbleGrouper {
         val verticalOverlap = overlap(a.bounds.top, a.bounds.bottom, b.bounds.top, b.bounds.bottom)
         val minWidth = minOf(a.bounds.width, b.bounds.width).coerceAtLeast(1)
         val minHeight = minOf(a.bounds.height, b.bounds.height).coerceAtLeast(1)
-        val stacked = verticalGap <= (line * 0.75f).toInt().coerceAtLeast(6) &&
+        val upperBlock = if (a.bounds.top <= b.bounds.top) a else b
+        val lowerBlock = if (a.bounds.top <= b.bounds.top) b else a
+        val hyphenContinuation = upperBlock.text.trimEnd().endsWith("-") &&
+            lowerBlock.text.trimStart().firstOrNull()?.isLetter() == true
+        val maxStackGap = when {
+            hyphenContinuation -> (line * 1.25f).toInt().coerceAtLeast(8)
+            horizontalOverlap.toFloat() / minWidth >= 0.40f -> (line * 0.90f).toInt().coerceAtLeast(6)
+            else -> (line * 0.75f).toInt().coerceAtLeast(6)
+        }
+        val stacked = verticalGap <= maxStackGap &&
             (horizontalOverlap.toFloat() / minWidth >= 0.25f || horizontalGap <= (line * 0.55f).toInt())
         // Side-by-side fragments of one horizontal line only sit a small gap apart (roughly a
         // word space), scaled to glyph thickness. The old maxWidth * 0.45 threshold glued
@@ -170,8 +179,20 @@ object ComicBubbleGrouper {
         }
         return ordered.fold("") { acc, block ->
             val next = block.text.trim()
-            if (acc.isEmpty()) next else if (needsSpace(acc, next)) "$acc $next" else acc + next
+            when {
+                acc.isEmpty() -> next
+                isHyphenBreak(acc, next) -> acc.dropLast(1) + next
+                needsSpace(acc, next) -> "$acc $next"
+                else -> acc + next
+            }
         }
+    }
+
+    private fun isHyphenBreak(left: String, right: String): Boolean {
+        if (left.length < 2 || left.last() != '-') return false
+        val before = left[left.length - 2]
+        val after = right.firstOrNull() ?: return false
+        return before.isLetter() && after.isLetter()
     }
 
     private fun needsSpace(left: String, right: String): Boolean {
@@ -199,6 +220,57 @@ object ComicBubbleGrouper {
             b1 < a0 -> a0 - b1
             else -> 0
         }
+    }
+
+    /**
+     * v70: absorb tiny adjacent edge fragments (such as clipped letters along a bubble's right/left
+     * edge that OCR split off) into their neighboring same-kind speech bubble when no dark border
+     * separates them, so the stamp covers every letter of the bubble.
+     */
+    private fun absorbEdgeFragments(
+        clusters: List<List<ComicOcrBlock>>,
+        hasBoundaryBetween: ((ComicRect, ComicRect) -> Boolean)?,
+    ): List<List<ComicOcrBlock>> {
+        if (clusters.size <= 1) return clusters
+        val mutable = clusters.map { it.toMutableList() }.toMutableList()
+        val absorbed = BooleanArray(mutable.size)
+        for (i in mutable.indices) {
+            if (absorbed[i]) continue
+            val frag = mutable[i]
+            val fragText = frag.joinToString("") { it.text.trim() }.filter { !it.isWhitespace() }
+            val allShort = frag.all { it.text.trim().length <= 4 }
+            if (!(fragText.length <= 8 || (allShort && frag.size <= 8 && fragText.length <= 18))) continue
+            if (frag.any { ComicBubbleMatch.isFx(it.text, it.bounds) || ComicStampGeometry.isTranslatorNote(it.text) }) continue
+            val fb = clusterBounds(frag)
+            var bestHost = -1
+            var bestGap = Int.MAX_VALUE
+            for (j in mutable.indices) {
+                if (i == j || absorbed[j]) continue
+                val host = mutable[j]
+                if (host.any { ComicBubbleMatch.isFx(it.text, it.bounds) || ComicStampGeometry.isTranslatorNote(it.text) }) continue
+                val hb = clusterBounds(host)
+                if (hb.area <= fb.area) continue
+                val line = medianGlyphThickness(host).coerceAtLeast(1)
+                val hGap = gap(fb.left, fb.right, hb.left, hb.right)
+                val maxGap = maxOf((line * 1.8f).toInt(), 18)
+                if (hGap > maxGap) continue
+                val vOverlap = overlap(fb.top, fb.bottom, hb.top, hb.bottom)
+                val minH = minOf(fb.height, hb.height).coerceAtLeast(1)
+                if (vOverlap.toFloat() / minH < 0.50f) continue
+                val unionW = maxOf(fb.right, hb.right) - minOf(fb.left, hb.left)
+                if (unionW > hb.width * 1.45f + line * 2) continue
+                if (hasBoundaryBetween != null && hasBoundaryBetween(fb, hb)) continue
+                if (hGap < bestGap) {
+                    bestGap = hGap
+                    bestHost = j
+                }
+            }
+            if (bestHost >= 0) {
+                mutable[bestHost].addAll(frag)
+                absorbed[i] = true
+            }
+        }
+        return mutable.indices.filterNot { absorbed[it] }.map { mutable[it] }
     }
 
     private fun overlap(a0: Int, a1: Int, b0: Int, b1: Int): Int =

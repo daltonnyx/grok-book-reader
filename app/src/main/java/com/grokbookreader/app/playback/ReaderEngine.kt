@@ -1032,6 +1032,67 @@ class ReaderEngine(
                     rawBody = notes.joinToString("\n"),
                 )
             }
+            // v70: detect mixed-script leaks (e.g. CJK inside Vietnamese output) and repair those bubbles once.
+            val leakedBubbles = bubbles.filter { b ->
+                val t = fixedTranslations[b.id].orEmpty()
+                t.isNotBlank() && LanguageMismatchCheck.hasScriptLeak(t, settings.targetLanguage)
+            }
+            if (leakedBubbles.isNotEmpty()) {
+                var repairedCount = 0
+                try {
+                    val repairNote = "Strictly translate every word into " +
+                        com.grokbookreader.app.util.LanguageCatalog.languageName(settings.targetLanguage) +
+                        "; do not leave any Chinese, Japanese, or Korean characters."
+                    val repairResult = api.translateComicBubbles(
+                        token = authSession.getValidAccessToken(),
+                        model = settings.translationModel,
+                        bubbles = leakedBubbles,
+                        sourceLanguage = settings.sourceLanguage,
+                        targetLanguage = settings.targetLanguage,
+                        previousContext = listOfNotNull(comicContext, repairNote).joinToString("\n"),
+                        bookMemory = bookMemory,
+                        mandatoryGlossary = mandatory,
+                        imageDataUri = null,
+                        allowResponsesFallback = settings.authMode == AuthMode.OAUTH,
+                        sceneContext = false,
+                        cacheKey = cacheKey,
+                        stream = false,
+                    )
+                    usageStatsRepository.recordTranslation(
+                        bookProfileId = target.first,
+                        bookTitle = target.second,
+                        model = repairResult.model,
+                        usage = repairResult.usage,
+                    )
+                    val repairParsed = ComicTranslationPrompt.parseResult(repairResult.text)
+                    val repairResolved = com.grokbookreader.app.comic.ComicBubbleMatch.resolveItems(
+                        leakedBubbles,
+                        repairParsed.items.map {
+                            com.grokbookreader.app.comic.ComicBubbleMatch.RawItem(it.rawId, it.translation, it.echo, it.speaker)
+                        },
+                    )
+                    val repairMatched = com.grokbookreader.app.comic.ComicBubbleMatch.reconcile(leakedBubbles, repairResolved)
+                    leakedBubbles.forEach { b ->
+                        val clean = repairMatched.translations[b.id]?.trim().orEmpty()
+                        if (clean.isNotEmpty() && !LanguageMismatchCheck.hasScriptLeak(clean, settings.targetLanguage)) {
+                            fixedTranslations[b.id] = clean
+                            repairedCount++
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    recordException(ErrorLogSource.TRANSLATION, error)
+                }
+                commitPage {
+                    recordFailure(
+                        source = ErrorLogSource.TRANSLATION,
+                        message = "Comic script-leak check: " + leakedBubbles.size + " bubble(s) had foreign script; repaired " + repairedCount,
+                        endpoint = "comic script-leak check",
+                        rawBody = leakedBubbles.joinToString("\n") { b -> "b" + b.id + ": " + fixedTranslations[b.id].orEmpty() },
+                    )
+                }
+            }
             val checked = parsed.copy(translations = fixedTranslations, extraBubbles = fixedExtras)
 
             val translatedBubbles = bubbles.joinToString("\n") { bubble ->

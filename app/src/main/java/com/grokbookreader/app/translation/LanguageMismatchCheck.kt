@@ -128,8 +128,31 @@ object LanguageMismatchCheck {
         return out
     }
 
+    private val nonLatinTargets = setOf("ja", "zh", "ko", "ru", "uk", "bg", "ar", "th", "hi", "el", "he")
+
+    /**
+     * v70: true when [text] contains foreign script characters that do not belong in [targetLanguage],
+     * such as leaked Chinese characters ("拿出") inside a Vietnamese or other Latin-script translation.
+     */
+    fun hasScriptLeak(text: String, targetLanguage: String): Boolean {
+        val target = base(targetLanguage)
+        if (target.isEmpty() || target == "auto") return false
+        val c = counts(text)
+        val cjk = c[Script.CJK] ?: 0
+        val kana = c[Script.KANA] ?: 0
+        val hangul = c[Script.HANGUL] ?: 0
+        return when (target) {
+            "ja", "zh" -> false
+            "ko" -> kana > 0
+            "ru", "uk", "bg" -> cjk + kana + hangul > 0
+            else -> if (target !in nonLatinTargets) cjk + kana + hangul > 0 else false
+        }
+    }
+
     fun mismatchedSentences(text: String, sourceLanguage: String, targetLanguage: String): List<SentenceSpan> {
         if (!applicable(sourceLanguage, targetLanguage)) return emptyList()
-        return sentences(text).filter { looksLikeSource(it.text, sourceLanguage, targetLanguage) }
+        return sentences(text).filter {
+            looksLikeSource(it.text, sourceLanguage, targetLanguage) || hasScriptLeak(it.text, targetLanguage)
+        }
     }
 }

@@ -432,7 +432,7 @@ object ComicStampLayout {
         }
     }
 
-    private fun largestFittingFont(
+    internal fun largestFittingFont(
         text: String,
         box: ComicRect,
         minPx: Float,

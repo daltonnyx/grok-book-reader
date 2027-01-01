@@ -71,8 +71,9 @@ class ComicStampOverlayView(context: Context) : View(context) {
                 originalLineHeightPx = stamp.originalLineHeightPx,
                 screenWidth = if (frame.upright) width.coerceAtLeast(1) else (frame.localBounds.width + padH * 4).coerceAtLeast(1),
                 screenHeight = if (frame.upright) height.coerceAtLeast(1) else (frame.localBounds.height + padV * 4).coerceAtLeast(1),
-                padHPx = padH,
-                padVPx = padV,
+                // v70: upright stamp boxes are already padded and bounded by ComicStampGeometry.
+                padHPx = if (frame.upright) 0 else padH,
+                padVPx = if (frame.upright) 0 else padV,
                 density = density,
             )
             Triple(stamp, frame, plan)
@@ -80,13 +81,12 @@ class ComicStampOverlayView(context: Context) : View(context) {
 
         val uprightIndices = prepared.indices.filter { prepared[it].second.upright }
         if (uprightIndices.size > 1) {
-            val resolved = ComicStampLayout.resolveOverlaps(
+            // v70: resolve overlaps by trimming margins and shrinking font, never by nudging onto art.
+            val resolved = com.grokbookreader.app.comic.ComicStampGeometry.resolveOverlapsWithoutMoving(
                 plans = uprightIndices.map { prepared[it].third },
-                screenWidth = width.coerceAtLeast(1),
-                screenHeight = height.coerceAtLeast(1),
-                gapPx = (2f * density).toInt().coerceAtLeast(2),
                 texts = uprightIndices.map { prepared[it].first.translatedText },
                 density = density,
+                gapPx = (2f * density).toInt().coerceAtLeast(2),
             )
             uprightIndices.forEachIndexed { resolvedIndex, originalIndex ->
                 val (stamp, frame, _) = prepared[originalIndex]

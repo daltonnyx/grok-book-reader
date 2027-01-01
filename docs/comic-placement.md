@@ -1,0 +1,45 @@
+# Comic Bubble Placement Pipeline (v70)
+
+One linear pipeline with one owner per decision. No stage duplicates or overrides an earlier stage's geometry.
+
+## Stages (in order)
+
+1. **Capture & Reading Region** (`ScreenCaptureManager`, `OverlayService`)
+   - Captures the screen bitmap and resolves `crop` from the user's reading region (or full bitmap).
+
+2. **OCR, Downscale & Tile Merge** (`ScreenCaptureManager`, `ComicOcrMerger`)
+   - Downscales the cropped bitmap when its long side exceeds 2000 px, runs the full pass and left/right tiles in parallel, maps tile boxes back to full-res bitmap coordinates, and merges duplicate lines (IoU >= 0.50 or containment >= 0.80).
+   - Never merges margin text or translator notes with dialogue lines.
+
+3. **Page Art Frame & Non-Dialogue Filter** (`ComicPageArt`, `ComicStampGeometry`)
+   - Detects the comic art frame from long dark panel borders.
+   - Drops margin credits/watermarks outside art, strong credits in the 3% margin band, and translator notes (`*Tl Note:`, `TL Note:`, `Translator's Note:`).
+
+4. **Bubble Grouping & Edge-Fragment Absorption** (`ComicBubbleGrouper`)
+   - Groups OCR lines into bubbles using angle, FX-vs-speech separation, glyph thickness ratio, stacked/side-by-side/CJK-vertical proximity, gap cap (<= 1.5x line height), union area ratio (<= 1.9), and dark pixel boundary checks.
+   - Absorbs tiny adjacent edge fragments (e.g. clipped right-edge letters like `E / U- / E / TH`) into their neighboring same-kind bubble when there is no dark boundary between them and they overlap vertically by >= 50%, so no source letters are left uncovered.
+
+5. **Translation, Matching & Script-Leak Check** (`ReaderEngine`, `ComicBubbleMatch`, `ComicConsistency`, `LanguageMismatchCheck`)
+   - Assigns `b1..` (speech) and `f1..` (FX) ids in reading order and streams the translation.
+   - Resolves ids and echoed `src` snippets conservatively (never dropping real translations on ambiguous/partial `src`, skipping only when `src` clearly belongs to no local box).
+   - Applies character name and pronoun consistency guards.
+   - Checks translated bubbles for mixed-script leaks (e.g. CJK characters inside Vietnamese/Latin output via `LanguageMismatchCheck.hasScriptLeak`) and runs one targeted repair call for leaked bubbles.
+
+6. **Vision Extra Conversion & Filtering** (`ComicVisionExtraMapper`, `ComicStampGeometry`)
+   - Converts normalized 0..1000 boxes to full-res bitmap pixels (applying `crop.left` / `crop.top`).
+   - Drops margin credits, translator notes, short voice notes (e.g. "giọng trầm"), and extras that overlap no detected OCR block (when OCR found blocks).
+
+7. **Single Box Geometry & Stamp Placement** (`ComicStampGeometry`, `ComicStampOverlay`)
+   - **One owner** (`ComicStampGeometry.computeStampBox` / `buildStamp`) decides every stamp box for both streaming early stamps and the final pass, and for both OCR bubbles and Vision extras:
+     1. **Base box**: union of the bubble's OCR line boxes (the OCR lines' own shape is the truth), clamped to page bounds and `artArea` (when detected).
+     2. **Small padding**: adds `padH` / `padV`, clamped to page bounds, `artArea`, and neighboring boxes (never shrinking inside the core OCR union).
+     3. **Orientation**: rotation is allowed **only** for vertical CJK source (`allowRotation`). Horizontal Latin source always gets an upright (`0°`) stamp.
+     4. **Font fit & bounded local growth**: fits translated text by shrinking font (down to `ABSOLUTE_MIN_FONT_SP`) with word wrapping. If it still does not fit at the comfortable font floor, grows **only** within the bubble's local free area: bounded by the detected white bubble interior (cheap 4 px-grid flood fill over near-white pixels from the OCR box), neighboring boxes, `artArea`/page bounds, and a hard cap of `1.6x` original width and height. Tall, narrow English manga bubbles stay tall and narrow with a smaller font and more lines.
+     5. **Overlap resolution**: `ComicStampGeometry.resolveOverlapsWithoutMoving` trims overlapping margins without moving any stamp onto art, and refits the font inside any trimmed box.
+
+## Conflicting Rules Removed in v70
+
+- Removed v69 `ComicStampGeometry.repairLatinBox`, which guessed width from character count using `line = bounds.width` for tall-narrow bubbles and blew narrow manga bubbles up to full page width across panels.
+- Removed duplicated inline `artArea` clamping in `OverlayService` (previously done separately for OCR bubbles and Vision extras, and then broken by `repairLatinBox`).
+- Replaced nudging in `ComicStampOverlay` (which called `ComicStampLayout.resolveOverlaps` and shifted stamps off source text onto art) with `ComicStampGeometry.resolveOverlapsWithoutMoving`.
+- Unified streaming early stamps (`onPartial`) and final stamps in `OverlayService` through `ComicStampGeometry.buildStamp`, applying the same filters and box geometry in both paths.

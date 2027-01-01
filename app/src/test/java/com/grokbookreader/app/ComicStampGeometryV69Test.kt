@@ -1,7 +1,7 @@
 package com.grokbookreader.app
 
-import com.grokbookreader.app.comic.ComicOcrBlock
 import com.grokbookreader.app.comic.ComicOcrTiles
+import com.grokbookreader.app.comic.ComicPageArt
 import com.grokbookreader.app.comic.ComicRect
 import com.grokbookreader.app.comic.ComicStampGeometry
 import com.grokbookreader.app.comic.ComicStampLayout
@@ -36,28 +36,48 @@ class ComicStampGeometryV69Test {
         assertTrue(restored.width > small.width)
     }
 
-    @Test fun narrowClippedLatinBoxIsWidened() {
+    @Test fun narrowLatinBoxStaysBoundedInsteadOfPageWide() {
         val sliver = ComicRect(1240, 540, 1290, 760)
-        val repaired = ComicStampGeometry.repairLatinBox(
-            "I ALSO DON'T KNOW WHY SHE WOULD COME ALONG AS WELL.",
-            sliver,
-            lineHeightPx = 40,
+        val art = ComicPageArt.ArtArea(ComicRect(80, 40, 1768, 2360), detected = true)
+        val placed = ComicStampGeometry.computeStampBox(
+            ocrBounds = sliver,
+            sourceText = "I ALSO DON'T KNOW WHY SHE WOULD COME ALONG AS WELL.",
+            translatedText = "Ta cũng không biết sao cô ấy lại đi cùng nữa.",
+            originalLineHeightPx = 32,
+            angleDegrees = 0f,
             pageWidth = 1848,
+            pageHeight = 2448,
+            artArea = art,
+            bubbleInterior = null,
+            neighborBounds = emptyList(),
+            density = 2f,
         )
-        assertTrue(repaired.width > sliver.width * 2)
-        assertTrue(repaired.left <= sliver.left)
-        assertTrue(repaired.right >= sliver.right)
+        assertTrue(placed.box.width <= (sliver.width * ComicStampGeometry.MAX_GROW_FACTOR).toInt() + 2)
+        assertTrue(placed.box.left <= sliver.left)
+        assertTrue(placed.box.right >= sliver.right)
+        assertTrue(placed.box.top <= sliver.top)
+        assertTrue(placed.box.bottom >= sliver.bottom)
     }
 
-    @Test fun normalLatinBubbleIsNotWidened() {
+    @Test fun normalLatinBubbleCoversOcrWithoutOverGrowing() {
         val box = ComicRect(200, 100, 700, 280)
-        val repaired = ComicStampGeometry.repairLatinBox(
-            "WHY DID YOU COME BACK?!",
-            box,
-            lineHeightPx = 48,
+        val art = ComicPageArt.ArtArea(ComicRect(80, 40, 1768, 2360), detected = true)
+        val placed = ComicStampGeometry.computeStampBox(
+            ocrBounds = box,
+            sourceText = "WHY DID YOU COME BACK?!",
+            translatedText = "Sao ngươi lại quay về?!",
+            originalLineHeightPx = 48,
+            angleDegrees = 0f,
             pageWidth = 1848,
+            pageHeight = 2448,
+            artArea = art,
+            bubbleInterior = null,
+            neighborBounds = emptyList(),
+            density = 2f,
         )
-        assertEquals(box, repaired)
+        assertTrue(placed.box.left <= box.left)
+        assertTrue(placed.box.right >= box.right)
+        assertTrue(placed.box.width <= box.width + 40)
     }
 
     @Test fun latinSourceStaysHorizontalEvenIfBoxIsTallAndNarrow() {
