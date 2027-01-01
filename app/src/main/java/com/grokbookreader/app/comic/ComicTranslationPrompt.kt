@@ -38,7 +38,7 @@ object ComicTranslationPrompt {
                 append(ComicBubbleMatch.PROMPT_RULE)
                 append("Use \"extra\" only for readable dialogue, narration, or unboxed/outlined text over artwork that is visible in the screenshot and is not already covered by any item in \"bubbles\". ")
                 append("If nothing was missed, return \"extra\" as an empty array []. ")
-                append("Ignore watermarks, site logos, scanlator credits, and page numbers such as \"11-10/11\" or \"Mangazone\". ")
+                append("Do not return any item, translation, or extra entry for scanlator credits (such as CASVAL-SUBS), watermarks, site logos, or page numbers. Ignore watermarks, site logos, scanlator credits, and page numbers such as \"11-10/11\" or \"Mangazone\". ")
                 append("If the screenshot is not a comic or manga page — for example a chapter-transition screen (\"Next Chapter\", \"Previous Chapter\", \"End of Chapter\"), a comment or rating section, an advertisement, a blank or loading screen, or an app library, chapter list, menu, or settings screen — do not translate UI buttons, chapter-end notices, comments, or ads; return exactly {\"bubbles\":[],\"extra\":[],\"non_comic_screen\":true}. ")
                 append("Each extra \"box\" must be [left, top, right, bottom] normalized integers in 0..1000 relative to the attached image, where 0 is the top/left edge and 1000 is the bottom/right edge. ")
                 append("Do not add markdown, commentary, or extra keys other than \"non_comic_screen\", \"speaker\", \"listener\", \"confidence\", and \"appearanceUpdates\"")

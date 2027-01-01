@@ -781,7 +781,12 @@ object BookMemoryPrompt {
         )
     }
 
-    fun formatMandatoryGlossary(matches: PageTermMatches): String {
+    fun formatMandatoryGlossary(matchesIn: PageTermMatches): String {
+        // v67: generic titles are not name aliases; do not force their glossary rendering.
+        val matches = matchesIn.copy(
+            glossary = matchesIn.glossary.filterNot { com.grokbookreader.app.comic.ComicConsistency.isGenericTitle(it.sourceTerm) },
+            characters = matchesIn.characters.filterNot { com.grokbookreader.app.comic.ComicConsistency.isGenericTitle(it.name) },
+        )
         if (matches.glossary.isEmpty() && matches.characters.isEmpty()) return ""
         return buildString {
             append("Mandatory glossary for this page (must use these exact translations):\n")

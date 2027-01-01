@@ -28,13 +28,31 @@ object ComicConsistency {
         return lang == "vi" || lang.startsWith("vi-") || lang == "vietnamese"
     }
 
+    private val genericTitles = setOf(
+        "elder brother", "elder sister", "big brother", "big sister", "older brother", "older sister",
+        "younger brother", "younger sister", "little brother", "little sister", "brother", "sister",
+        "senior", "senior brother", "senior sister", "junior", "junior brother", "junior sister",
+        "master", "teacher", "lord", "lady", "young master", "young lady", "miss", "mister", "sir",
+        "madam", "uncle", "aunt", "grandfather", "grandmother", "father", "mother", "brother xingyun",
+        "sect master", "elder", "prince", "princess", "king", "queen", "emperor", "disciple",
+        "su huynh", "su ty", "su muoi", "su de", "huynh truong", "dai su huynh", "tien boi", "su phu",
+    )
+
+    private fun fold(text: String): String =
+        java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD)
+            .replace(Regex("""\p{M}+"""), "").replace('đ', 'd').replace('Đ', 'D')
+            .lowercase(Locale.ROOT).replace(Regex("[^a-z0-9 ]"), " ").replace(Regex("""\s+"""), " ").trim()
+
+    /** v67: generic titles/forms of address must never act as a character name or alias. */
+    fun isGenericTitle(term: String): Boolean = fold(term) in genericTitles
+
     /** Known names: characters (name/target name) and glossary terms that look like names. */
     fun knownNames(profile: BookProfile?): List<KnownName> {
         if (profile == null) return emptyList()
         val out = LinkedHashMap<String, KnownName>()
         profile.charactersAndAddress.forEach { c ->
+            if (isGenericTitle(c.name)) return@forEach
             val spellings = listOf(c.name, c.targetName).map { it.trim() }.filter { it.length >= 2 }.distinctBy { it.lowercase(Locale.ROOT) }
-            if (spellings.isEmpty()) return@forEach
             out[RelationshipRules.norm(c.name)] = KnownName(
                 canonical = c.name,
                 spellings = spellings,
@@ -46,7 +64,7 @@ object ComicConsistency {
             val source = g.sourceTerm.trim()
             val target = g.targetTerm.trim()
             if (source.length < 2 || target.isEmpty()) return@forEach
-            if (!looksLikeName(source)) return@forEach
+            if (!looksLikeName(source) || isGenericTitle(source)) return@forEach
             val existingCharacter = profile.charactersAndAddress.firstOrNull {
                 RelationshipRules.norm(it.name) == RelationshipRules.norm(source)
             }
@@ -140,6 +158,78 @@ object ComicConsistency {
                     "; translation has " + wrongNames.joinToString().ifBlank { "none of them" },
             ),
         )
+    }
+
+    private val titleWords = setOf(
+        "ELDER", "BROTHER", "SISTER", "BIG", "OLDER", "YOUNGER", "LITTLE", "SENIOR", "JUNIOR", "MASTER",
+        "LORD", "LADY", "YOUNG", "MISS", "MISTER", "SIR", "MADAM", "UNCLE", "AUNT", "SECT", "DISCIPLE",
+    )
+    private val commonCaps = setOf(
+        "THE", "AND", "BUT", "YOU", "YOUR", "STOP", "HITTING", "WHY", "WHAT", "DID", "ARE", "THIS", "THAT",
+        "LET", "JUST", "ENOUGH", "REALLY", "KILL", "HIM", "HER", "THEY", "THERE", "SIXTEEN", "SURE", "GO",
+        "NOT", "DON", "WILL", "CAN", "HAVE", "HAS", "WAS", "FOR", "WITH", "FROM", "ALL", "NOW", "WHO",
+    )
+
+    /** Name-like tokens written in the source bubble (capitalised words that are not titles or common words). */
+    fun sourceNameTokens(source: String): List<String> {
+        val out = mutableListOf<String>()
+        Regex("[A-Za-z][A-Za-z'’-]*").findAll(source).forEach { m ->
+            val w = m.value.trim('\'', '’')
+            val upper = w.uppercase(Locale.ROOT)
+            if (w.length < 3 || upper in titleWords || upper in commonCaps) return@forEach
+            val capitalised = w[0].isUpperCase()
+            if (!capitalised) return@forEach
+            // Lower-case sentence words are not names; all-caps bubbles still count.
+            out += w
+        }
+        return out.distinctBy { it.uppercase(Locale.ROOT) }
+    }
+
+    /**
+     * v67 guard: if the source bubble writes name(s) and the translation contains a known character name
+     * that is not the rendering of any name in the source, the model swapped names.
+     * When the swapped name appears once per missing source name, restore each source name
+     * (its glossary rendering if known, otherwise the source spelling). Otherwise flag it.
+     */
+    fun guardSwappedNames(source: String, translation: String, names: List<KnownName>): Fix {
+        if (source.isBlank() || translation.isBlank()) return Fix(translation, emptyList())
+        val tokens = sourceNameTokens(source)
+        if (tokens.isEmpty()) return Fix(translation, emptyList())
+        fun rendering(token: String): String {
+            val known = names.firstOrNull { n -> n.spellings.any { it.equals(token, ignoreCase = true) } }
+            return known?.expected ?: token.lowercase(Locale.ROOT).replaceFirstChar { it.uppercase(Locale.ROOT) }
+        }
+        val sourceRenderings = tokens.map { rendering(it) }
+        val sourceKnown = names.filter { n -> n.spellings.any { GlossaryTermMatcher.appearsIn(source, it) } }
+        val allowed = (sourceRenderings + sourceKnown.flatMap { it.spellings + it.expected } + tokens)
+            .map { fold(it) }.filter { it.isNotEmpty() }.toSet()
+        // Source names whose rendering is absent from the translation.
+        val missing = tokens.filterIndexed { i, t ->
+            !GlossaryTermMatcher.appearsIn(translation, sourceRenderings[i]) && !GlossaryTermMatcher.appearsIn(translation, t)
+        }
+        if (missing.isEmpty()) return Fix(translation, emptyList())
+        val foreign = names.filter { it.isCharacter }.filter { n ->
+            val forms = (n.spellings + n.expected).filter { it.length >= 2 }
+            forms.none { fold(it) in allowed } && forms.any { GlossaryTermMatcher.appearsIn(translation, it) }
+        }
+        if (foreign.isEmpty()) return Fix(translation, emptyList())
+        data class Hit(val range: IntRange)
+        val hits = mutableListOf<IntRange>()
+        foreign.forEach { n ->
+            (n.spellings + n.expected).distinctBy { it.lowercase(Locale.ROOT) }.forEach { form ->
+                findOccurrences(translation, form).forEach { r -> if (hits.none { it.first <= r.first && it.last >= r.last }) hits += r }
+            }
+        }
+        val ordered = hits.sortedBy { it.first }
+        if (ordered.size == missing.size) {
+            val sb = StringBuilder(translation)
+            ordered.indices.reversed().forEach { i ->
+                val r = ordered[i]
+                sb.replace(r.first, r.last + 1, rendering(missing[i]))
+            }
+            return Fix(sb.toString(), listOf("swapped name " + foreign.joinToString { it.canonical } + " restored to " + missing.joinToString { rendering(it) }))
+        }
+        return Fix(translation, listOf("name mismatch: source names " + missing.joinToString() + "; translation uses " + foreign.joinToString { it.canonical }))
     }
 
     enum class Seniority { YOUNGER_TO_OLDER, OLDER_TO_YOUNGER, PEER, HOSTILE, UNKNOWN }

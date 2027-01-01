@@ -142,8 +142,34 @@ object ComicPageArt {
      * to contain a credit-like word. When no art frame was detected, fall back to the text pattern.
      */
     fun isNonTranslatable(block: ComicOcrBlock, art: ArtArea): Boolean =
-        if (art.detected) isOutsideArt(block.bounds, art) && isMarginText(block.text) else isMarginText(block.text)
+        isNonTranslatable(block, art, 0, 0)
+
+    private val strongCredit = Regex("""(?i)-\s?(subs|scans)\b|(https?://|www\.)|\b[a-z0-9-]+\.(com|net|org|cn|cc|me|io|xyz|top|vip)\b|hosted\s+at|scanlat|最快更新|正版授权|极速无广告|追漫[画畫]""")
+
+    /** v67: strong scanlator/site credit patterns (not ordinary dialogue words). */
+    fun isStrongCredit(text: String): Boolean = strongCredit.containsMatchIn(text.trim())
+
+    /** Within ~3% of the page size of the art frame border (inside or outside). */
+    fun inMarginBand(bounds: ComicRect, art: ArtArea, pageWidth: Int, pageHeight: Int): Boolean {
+        if (!art.detected) return false
+        if (isOutsideArt(bounds, art)) return true
+        val a = art.bounds
+        val bandY = (pageHeight * 0.03f).toInt().coerceAtLeast(12)
+        val bandX = (pageWidth * 0.03f).toInt().coerceAtLeast(12)
+        return bounds.top <= a.top + bandY || bounds.bottom >= a.bottom - bandY ||
+            bounds.left <= a.left + bandX || bounds.right >= a.right - bandX
+    }
+
+    fun isNonTranslatable(block: ComicOcrBlock, art: ArtArea, pageWidth: Int, pageHeight: Int): Boolean {
+        if (!art.detected) return isMarginText(block.text)
+        if (isOutsideArt(block.bounds, art) && isMarginText(block.text)) return true
+        // v67: strong credit patterns also drop inside the margin band near the frame edge.
+        return isStrongCredit(block.text) && pageHeight > 0 && inMarginBand(block.bounds, art, pageWidth, pageHeight)
+    }
 
     fun filter(blocks: List<ComicOcrBlock>, art: ArtArea): List<ComicOcrBlock> =
-        blocks.filterNot { isNonTranslatable(it, art) }
+        filter(blocks, art, 0, 0)
+
+    fun filter(blocks: List<ComicOcrBlock>, art: ArtArea, pageWidth: Int, pageHeight: Int): List<ComicOcrBlock> =
+        blocks.filterNot { isNonTranslatable(it, art, pageWidth, pageHeight) }
 }

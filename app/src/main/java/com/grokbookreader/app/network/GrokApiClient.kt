@@ -862,7 +862,11 @@ class GrokApiClient(
             }
             val source = resp.body?.source() ?: throw GrokApiException("Empty stream.", resp.code, "", endpoint)
             val contentType = resp.body?.contentType()?.toString().orEmpty()
-            if (!contentType.contains("event-stream")) {
+            val looksLikeSse = contentType.contains("event-stream") || runCatching {
+                source.request(5)
+                source.buffer.clone().readUtf8(minOf(5L, source.buffer.size)).startsWith("data:")
+            }.getOrDefault(false)
+            if (!looksLikeSse) {
                 val body = resp.body?.string().orEmpty()
                 onFirstByte?.invoke()
                 val content = parseChatContent(body)

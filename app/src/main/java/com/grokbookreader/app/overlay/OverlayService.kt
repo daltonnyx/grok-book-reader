@@ -1798,7 +1798,7 @@ class OverlayService : Service() {
             // v64: drop margin text (watermarks, URLs, scanlator credits, page numbers) outside the page art.
             val artArea = ComicPageArt.detect(bitmap)
             timing.markOcrEnd()
-            val pageBlocks = ComicPageArt.filter(blocks, artArea)
+            val pageBlocks = ComicPageArt.filter(blocks, artArea, bitmap.width, bitmap.height)
             val bubbles = ComicBubbleGrouper.group(
                 pageBlocks,
                 settings.comicReadsRightToLeft(),
@@ -1929,6 +1929,15 @@ class OverlayService : Service() {
                 previousContext = lastComicContext.ifBlank { null },
                 recentCastPages = app.comicStampCache.getRecentCast(cacheKey.bookId),
                 timing = timing,
+                onProgress = { done ->
+                    if (generation == comicGeneration) {
+                        mainHandler.post {
+                            if (generation == comicGeneration && !streamDone.get()) {
+                                engine.markComicTranslating("Stamping " + done + "/" + bubbles.size + "…")
+                            }
+                        }
+                    }
+                },
                 onPartial = { partial ->
                     // v65: stamp each bubble as soon as its streamed item is complete.
                     if (generation == comicGeneration && !streamDone.get()) {
@@ -2006,7 +2015,12 @@ class OverlayService : Service() {
                 val extra = pair.first
                 val bounds = pair.second
                 // v64: Vision extras that are margin text, or sit outside the page art, are not stamped.
-                !ComicPageArt.isMarginText(extra.source) && !ComicPageArt.isOutsideArt(bounds, artArea)
+                !ComicPageArt.isNonTranslatable(
+                    com.grokbookreader.app.comic.ComicOcrBlock(extra.source, bounds),
+                    artArea,
+                    bitmap.width,
+                    bitmap.height,
+                ) && !(ComicPageArt.isStrongCredit(extra.source) && ComicPageArt.isMarginText(extra.source))
             }.map { pair ->
                 val extra = pair.first
                 val bounds = pair.second

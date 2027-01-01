@@ -766,9 +766,9 @@ class ReaderEngine(
         }
     }
 
-    fun markComicTranslating() {
+    fun markComicTranslating(status: String = "Translating bubbles…") {
         _state.update {
-            it.copy(phase = ReaderPhase.TRANSLATING, status = "Translating bubbles…", error = null)
+            it.copy(phase = ReaderPhase.TRANSLATING, status = status, error = null)
         }
     }
 
@@ -828,6 +828,8 @@ class ReaderEngine(
         recentCastPages: List<List<String>> = emptyList(),
         /** v65: called with bubble translations as streamed items complete (local bubble id -> translation). */
         onPartial: ((Map<Int, String>) -> Unit)? = null,
+        /** v67: streamed progress (bubbles stamped so far). */
+        onProgress: ((Int) -> Unit)? = null,
         timing: com.grokbookreader.app.comic.ComicPageTiming? = null,
     ): ComicTranslationResult {
         val settings = settingsRepository.current()
@@ -871,6 +873,7 @@ class ReaderEngine(
                     val partial = LinkedHashMap<Int, String>()
                     resolved.forEach { if (it.id >= 0 && it.id !in partial) partial[it.id] = it.translation }
                     if (partial.isNotEmpty()) runCatching { onPartial(partial) }
+                    if (fresh.isNotEmpty()) runCatching { onProgress?.invoke(streamParser.completed.size) }
                 }
             }
             timing?.markRequestSent()
@@ -973,7 +976,9 @@ class ReaderEngine(
             val fixedTranslations = LinkedHashMap<Int, String>()
             bubbles.forEach { bubble ->
                 val raw = parsed.translations[bubble.id] ?: return@forEach
-                val named = com.grokbookreader.app.comic.ComicConsistency.fixNames(bubble.sourceText, raw, knownNames)
+                val named0 = com.grokbookreader.app.comic.ComicConsistency.fixNames(bubble.sourceText, raw, knownNames)
+                val guarded = com.grokbookreader.app.comic.ComicConsistency.guardSwappedNames(bubble.sourceText, named0.text, knownNames)
+                val named = guarded.copy(notes = named0.notes + guarded.notes)
                 val speakerInfo = parsed.speakers[bubble.id]
                 val pronounced = com.grokbookreader.app.comic.ComicConsistency.fixPronouns(
                     named.text,
@@ -988,7 +993,9 @@ class ReaderEngine(
                 fixedTranslations[bubble.id] = pronounced.text
             }
             val fixedExtras = extras.map { extra ->
-                val named = com.grokbookreader.app.comic.ComicConsistency.fixNames(extra.source, extra.translation, knownNames)
+                val named0 = com.grokbookreader.app.comic.ComicConsistency.fixNames(extra.source, extra.translation, knownNames)
+                val guarded = com.grokbookreader.app.comic.ComicConsistency.guardSwappedNames(extra.source, named0.text, knownNames)
+                val named = guarded.copy(notes = named0.notes + guarded.notes)
                 val pronounced = com.grokbookreader.app.comic.ComicConsistency.fixPronouns(
                     named.text,
                     extra.speaker,
