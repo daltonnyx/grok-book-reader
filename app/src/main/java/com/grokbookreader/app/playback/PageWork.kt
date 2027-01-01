@@ -36,6 +36,11 @@ class PageWork : AbstractCoroutineContextElement(PageWork) {
         fun context(work: PageWork): CoroutineContext = work + local.asContextElement(work)
 
         /** Executes a request, cancelling the underlying OkHttp call if its page is cancelled. */
+        fun executeStreaming(client: OkHttpClient, request: Request): Response {
+            val work = current() ?: return client.newCall(request).execute()
+            return work.executeStreaming(client, request)
+        }
+
         fun execute(client: OkHttpClient, request: Request): Response {
             val work = current() ?: return client.newCall(request).execute()
             return work.executeCall(client, request)
@@ -89,6 +94,25 @@ class PageWork : AbstractCoroutineContextElement(PageWork) {
             throw error
         } finally {
             synchronized(lock) { calls.remove(call) }
+        }
+    }
+
+    /**
+     * v65: executes a request and returns the response with its body still streaming.
+     * The call stays registered, so cancelling the page aborts the stream. Close the response when done.
+     */
+    fun executeStreaming(client: OkHttpClient, request: Request): Response {
+        val call = client.newCall(request)
+        synchronized(lock) {
+            ensureActive()
+            calls.add(call)
+        }
+        try {
+            return call.execute()
+        } catch (error: IOException) {
+            synchronized(lock) { calls.remove(call) }
+            if (isCancelled) throw PageWorkCancelledException()
+            throw error
         }
     }
 

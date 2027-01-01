@@ -7,8 +7,8 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 object ComicVisionImage {
-    const val MAX_EDGE_PX = 1280
-    const val JPEG_QUALITY = 78
+    const val MAX_EDGE_PX = 1024
+    const val JPEG_QUALITY = 75
 
     fun toDataUri(bitmap: Bitmap): String {
         val scaled = downscale(bitmap)
@@ -20,6 +20,14 @@ object ComicVisionImage {
         } finally {
             if (scaled !== bitmap) scaled.recycle()
         }
+    }
+
+    /** Target size for a Vision image: long side at most [MAX_EDGE_PX], never upscaled. */
+    fun targetSize(width: Int, height: Int): Pair<Int, Int> {
+        val longest = max(width, height)
+        if (longest <= MAX_EDGE_PX) return width to height
+        val scale = MAX_EDGE_PX.toFloat() / longest.toFloat()
+        return (width * scale).roundToInt().coerceAtLeast(1) to (height * scale).roundToInt().coerceAtLeast(1)
     }
 
     private fun downscale(bitmap: Bitmap): Bitmap {

@@ -38,6 +38,7 @@ import com.grokbookreader.app.comic.ComicAutoTurnFilter
 import com.grokbookreader.app.comic.ComicBitmapSampler
 import com.grokbookreader.app.comic.ComicBoundaryDetector
 import com.grokbookreader.app.comic.ComicPageArt
+import com.grokbookreader.app.comic.ComicPageTiming
 import com.grokbookreader.app.comic.ComicBubbleGrouper
 import com.grokbookreader.app.comic.ComicPageContext
 import com.grokbookreader.app.comic.ComicStamp
@@ -1253,6 +1254,7 @@ class OverlayService : Service() {
         cancelComicWork()
         comicPeeking.value = false
         if (next == ReaderMode.COMIC_OVERLAY) {
+            warmApiConnection()
             cancelPrefetch()
             cancelManualPageWatch(resetEngine = false)
             readJob?.cancel()
@@ -1276,7 +1278,14 @@ class OverlayService : Service() {
         noteComicStampMutation()
     }
 
+    /** v65: pre-open the TLS connection to api.x.ai so the next comic page reuses it. No token cost. */
+    private fun warmApiConnection() {
+        val app = application as GrokBookReaderApp
+        scope.launch(Dispatchers.IO) { runCatching { app.grokApiClient.warmConnection() } }
+    }
+
     private fun beginComicSession() {
+        warmApiConnection()
         comicSessionActive = true
         val foreground = ReaderAccessibilityService.instance?.foregroundPackage()
         if (!ComicAutoTurnFilter.isIgnoredPackage(foreground, packageName)) {
@@ -1734,6 +1743,7 @@ class OverlayService : Service() {
     }
 
     private suspend fun translateComicPage(generation: Int, fromAutoTurn: Boolean = false) {
+        val timing = ComicPageTiming()
         val app = application as GrokBookReaderApp
         val settings = app.settingsRepository.current()
         if (settings.readerMode != ReaderMode.COMIC_OVERLAY) return
@@ -1763,7 +1773,7 @@ class OverlayService : Service() {
             return
         }
         val bitmap = try {
-            withContext(Dispatchers.Default) { captureManager.captureScreenBitmap() }
+            withContext(Dispatchers.Default) { captureManager.captureScreenBitmap() }.also { timing.markCaptureEnd() }
         } catch (error: Exception) {
             if (generation == comicGeneration) {
                 setOverlayHiddenForCapture(false)
@@ -1787,6 +1797,7 @@ class OverlayService : Service() {
             )
             // v64: drop margin text (watermarks, URLs, scanlator credits, page numbers) outside the page art.
             val artArea = ComicPageArt.detect(bitmap)
+            timing.markOcrEnd()
             val pageBlocks = ComicPageArt.filter(blocks, artArea)
             val bubbles = ComicBubbleGrouper.group(
                 pageBlocks,
@@ -1871,6 +1882,9 @@ class OverlayService : Service() {
                 rememberComicPage(pageFingerprint, pageText, cached)
                 rememberComicContext(pageText, cached, cacheKey.bookId)
                 showComicStamps(cached)
+                timing.cached = true
+                timing.markStamp()
+                timing.publish()
                 engine.finishComic(
                     original = bubbles.joinToString("\n") { it.sourceText },
                     translated = cached.joinToString("\n") { it.translatedText },
@@ -1905,12 +1919,50 @@ class OverlayService : Service() {
             if (generation != comicGeneration) return
             com.grokbookreader.app.playback.ensurePageActive()
             engine.markComicTranslating()
+            timing.streamed = true
+            val partialStamps = java.util.concurrent.ConcurrentHashMap<Int, ComicStamp>()
+            val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+            val streamDone = java.util.concurrent.atomic.AtomicBoolean(false)
             val translation = engine.translateComicBubbles(
                 bubbles = bubbles,
                 imageDataUri = visionUri,
                 previousContext = lastComicContext.ifBlank { null },
                 recentCastPages = app.comicStampCache.getRecentCast(cacheKey.bookId),
+                timing = timing,
+                onPartial = { partial ->
+                    // v65: stamp each bubble as soon as its streamed item is complete.
+                    if (generation == comicGeneration && !streamDone.get()) {
+                        var added = false
+                        partial.forEach { (id, text) ->
+                            val bubble = bubbles.firstOrNull { it.id == id } ?: return@forEach
+                            val translated = text.trim()
+                            if (translated.isEmpty() || partialStamps.containsKey(id)) return@forEach
+                            val colors = ComicBitmapSampler.colorsFor(bitmap, bubble.boundsPx)
+                            partialStamps[id] = ComicStamp(
+                                id = bubble.id,
+                                sourceText = bubble.sourceText,
+                                translatedText = translated,
+                                boundsPx = bubble.boundsPx,
+                                backgroundColor = colors.backgroundColor,
+                                textColor = colors.textColor,
+                                originalLineHeightPx = bubble.originalLineHeightPx,
+                                angleDegrees = bubble.angleDegrees,
+                            )
+                            added = true
+                        }
+                        if (added) {
+                            val snapshot = partialStamps.values.sortedBy { it.id }
+                            mainHandler.post {
+                                if (generation == comicGeneration && !streamDone.get()) {
+                                    showComicStamps(snapshot)
+                                    timing.markStamp()
+                                }
+                            }
+                        }
+                    }
+                },
             )
+            streamDone.set(true)
             if (generation != comicGeneration) return
             if (translation.nonComicScreen) {
                 // Vision says this is not a comic page (chapter transition, comments, ad, menu).
@@ -2014,6 +2066,8 @@ class OverlayService : Service() {
                 },
             )
             showComicStamps(stamps)
+            timing.markStamp()
+            timing.publish()
             engine.finishComic(
                 original = rememberedText.ifBlank { pageText },
                 translated = stamps.joinToString("\n") { it.translatedText },

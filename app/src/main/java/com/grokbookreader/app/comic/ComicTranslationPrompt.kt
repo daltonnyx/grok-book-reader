@@ -65,6 +65,7 @@ object ComicTranslationPrompt {
         mandatoryGlossary: String = "",
         hasVisionImage: Boolean,
         sceneLine: String = "",
+        recentCast: String = "",
     ): String {
         val sourceName = LanguageCatalog.languageName(sourceLanguage)
         val targetName = LanguageCatalog.languageName(targetLanguage)
@@ -93,6 +94,10 @@ object ComicTranslationPrompt {
                 append(previousContext.trim())
                 append("\n\n")
             }
+            if (recentCast.isNotBlank()) {
+                append(recentCast.trim())
+                append("\n\n")
+            }
             if (mandatoryGlossary.isNotBlank()) {
                 append(mandatoryGlossary.trim())
                 append("\n\n")
@@ -100,7 +105,7 @@ object ComicTranslationPrompt {
             append("Bubbles JSON:\n")
             append(bubblesJson(bubbles))
             if (hasVisionImage) {
-                append("\n\nOutput only JSON: {\"bubbles\":[{\"id\":\"b1\",\"src\":\"...\",\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\",\"confidence\":0.0}],\"extra\":[{\"box\":[left,top,right,bottom],\"source\":\"...\",\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\"}],\"appearanceUpdates\":[{\"name\":\"...\",\"appearance\":\"...\"}]}")
+                append("\n\nOutput only JSON: {\"bubbles\":[{\"id\":\"b1\",\"src\":\"...\",\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\",\"confidence\":0.0}],\"extra\":[{\"box\":[left,top,right,bottom],\"source\":\"...\",\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\"}],\"appearanceUpdates\":[{\"name\":\"...\",\"appearance\":\"...\"}]}. Write the bubbles array first, then extra, and put scene, appearance, and other metadata after them.")
             } else {
                 append("\n\nOutput only JSON: {\"bubbles\":[{\"id\":\"b1\",\"src\":\"...\",\"translation\":\"...\",\"speaker\":\"...\",\"listener\":\"...\"}]}")
             }

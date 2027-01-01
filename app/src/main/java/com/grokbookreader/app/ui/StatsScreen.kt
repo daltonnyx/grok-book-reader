@@ -126,6 +126,8 @@ private fun UsagePane(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        Text("Latest comic page timing", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(com.grokbookreader.app.comic.ComicPageTiming.latest)
         Text(
             "Estimated API-equivalent cost from real xAI token and TTS character usage. OAuth subscription usage is shown with the same API price estimates.",
             style = MaterialTheme.typography.bodyMedium,

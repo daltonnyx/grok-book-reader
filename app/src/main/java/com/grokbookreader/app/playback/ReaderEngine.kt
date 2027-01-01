@@ -807,24 +807,18 @@ class ReaderEngine(
         targetLanguage: String,
         maxMemoryPromptChars: Int,
     ): String {
-        val recent = ComicSpeakers.recentCast(profile, recentCastPages, pageText)
-        val onPage = RelationshipRules.selectForPage(profile, pageText, comicContext)
-        val relationships = if (recent.isEmpty()) {
-            // Nothing identified yet (first pages): fall back to the v53 page/previous-context selection.
-            onPage
-        } else {
-            // v59: pairs named on this page stay available even if recent cast missed one of them.
-            (ComicSpeakers.selectComicRelationships(profile, recent) + onPage).distinctBy { it.key() }
-        }
+        // v65: the system prompt is built from the whole book profile (all relationships), so it stays
+        // byte-for-byte stable across pages and can be served from the provider's prompt cache.
+        // The per-page recent cast is sent separately, near the end of the user prompt.
+        val relationships = if (profile == null) emptyList() else RelationshipRules.prioritize(profile.relationships)
         val memory = BookMemoryPrompt.formatBookMemoryForPrompt(
             profile,
             targetLanguage,
             maxMemoryPromptChars,
             relationships = relationships,
         )
-        val cast = ComicSpeakers.formatCast(profile, recent)
         val guide = com.grokbookreader.app.comic.ComicConsistency.addressGuide(profile, relationships, targetLanguage)
-        return listOf(memory, cast.trim(), guide).filter { it.isNotBlank() }.joinToString("\n")
+        return listOf(memory, guide).filter { it.isNotBlank() }.joinToString("\n")
     }
 
     suspend fun translateComicBubbles(
@@ -832,6 +826,9 @@ class ReaderEngine(
         imageDataUri: String?,
         previousContext: String? = null,
         recentCastPages: List<List<String>> = emptyList(),
+        /** v65: called with bubble translations as streamed items complete (local bubble id -> translation). */
+        onPartial: ((Map<Int, String>) -> Unit)? = null,
+        timing: com.grokbookreader.app.comic.ComicPageTiming? = null,
     ): ComicTranslationResult {
         val settings = settingsRepository.current()
         val bookIdAtStart = bookMemoryRepository.activeProfile()?.id
@@ -845,9 +842,38 @@ class ReaderEngine(
         val mandatory = BookMemoryPrompt.formatMandatoryGlossary(
             BookMemoryPrompt.matchTermsForPage(bookMemoryRepository.activeProfile(), pageText),
         )
+        val recentCastText = ComicSpeakers.formatCast(
+            bookMemoryRepository.activeProfile(),
+            ComicSpeakers.recentCast(bookMemoryRepository.activeProfile(), recentCastPages, pageText),
+        )
+        val cacheKey = "comic-" + (bookIdAtStart ?: "none")
         return withContext(Dispatchers.IO) {
             ensurePageActive()
             var usedVision = !imageDataUri.isNullOrBlank()
+            val streamParser = com.grokbookreader.app.comic.ComicStreamParser()
+            var streamedChars = 0
+            val partialSink: (String) -> Unit = { full ->
+                // Each callback carries the whole content so far; feed only the new tail.
+                if (full.length < streamedChars) streamedChars = 0
+                val tail = full.substring(streamedChars)
+                streamedChars = full.length
+                val fresh = streamParser.append(tail)
+                if (fresh.isNotEmpty() && onPartial != null && PageWork.current()?.isCancelled != true) {
+                    val rawItems = fresh.mapNotNull { item ->
+                        val translation = item.optString("translation").trim()
+                        if (translation.isEmpty()) null else com.grokbookreader.app.comic.ComicBubbleMatch.RawItem(
+                            rawId = item.opt("id")?.toString()?.trim().orEmpty(),
+                            translation = translation,
+                            echo = item.optString("src").takeIf { it != "null" }.orEmpty().trim(),
+                        )
+                    }
+                    val resolved = com.grokbookreader.app.comic.ComicBubbleMatch.resolveItems(bubbles, rawItems)
+                    val partial = LinkedHashMap<Int, String>()
+                    resolved.forEach { if (it.id >= 0 && it.id !in partial) partial[it.id] = it.translation }
+                    if (partial.isNotEmpty()) runCatching { onPartial(partial) }
+                }
+            }
+            timing?.markRequestSent()
             val result = try {
                 api.translateComicBubbles(
                     token = authSession.getValidAccessToken(),
@@ -863,6 +889,11 @@ class ReaderEngine(
                     onAttemptFailed = { attempt -> recordException(ErrorLogSource.TRANSLATION, attempt) },
                     sceneContext = sceneOn,
                     sceneLine = sceneLine,
+                    recentCast = recentCastText,
+                    cacheKey = cacheKey,
+                    stream = true,
+                    onPartialText = partialSink,
+                    onFirstByte = { timing?.markFirstByte() },
                 )
             } catch (error: GrokApiException) {
                 ensurePageActive()
@@ -885,6 +916,11 @@ class ReaderEngine(
                     onAttemptFailed = { attempt -> recordException(ErrorLogSource.TRANSLATION, attempt) },
                     sceneContext = sceneOn,
                     sceneLine = sceneLine,
+                    recentCast = recentCastText,
+                    cacheKey = cacheKey,
+                    stream = true,
+                    onPartialText = partialSink,
+                    onFirstByte = { timing?.markFirstByte() },
                 )
             }
             usageStatsRepository.recordTranslation(
