@@ -123,7 +123,7 @@ object ComicTranslationPrompt {
             "Character names: translate only using the Name table; never invent nicknames; a name in the source must appear as its listed rendering. " +
             "Keep every character name written in a bubble (or that name's glossary form); never swap in another character. " +
             "Use the confirmed form for speaker→listener, otherwise the seniority default in the address guide." +
-            "Also return \"appearanceUpdates\": short appearance notes (under 80 characters, e.g. hair, clothing, distinctive marks) for cast characters you can see on this page."
+            "Keep output compact: return ONLY {\"bubbles\":[{\"id\":\"b1\",\"t\":\"translation\",\"s\":\"C3\"}]} where \"s\" is the optional speaker character ID (omit \"s\" if unknown). Omit src echo, listener, names, confidence, scene, and appearanceUpdates. Only include \"extra\":[{\"box\":[y1,x1,y2,x2],\"t\":\"translation\"}] if OCR clearly missed a speech bubble."
     } else {
         "SPEAKER TRACKING: no image is available, so give your best guess of \"speaker\" and \"listener\" for every bubble from the dialogue, turn-taking, the previous page excerpt, and book memory, using cast names or \"unknown\", \"narration\", or \"sfx\". " +
             "Prefer a name written in the bubble; if unsure, write \"unknown\". " +
@@ -173,11 +173,12 @@ object ComicTranslationPrompt {
                 // v63: keep items whose id is missing or unparseable; they are mapped by src later, never dropped.
                 val id = ComicBubbleMatch.numericId(rawId) ?: -1
                 // Prefixed labels are resolved against the sent bubbles later; keep a provisional key.
-                val translation = item.optString("translation").trim()
+                val translation = item.optString("t").ifBlank { item.optString("translation") }.trim()
                 if (translation.isNotEmpty()) translations[id] = translation
-                val speakerInfo = if (item.has("speaker") || item.has("listener")) {
+                val rawSpeaker = item.optString("s").ifBlank { item.optString("speaker") }
+                val speakerInfo = if (rawSpeaker.isNotBlank() || item.has("speaker") || item.has("listener")) {
                     ComicBubbleSpeaker(
-                        speaker = ComicSpeakers.clean(item.optString("speaker")).ifBlank { ComicSpeakers.UNKNOWN },
+                        speaker = ComicSpeakers.clean(rawSpeaker).ifBlank { ComicSpeakers.UNKNOWN },
                         listener = ComicSpeakers.clean(item.optString("listener")).ifBlank { ComicSpeakers.UNKNOWN },
                         confidence = ComicSpeakers.parseConfidence(if (item.has("confidence")) item.opt("confidence") else null),
                     )
@@ -238,7 +239,7 @@ object ComicTranslationPrompt {
             val box = item.optJSONArray("box") ?: continue
             if (box.length() < 4) continue
             val source = item.optString("source").trim()
-            val translation = item.optString("translation").trim()
+            val translation = item.optString("t").ifBlank { item.optString("translation") }.trim()
             if (translation.isEmpty()) continue
             extras += ComicVisionExtra(
                 boxNorm = ComicRect(

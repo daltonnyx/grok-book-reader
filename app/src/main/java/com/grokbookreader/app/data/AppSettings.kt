@@ -74,6 +74,9 @@ data class AppSettings(
     val naturalPauses: Boolean = true,
     /** v60: ask for and use the current scene (setting, mood, formality). */
     val useSceneContext: Boolean = true,
+    /** v73: model and page-batch size for the low-priority background metadata/memory job. */
+    val backgroundMetadataModel: String = "grok-4.20-non-reasoning",
+    val backgroundBatchSize: Int = 3,
 ) {
     fun effectiveVoiceId(): String = customVoiceId.trim().ifBlank { voiceId }
 

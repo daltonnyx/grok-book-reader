@@ -1821,6 +1821,13 @@ class OverlayService : Service() {
                     if (visionBitmap !== bitmap) visionBitmap.recycle()
                 }
             }
+            // v73: run ComicPageArt.detect in parallel with OCR on Dispatchers.Default (now <3ms via bulk getPixels).
+            val artJob = scope.async(Dispatchers.Default) {
+                val t0 = android.os.SystemClock.elapsedRealtime()
+                ComicPageArt.detect(bitmap).also {
+                    timing.artDetectMs = android.os.SystemClock.elapsedRealtime() - t0
+                }
+            }
             val blocks = try {
                 captureManager.recognizeComicBlocks(
                     bitmap = bitmap,
@@ -1829,22 +1836,24 @@ class OverlayService : Service() {
                 )
             } catch (error: Throwable) {
                 visionJob?.cancel()
+                artJob.cancel()
                 throw error
             }
             visionJobRef = visionJob
             timing.ocrDetail = captureManager.lastComicOcrDetail
-            // v64: drop margin text (watermarks, URLs, scanlator credits, page numbers) outside the page art.
-            val artArea = ComicPageArt.detect(bitmap)
+            val artArea = artJob.await()
             timing.markOcrEnd()
-            val pageBlocks = ComicPageArt.filter(blocks, artArea, bitmap.width, bitmap.height)
-                // v69: translator notes are not dialogue and must not become or join a bubble.
-                .filterNot { com.grokbookreader.app.comic.ComicStampGeometry.isTranslatorNote(it.text) }
-            // v70: bubble bounds stay the true OCR line union; ComicStampGeometry owns all box sizing and clamping.
-            val bubbles = ComicBubbleGrouper.group(
-                pageBlocks,
-                settings.comicReadsRightToLeft(),
-                hasBoundaryBetween = ComicBoundaryDetector.checker(bitmap),
-            )
+            val tGroup0 = android.os.SystemClock.elapsedRealtime()
+            val bubbles = withContext(Dispatchers.Default) {
+                val pageBlocks = ComicPageArt.filter(blocks, artArea, bitmap.width, bitmap.height)
+                    .filterNot { com.grokbookreader.app.comic.ComicStampGeometry.isTranslatorNote(it.text) }
+                ComicBubbleGrouper.group(
+                    pageBlocks,
+                    settings.comicReadsRightToLeft(),
+                    hasBoundaryBetween = ComicBoundaryDetector.checker(bitmap),
+                )
+            }
+            timing.groupMs = android.os.SystemClock.elapsedRealtime() - tGroup0
             val stampDensity = resources.displayMetrics.density
             if (generation != comicGeneration) return
             com.grokbookreader.app.playback.ensurePageActive()
@@ -1921,12 +1930,14 @@ class OverlayService : Service() {
                 )
                 return
             }
+            val tVisWait = android.os.SystemClock.elapsedRealtime()
             val visionUri = if (visionJob == null) {
                 null
             } else {
                 try {
                     visionJob.await()
                 } finally {
+                    timing.visionWaitMs = android.os.SystemClock.elapsedRealtime() - tVisWait
                     timing.visionEncodeMs = android.os.SystemClock.elapsedRealtime() - visionStarted
                 }
             }

@@ -17,11 +17,40 @@ object ComicPageArt {
 
     data class ArtArea(val bounds: ComicRect, val detected: Boolean)
 
+    private const val DETECT_MAX_SIDE_PX = 360
+
+    /**
+     * v73: downscale to <=360px long side and bulk-read via getPixels() into one IntArray
+     * (~100k pixels in <3 ms instead of 8.5M JNI bitmap.getPixel() calls taking ~4.6 s).
+     */
     fun detect(bitmap: Bitmap): ArtArea {
-        if (bitmap.isRecycled) return ArtArea(ComicRect(0, 0, bitmap.width, bitmap.height), false)
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
+            return ArtArea(ComicRect(0, 0, bitmap.width.coerceAtLeast(0), bitmap.height.coerceAtLeast(0)), false)
+        }
         val w = bitmap.width
         val h = bitmap.height
-        return detect(w, h) { x, y -> ComicBoundaryDetector.luminance(bitmap.getPixel(x, y)) }
+        val longSide = maxOf(w, h)
+        val scale = if (longSide > DETECT_MAX_SIDE_PX) DETECT_MAX_SIDE_PX.toFloat() / longSide else 1f
+        val sw = (w * scale).toInt().coerceAtLeast(1)
+        val sh = (h * scale).toInt().coerceAtLeast(1)
+        val sample = if (sw == w && sh == h) bitmap else Bitmap.createScaledBitmap(bitmap, sw, sh, false)
+        val pixels = IntArray(sw * sh)
+        try {
+            sample.getPixels(pixels, 0, sw, 0, 0, sw, sh)
+        } finally {
+            if (sample !== bitmap) sample.recycle()
+        }
+        val small = detect(sw, sh) { x, y -> ComicBoundaryDetector.luminance(pixels[y * sw + x]) }
+        if (!small.detected) return ArtArea(ComicRect(0, 0, w, h), false)
+        val invX = w.toFloat() / sw.toFloat()
+        val invY = h.toFloat() / sh.toFloat()
+        val mapped = ComicRect(
+            left = (small.bounds.left * invX).toInt().coerceIn(0, w - 1),
+            top = (small.bounds.top * invY).toInt().coerceIn(0, h - 1),
+            right = (small.bounds.right * invX).toInt().coerceIn(1, w),
+            bottom = (small.bounds.bottom * invY).toInt().coerceIn(1, h),
+        )
+        return ArtArea(mapped, true)
     }
 
     private class Line(val pos: Int, val start: Int, val end: Int)

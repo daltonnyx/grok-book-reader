@@ -19,6 +19,10 @@ class ComicPageTiming(private val clock: () -> Long = { SystemClock.elapsedRealt
     var fallbackReason: String? = null
     var ocrDetail: String = ""
     var visionEncodeMs: Long = -1
+    var artDetectMs: Long = -1
+    var groupMs: Long = -1
+    var cacheLookupMs: Long = -1
+    var visionWaitMs: Long = -1
 
     @Synchronized fun noteStreamOutcome(deltas: Int, reason: String?) {
         streamDeltas = deltas
@@ -53,8 +57,14 @@ class ComicPageTiming(private val clock: () -> Long = { SystemClock.elapsedRealt
         append(", total ").append(fmt(since(end)))
         if (cached) append(" (cached)")
         if (ocrDetail.isNotBlank()) append(" [OCR: ").append(ocrDetail).append("]")
-        if (visionEncodeMs >= 0) append(" [vision encode ").append(visionEncodeMs).append(" ms")
-            .append(if (visionEncodeMs >= 0) ", parallel with OCR]" else "]")
+        val sub = buildList {
+            if (artDetectMs >= 0) add("art " + artDetectMs + " ms")
+            if (groupMs >= 0) add("group " + groupMs + " ms")
+            if (cacheLookupMs >= 0) add("cache " + cacheLookupMs + " ms")
+            if (visionWaitMs >= 0) add("visionWait " + visionWaitMs + " ms")
+        }
+        if (sub.isNotEmpty()) append(" [prep: ").append(sub.joinToString(", ")).append("]")
+        if (visionEncodeMs >= 0) append(" [vision encode ").append(visionEncodeMs).append(" ms, parallel with OCR]")
         if (streamed) append(" (streamed")
         if (streamed && streamDeltas > 0) append(", ").append(streamDeltas).append(" deltas")
         if (streamed) append(")")

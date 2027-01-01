@@ -289,8 +289,8 @@ class ComicStampCache(
         }
 
         fun fingerprint(bubbles: List<ComicBubble>): String {
-            // v72: version prefix so stamps saved by v71 are not reused.
-            val raw = "v72\n" + bubbles.joinToString("\n") { bubble ->
+            // v73: version prefix so stamps saved by v72 are not reused.
+            val raw = "v73\n" + bubbles.joinToString("\n") { bubble ->
                 "${bubble.id}|${bubble.boundsPx.left},${bubble.boundsPx.top},${bubble.boundsPx.right},${bubble.boundsPx.bottom}|${bubble.sourceText}"
             }
             val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))

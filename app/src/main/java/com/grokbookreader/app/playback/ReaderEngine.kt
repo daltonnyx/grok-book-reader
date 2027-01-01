@@ -62,7 +62,12 @@ class ReaderEngine(
      * App-level scope for background book-memory extraction. It is never cancelled when the
      * overlay closes or reading stops, so the last page's glossary/character update can finish.
      */
-    private val bookMemoryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val bookMemoryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val foregroundInFlight = java.util.concurrent.atomic.AtomicInteger(0)
+    private val metadataBatcher = com.grokbookreader.app.memory.BackgroundMetadataBatcher {
+        settingsRepository.current().backgroundBatchSize
+    }
     private val player = ChunkedTtsPlayer(context, scope)
     private val _state = MutableStateFlow(ReaderUiState())
     val state: StateFlow<ReaderUiState> = _state.asStateFlow()
@@ -84,6 +89,7 @@ class ReaderEngine(
 
     /** v60: a chapter transition / non-content screen was seen; the next page starts without the old scene. */
     fun noteSceneChapterTransition() {
+        flushBackgroundMetadata(bookMemoryRepository.activeProfile()?.id)
         sceneChapterBreak = true
     }
 
@@ -878,7 +884,7 @@ class ReaderEngine(
                 val fresh = streamParser.append(tail)
                 if (fresh.isNotEmpty() && onPartial != null && PageWork.current()?.isCancelled != true) {
                     val rawItems = fresh.mapNotNull { item ->
-                        val translation = item.optString("translation").trim()
+                        val translation = item.optString("t").ifBlank { item.optString("translation") }.trim()
                         if (translation.isEmpty()) null else com.grokbookreader.app.comic.ComicBubbleMatch.RawItem(
                             rawId = item.opt("id")?.toString()?.trim().orEmpty(),
                             translation = translation,
@@ -892,8 +898,10 @@ class ReaderEngine(
                     if (fresh.isNotEmpty()) runCatching { onProgress?.invoke(streamParser.completed.size) }
                 }
             }
+            foregroundInFlight.incrementAndGet()
             timing?.markRequestSent()
             val result = try {
+                try {
                 api.translateComicBubbles(
                     token = authSession.getValidAccessToken(),
                     model = settings.translationModel,
@@ -943,6 +951,9 @@ class ReaderEngine(
                     onFirstByte = { timing?.markFirstByte() },
                     onStreamOutcome = { deltas, reason -> timing?.noteStreamOutcome(deltas, reason) },
                 )
+                }
+            } finally {
+                foregroundInFlight.decrementAndGet()
             }
             usageStatsRepository.recordTranslation(
                 bookProfileId = target.first,
@@ -1337,31 +1348,55 @@ class ReaderEngine(
         runCatching { onPageTranslated?.invoke(source, translated) }
     }
 
+    /** v73: single unified low-priority, source-only background metadata & book-memory job (batched every N pages). */
     private fun scheduleBookMemoryUpdate(
         sourceText: String,
         translatedText: String,
         profileId: String? = bookMemoryRepository.activeProfile()?.id,
+        isComic: Boolean = false,
     ) {
-        // [profileId] is the book that was active when this page started, so a switch made while the
-        // page (or its memory extraction) was in flight cannot move the update to another book.
-        val profile = profileId?.let { id -> bookMemoryRepository.current().profiles.firstOrNull { it.id == id } } ?: return
+        val pid = profileId ?: return
         if (!authSession.isConfigured()) return
+        val batch = metadataBatcher.enqueue(
+            com.grokbookreader.app.memory.BackgroundPageEntry(
+                bookId = pid,
+                sourceText = sourceText,
+                isComic = isComic,
+            ),
+        ) ?: return
+        launchBackgroundBatch(batch)
+    }
+
+    /** Flushes any pending background metadata pages on chapter/book change or app idle. */
+    fun flushBackgroundMetadata(bookId: String? = null) {
+        if (!authSession.isConfigured()) return
+        metadataBatcher.flush(bookId).forEach { launchBackgroundBatch(it) }
+    }
+
+    private fun launchBackgroundBatch(batch: com.grokbookreader.app.memory.BackgroundBatch) {
+        val profile = bookMemoryRepository.current().profiles.firstOrNull { it.id == batch.bookId } ?: return
         bookMemoryScope.launch {
             try {
+                // Never compete with an active foreground translation request.
+                if (foregroundInFlight.get() > 0) return@launch
                 val settings = settingsRepository.current()
-                val extraction = BookMemoryPrompt.buildExtractionPrompt(
-                    profile = profile,
-                    sourceText = sourceText,
-                    translatedText = translatedText,
+                val graph = characterGraphStore.getOrMigrate(profile, settings.targetLanguage)
+                val sysPrompt = com.grokbookreader.app.memory.BackgroundMetadataBatcher.buildSystemPrompt(
+                    settings.sourceLanguage,
+                    settings.targetLanguage,
+                )
+                val userPrompt = com.grokbookreader.app.memory.BackgroundMetadataBatcher.buildUserPrompt(
+                    batch = batch,
+                    graph = graph,
                     sourceLanguage = settings.sourceLanguage,
                     targetLanguage = settings.targetLanguage,
-                    maxPromptChars = settings.maxMemoryPromptChars,
                 )
+                val bgModel = settings.backgroundMetadataModel.ifBlank { settings.translationModel }
                 val result = api.extractBookMemory(
                     token = authSession.getValidAccessToken(),
-                    model = settings.translationModel,
-                    systemPrompt = extraction.system,
-                    userPrompt = extraction.user,
+                    model = bgModel,
+                    systemPrompt = sysPrompt,
+                    userPrompt = userPrompt,
                 )
                 usageStatsRepository.recordMemory(
                     bookProfileId = profile.id,
@@ -1369,10 +1404,15 @@ class ReaderEngine(
                     model = result.model,
                     usage = result.usage,
                 )
+                val combinedSource = batch.combinedSource()
                 val ops = com.grokbookreader.app.memory.CharacterGraphOps.parseOps(result.text)
                 if (ops.isNotEmpty()) {
-                    val g0 = characterGraphStore.getOrMigrate(profile, settings.targetLanguage)
-                    val opRes = com.grokbookreader.app.memory.CharacterGraphOps.applyOps(g0, ops, sourceText, settings.targetLanguage)
+                    val opRes = com.grokbookreader.app.memory.CharacterGraphOps.applyOps(
+                        graph,
+                        ops,
+                        combinedSource,
+                        settings.targetLanguage,
+                    )
                     if (opRes.appliedCount > 0) {
                         characterGraphStore.save(opRes.graph)
                         bookMemoryRepository.mutate(profile.id) { cur ->
@@ -1388,12 +1428,24 @@ class ReaderEngine(
                         )
                     }
                 }
-                val update = BookMemoryJson.parseUpdate(result.text) ?: return@launch
-                val merged = bookMemoryRepository.applyUpdate(profile.id, update, sourceText)
-                if (merged != null) {
-                    characterGraphStore.save(
-                        com.grokbookreader.app.memory.CharacterGraphMigration.fromBookProfile(merged, settings.targetLanguage),
-                    )
+                // Apply scene update if returned by the background job.
+                runCatching {
+                    val start = result.text.indexOf('{')
+                    val end = result.text.lastIndexOf('}')
+                    if (start >= 0 && end > start) {
+                        val root = org.json.JSONObject(result.text.substring(start, end + 1))
+                        val parsedScene = com.grokbookreader.app.translation.SceneContext.parseObject(root.optJSONObject("scene"))
+                        if (parsedScene != null) recordScene(profile.id, parsedScene, settings.useSceneContext)
+                    }
+                }
+                val update = BookMemoryJson.parseUpdate(result.text)
+                if (update != null) {
+                    val merged = bookMemoryRepository.applyUpdate(profile.id, update, combinedSource)
+                    if (merged != null) {
+                        characterGraphStore.save(
+                            com.grokbookreader.app.memory.CharacterGraphMigration.fromBookProfile(merged, settings.targetLanguage),
+                        )
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
