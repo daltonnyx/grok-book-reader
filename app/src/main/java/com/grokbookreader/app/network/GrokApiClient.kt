@@ -79,6 +79,9 @@ class GrokApiClient(
     /** Called when a request had to be retried without its reasoning effort. */
     @Volatile
     var onReasoningRetry: ((model: String, endpoint: String, errorBody: String) -> Unit)? = null
+    /** v68: called when a comic stream request fails, with the HTTP status and body. */
+    @Volatile
+    var onStreamFailure: ((status: Int, endpoint: String, body: String) -> Unit)? = null
 
     private fun executeTranslation(original: Request, payload: JSONObject, endpoint: String, responses: Boolean): Response {
         val model = payload.optString("model")
@@ -329,6 +332,7 @@ class GrokApiClient(
         stream: Boolean = false,
         onPartialText: ((String) -> Unit)? = null,
         onFirstByte: (() -> Unit)? = null,
+        onStreamOutcome: ((deltas: Int, fallbackReason: String?) -> Unit)? = null,
     ): LlmCallResult = wrapNetwork("POST /v1/chat/completions") {
         try {
             comicChatCompletions(
@@ -343,6 +347,11 @@ class GrokApiClient(
                 imageDataUri = imageDataUri,
                 sceneContext = sceneContext,
                 sceneLine = sceneLine,
+                // v68: v65-v67 dropped these, so comic requests were sent without stream=true.
+                stream = stream,
+                onPartialText = onPartialText,
+                onFirstByte = onFirstByte,
+                onStreamOutcome = onStreamOutcome,
             )
         } catch (error: GrokApiException) {
             val canFallback = allowResponsesFallback &&
@@ -350,6 +359,7 @@ class GrokApiClient(
                 error.statusCode !in 200..299
             if (!canFallback) throw error
             onAttemptFailed?.invoke(error)
+            runCatching { onStreamOutcome?.invoke(0, "Responses API fallback after HTTP " + error.statusCode) }
             try {
                 wrapNetwork("POST /v1/responses") {
                     comicResponses(
@@ -675,6 +685,7 @@ class GrokApiClient(
         stream: Boolean = false,
         onPartialText: ((String) -> Unit)? = null,
         onFirstByte: (() -> Unit)? = null,
+        onStreamOutcome: ((deltas: Int, fallbackReason: String?) -> Unit)? = null,
     ): LlmCallResult {
         val userText = ComicTranslationPrompt.userPrompt(
             bubbles = bubbles,
@@ -729,7 +740,8 @@ class GrokApiClient(
             )
         if (stream) payload.put("stream", true)
         return postComic(token, "$baseUrl/chat/completions", "POST /v1/chat/completions", payload, model, chat = true,
-            cacheKey = cacheKey, stream = stream, onPartialText = onPartialText, onFirstByte = onFirstByte)
+            cacheKey = cacheKey, stream = stream, onPartialText = onPartialText, onFirstByte = onFirstByte,
+            onStreamOutcome = onStreamOutcome)
     }
 
     private fun comicResponses(
@@ -800,6 +812,7 @@ class GrokApiClient(
         stream: Boolean = false,
         onPartialText: ((String) -> Unit)? = null,
         onFirstByte: (() -> Unit)? = null,
+        onStreamOutcome: ((deltas: Int, fallbackReason: String?) -> Unit)? = null,
     ): LlmCallResult {
         val request = Request.Builder()
             .url(url)
@@ -809,7 +822,7 @@ class GrokApiClient(
             .post(payload.toString().toRequestBody(JSON))
             .build()
         if (stream && chat) {
-            return postComicStream(request, payload, endpoint, model, onPartialText, onFirstByte)
+            return postComicStream(request, payload, endpoint, model, onPartialText, onFirstByte, onStreamOutcome)
         }
         executeTranslation(request, payload, endpoint, responses = !chat).use { response ->
             val body = response.body?.string().orEmpty()
@@ -849,15 +862,29 @@ class GrokApiClient(
         model: String,
         onPartialText: ((String) -> Unit)?,
         onFirstByte: (() -> Unit)?,
+        onStreamOutcome: ((deltas: Int, fallbackReason: String?) -> Unit)?,
     ): LlmCallResult {
         val bodyPayload = JSONObject(payload.toString())
         val effort = ReasoningEffort.effective(model, reasoningEfforts())
         if (effort != null) bodyPayload.put("reasoning_effort", effort)
-        val streamed = request.newBuilder().post(bodyPayload.toString().toRequestBody(JSON)).build()
-        val response = com.grokbookreader.app.playback.PageWork.executeStreaming(http, streamed)
+        var streamed = request.newBuilder().post(bodyPayload.toString().toRequestBody(JSON)).build()
+        var response = com.grokbookreader.app.playback.PageWork.executeStreaming(http, streamed)
+        // v68: same one-shot retry without reasoning_effort as the non-stream path.
+        if (effort != null && response.code == 400) {
+            val errorBody = response.peekBody(64 * 1024L).string()
+            if (ReasoningEffort.isReasoningError(response.code, errorBody)) {
+                response.close()
+                com.grokbookreader.app.playback.PageWork.current()?.ensureActive()
+                runCatching { onReasoningRetry?.invoke(model, endpoint, errorBody) }
+                bodyPayload.remove("reasoning_effort")
+                streamed = request.newBuilder().post(bodyPayload.toString().toRequestBody(JSON)).build()
+                response = com.grokbookreader.app.playback.PageWork.executeStreaming(http, streamed)
+            }
+        }
         response.use { resp ->
             if (!resp.isSuccessful) {
                 val body = resp.body?.string().orEmpty()
+                runCatching { onStreamFailure?.invoke(resp.code, endpoint, body) }
                 throw httpError(endpoint, body, resp.code)
             }
             val source = resp.body?.source() ?: throw GrokApiException("Empty stream.", resp.code, "", endpoint)
@@ -871,9 +898,13 @@ class GrokApiClient(
                 onFirstByte?.invoke()
                 val content = parseChatContent(body)
                 onPartialText?.invoke(content)
+                runCatching {
+                    onStreamOutcome?.invoke(0, "server returned a full JSON body (" + contentType.ifBlank { "no content-type" } + ")")
+                }
                 return LlmCallResult(text = content, usage = XaiUsageParser.parseChatCompletions(body), model = model)
             }
             val content = StringBuilder()
+            var deltas = 0
             var usage: com.grokbookreader.app.usage.TokenUsage? = null
             var first = true
             while (true) {
@@ -893,6 +924,7 @@ class GrokApiClient(
                 if (data == "[DONE]") break
                 val delta = com.grokbookreader.app.comic.ComicStreamParser.chatDelta(data)
                 if (delta != null) {
+                    deltas++
                     content.append(delta)
                     onPartialText?.invoke(content.toString())
                 }
@@ -902,7 +934,11 @@ class GrokApiClient(
                 }
             }
             if (content.isBlank()) {
+                runCatching { onStreamFailure?.invoke(resp.code, endpoint, "SSE stream ended with no content deltas.") }
                 throw GrokApiException("Grok returned an empty comic translation.", resp.code, content.toString(), endpoint)
+            }
+            runCatching {
+                onStreamOutcome?.invoke(deltas, if (deltas > 0) null else "no content deltas in the stream")
             }
             return LlmCallResult(text = content.toString(), usage = usage ?: XaiUsageParser.parseChatCompletions("{}"), model = model)
         }

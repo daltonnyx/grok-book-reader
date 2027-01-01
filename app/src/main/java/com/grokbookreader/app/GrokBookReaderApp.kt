@@ -71,6 +71,15 @@ class GrokBookReaderApp : Application() {
             FileErrorLogPersistence(java.io.File(filesDir, ErrorLogRepository.FILE_NAME)),
         )
         grokApiClient.reasoningEfforts = { settingsRepository.current().reasoningEfforts }
+        grokApiClient.onStreamFailure = { status, endpoint, body ->
+            errorLogRepository.record(
+                source = com.grokbookreader.app.errors.ErrorLogSource.TRANSLATION,
+                message = "Comic stream request failed (HTTP " + status + ").",
+                endpoint = endpoint,
+                httpStatus = status,
+                rawBody = body,
+            )
+        }
         grokApiClient.onReasoningRetry = { model, endpoint, errorBody ->
             errorLogRepository.record(
                 source = com.grokbookreader.app.errors.ErrorLogSource.TRANSLATION,

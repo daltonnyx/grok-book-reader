@@ -27,6 +27,8 @@ data class CharacterNote(
     val appearance: String = "",
     val pronunciation: String = "",
     val pronunciationUserEdited: Boolean = false,
+    /** v68: nicknames that literally appear in the source text. Never an address style. */
+    val aliases: List<String> = emptyList(),
 )
 
 data class BookProfile(
@@ -72,6 +74,8 @@ data class BookMemorySnapshot(
     val activeBookProfileId: String? = null,
     /** v55: version of the one-time relationship forms cleanup already applied. */
     val relationshipFormsVersion: Int = 0,
+    /** v68: one-time character target-name and address-style cleanup already applied. */
+    val characterNameVersion: Int = 0,
 ) {
     fun activeProfile(): BookProfile? =
         activeBookProfileId?.let { id -> profiles.firstOrNull { it.id == id } }
@@ -110,6 +114,7 @@ object BookMemoryJson {
         snapshot.profiles.forEach { profiles.put(encodeProfile(it)) }
         root.put("profiles", profiles)
         root.put("relationshipFormsVersion", snapshot.relationshipFormsVersion)
+        root.put("characterNameVersion", snapshot.characterNameVersion)
         return root.toString()
     }
 
@@ -131,7 +136,7 @@ object BookMemoryJson {
             }
             val safeActive = active?.takeIf { id -> profiles.any { it.id == id } }
             val formsVersion = root.optInt("relationshipFormsVersion", 0)
-            BookMemorySnapshot(profiles = profiles, activeBookProfileId = safeActive, relationshipFormsVersion = formsVersion)
+            BookMemorySnapshot(profiles = profiles, activeBookProfileId = safeActive, relationshipFormsVersion = formsVersion, characterNameVersion = root.optInt("characterNameVersion", 0))
         }.getOrNull()
     }
 
@@ -179,7 +184,8 @@ object BookMemoryJson {
                     .put("updatedAtMs", note.updatedAtMs.coerceAtLeast(0L))
                     .put("appearance", note.appearance)
                 .put("pronunciation", note.pronunciation)
-                .put("pronunciationUserEdited", note.pronunciationUserEdited),
+                .put("pronunciationUserEdited", note.pronunciationUserEdited)
+                    .put("aliases", JSONArray(note.aliases)),
             )
         }
         val relationships = JSONArray()
@@ -288,6 +294,9 @@ object BookMemoryJson {
                         appearance = item.optString("appearance").trim().take(BookMemoryLimits.MAX_APPEARANCE_CHARS),
                         pronunciation = pronunciationOf(item),
                         pronunciationUserEdited = item.optBoolean("pronunciationUserEdited", false),
+                        aliases = item.optJSONArray("aliases")?.let { arr ->
+                            buildList { for (i in 0 until arr.length()) arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let { add(it) } }
+                        }.orEmpty(),
                     ),
                 )
             }
@@ -375,6 +384,7 @@ object BookMemoryMerger {
         maxGlossaryTerms: Int = BookMemoryLimits.DEFAULT_MAX_GLOSSARY,
         sourceText: String = "",
         maxRelationships: Int = RelationshipRules.DEFAULT_MAX_RELATIONSHIPS,
+        targetLanguage: String = "vi",
     ): BookProfile {
         val nextPage = profile.pagesProcessed + 1
         val glossary = mergeGlossary(
@@ -406,7 +416,7 @@ object BookMemoryMerger {
             update.rollingSummary.isNotBlank() -> update.rollingSummary.trim()
             else -> profile.rollingSummary
         }
-        return profile.copy(
+        val mergedProfile = profile.copy(
             glossary = glossary,
             charactersAndAddress = characters,
             relationships = relationships,
@@ -414,6 +424,15 @@ object BookMemoryMerger {
             rollingSummary = summary,
             pagesProcessed = profile.pagesProcessed + 1,
             updatedAtMs = nowMs,
+        )
+        // v68: proper target names, and no nicknames inside address style or relationships.
+        return mergedProfile.copy(
+            charactersAndAddress = mergedProfile.charactersAndAddress.map {
+                CharacterNamePolicy.cleanCharacter(it, targetLanguage, sourceText)
+            },
+            relationships = mergedProfile.relationships.map {
+                CharacterNamePolicy.cleanRelationship(it, sourceText)
+            },
         )
     }
 
@@ -809,7 +828,11 @@ object BookMemoryPrompt {
                 append(note.targetName)
                 if (note.addressStyle.isNotBlank()) {
                     append("; ")
-                    append(note.addressStyle)
+                    append(CharacterNamePolicy.cleanAddressText(note.addressStyle).text)
+                }
+                if (note.aliases.isNotEmpty()) {
+                    append("; aliases in source: ")
+                    append(note.aliases.joinToString(", "))
                 }
                 append('\n')
             }
@@ -843,7 +866,11 @@ object BookMemoryPrompt {
             append(note.targetName)
             if (note.addressStyle.isNotBlank()) {
                 append("; ")
-                append(note.addressStyle)
+                append(CharacterNamePolicy.cleanAddressText(note.addressStyle).text)
+            }
+            if (note.aliases.isNotEmpty()) {
+                append("; aliases in source: ")
+                append(note.aliases.joinToString(", "))
             }
             if (note.appearance.isNotBlank()) {
                 append("; looks: ")
@@ -920,6 +947,10 @@ object BookMemoryExtractorPrompt {
             append(targetName)
             append(". ")
             append("When the dialogue, narration, or translation makes it clear, record each character's apparent or relative age or peer group in addressStyle, for example \"same-age peer of X\" or \"elder/teacher\". ")
+            append("targetName must be the character's proper name in ")
+            append(targetName)
+            append(", not the source romanization. For Chinese names translated into Vietnamese, use Sino-Vietnamese: Ye Xinghe -> Diệp Tinh Hà, An Xueyun -> An Tuyết Vân. ")
+            append("addressStyle and relationship text must contain only pronoun, register, age, and relationship hints. Never put names, nicknames, or pet names there. A nickname is allowed only if it literally appears in the source text, and then only in aliases. ")
             append("Do not invent an older, younger, or higher-status relationship without evidence; same-age classmates, friends, and rivals should be recorded as peers. ")
             append("relationshipUpdates is an array of directed pairs actually shown on this page, each with from and to (character names as in characterUpdates), relation (short, e.g. rivals, older brother, teacher, lovers), optional ageOrStatus (e.g. same age, from is older, from is subordinate), fromSelf = the word from uses for \"I/me\" when talking directly to to, and fromCallsTo = the word from uses for \"you\" when talking directly to to, both exactly as used in the ")
             append(targetName)

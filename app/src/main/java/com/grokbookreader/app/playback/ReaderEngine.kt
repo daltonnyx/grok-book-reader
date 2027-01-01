@@ -897,6 +897,7 @@ class ReaderEngine(
                     stream = true,
                     onPartialText = partialSink,
                     onFirstByte = { timing?.markFirstByte() },
+                    onStreamOutcome = { deltas, reason -> timing?.noteStreamOutcome(deltas, reason) },
                 )
             } catch (error: GrokApiException) {
                 ensurePageActive()
@@ -924,6 +925,7 @@ class ReaderEngine(
                     stream = true,
                     onPartialText = partialSink,
                     onFirstByte = { timing?.markFirstByte() },
+                    onStreamOutcome = { deltas, reason -> timing?.noteStreamOutcome(deltas, reason) },
                 )
             }
             usageStatsRepository.recordTranslation(
@@ -978,7 +980,14 @@ class ReaderEngine(
                 val raw = parsed.translations[bubble.id] ?: return@forEach
                 val named0 = com.grokbookreader.app.comic.ComicConsistency.fixNames(bubble.sourceText, raw, knownNames)
                 val guarded = com.grokbookreader.app.comic.ComicConsistency.guardSwappedNames(bubble.sourceText, named0.text, knownNames)
-                val named = guarded.copy(notes = named0.notes + guarded.notes)
+                val restored = com.grokbookreader.app.comic.ComicConsistency.restoreForeignNickname(
+                    bubble.sourceText,
+                    guarded.text,
+                    knownNames,
+                    com.grokbookreader.app.memory.CharacterNamePolicy.leakedNicknames(profileNow),
+                    settings.targetLanguage,
+                )
+                val named = restored.copy(notes = named0.notes + guarded.notes + restored.notes)
                 val speakerInfo = parsed.speakers[bubble.id]
                 val pronounced = com.grokbookreader.app.comic.ComicConsistency.fixPronouns(
                     named.text,
@@ -995,7 +1004,14 @@ class ReaderEngine(
             val fixedExtras = extras.map { extra ->
                 val named0 = com.grokbookreader.app.comic.ComicConsistency.fixNames(extra.source, extra.translation, knownNames)
                 val guarded = com.grokbookreader.app.comic.ComicConsistency.guardSwappedNames(extra.source, named0.text, knownNames)
-                val named = guarded.copy(notes = named0.notes + guarded.notes)
+                val restored = com.grokbookreader.app.comic.ComicConsistency.restoreForeignNickname(
+                    extra.source,
+                    guarded.text,
+                    knownNames,
+                    com.grokbookreader.app.memory.CharacterNamePolicy.leakedNicknames(profileNow),
+                    settings.targetLanguage,
+                )
+                val named = restored.copy(notes = named0.notes + guarded.notes + restored.notes)
                 val pronounced = com.grokbookreader.app.comic.ComicConsistency.fixPronouns(
                     named.text,
                     extra.speaker,

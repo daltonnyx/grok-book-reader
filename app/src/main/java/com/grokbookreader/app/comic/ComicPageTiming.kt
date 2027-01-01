@@ -13,7 +13,18 @@ class ComicPageTiming(private val clock: () -> Long = { SystemClock.elapsedRealt
     private var firstStamp = -1L
     private var lastStamp = -1L
     private var end = -1L
+    /** v68: true only when content deltas were actually received from the stream. */
     var streamed: Boolean = false
+    var streamDeltas: Int = 0
+    var fallbackReason: String? = null
+    var ocrDetail: String = ""
+    var visionEncodeMs: Long = -1
+
+    @Synchronized fun noteStreamOutcome(deltas: Int, reason: String?) {
+        streamDeltas = deltas
+        streamed = deltas > 0
+        if (reason != null) fallbackReason = reason
+    }
     var cached: Boolean = false
 
     private fun since(t: Long): Long = if (t < 0) -1 else t - start
@@ -41,7 +52,13 @@ class ComicPageTiming(private val clock: () -> Long = { SystemClock.elapsedRealt
         append(", last bubble stamped ").append(fmt(since(lastStamp)))
         append(", total ").append(fmt(since(end)))
         if (cached) append(" (cached)")
-        if (streamed) append(" (streamed)")
+        if (ocrDetail.isNotBlank()) append(" [OCR: ").append(ocrDetail).append("]")
+        if (visionEncodeMs >= 0) append(" [vision encode ").append(visionEncodeMs).append(" ms")
+            .append(if (visionEncodeMs >= 0) ", parallel with OCR]" else "]")
+        if (streamed) append(" (streamed")
+        if (streamed && streamDeltas > 0) append(", ").append(streamDeltas).append(" deltas")
+        if (streamed) append(")")
+        fallbackReason?.let { append(" (fallback: ").append(it).append(")") }
     }
 
     fun publish() {

@@ -28,6 +28,8 @@ import com.grokbookreader.app.comic.ComicRect
 import com.grokbookreader.app.comic.ComicTextOrientation
 import com.grokbookreader.app.data.ComicOcrScript
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -107,68 +109,147 @@ class ScreenCaptureManager(private val context: Context) {
         waitForFreshFrameMs: Long = ScreenCaptureSession.DEFAULT_FRESH_FRAME_WAIT_MS,
     ): Bitmap = captureBitmap(waitForFreshFrameMs)
 
+    /** v68: OCR sub-step timings for the last comic page, in ms. */
+    @Volatile
+    var lastComicOcrDetail: String = ""
+        private set
+
+    private val extraRecognizers = mutableMapOf<ComicOcrScript, TextRecognizer>()
+
     suspend fun recognizeComicBlocks(
         bitmap: Bitmap,
         crop: PixelRect,
         script: ComicOcrScript,
     ): List<ComicOcrBlock> = withContext(Dispatchers.Default) {
+        val tStart = android.os.SystemClock.elapsedRealtime()
         val cropped = OcrBitmapLifetime.derive(bitmap, cropBitmap(bitmap, crop))
         try {
             val offsetX = if (cropped === bitmap) 0 else crop.left.coerceAtLeast(0)
             val offsetY = if (cropped === bitmap) 0 else crop.top.coerceAtLeast(0)
-            val fullPass = recognizeComicLines(cropped, script).map { block ->
-                block.copy(bounds = block.bounds.offset(offsetX, offsetY))
-            }
-            if (!ComicOcrTiles.shouldTile(cropped.width, cropped.height)) {
-                return@withContext fullPass
-            }
-            val tiled = mutableListOf<ComicOcrBlock>()
-            ComicOcrTiles.leftRightTiles(cropped.width, cropped.height).forEach { tile ->
-                val tileBitmap = Bitmap.createBitmap(
+            // v68: OCR a downscaled copy when the long side is large, then map boxes back.
+            val longSide = maxOf(cropped.width, cropped.height)
+            val scale = if (longSide > OCR_LONG_SIDE_PX) OCR_LONG_SIDE_PX.toFloat() / longSide else 1f
+            val ocrInput = if (scale < 1f) {
+                OcrBitmapLifetime.derive(
                     cropped,
-                    tile.left.coerceIn(0, cropped.width - 1),
-                    tile.top.coerceIn(0, cropped.height - 1),
-                    tile.width.coerceAtLeast(1).coerceAtMost(cropped.width - tile.left.coerceAtLeast(0)),
-                    tile.height.coerceAtLeast(1).coerceAtMost(cropped.height - tile.top.coerceAtLeast(0)),
-                )
-                OcrBitmapLifetime.derive(cropped, tileBitmap)
-                val scaled = if (tile.scale != 1f) {
                     Bitmap.createScaledBitmap(
-                        tileBitmap,
-                        (tileBitmap.width * tile.scale).toInt().coerceAtLeast(1),
-                        (tileBitmap.height * tile.scale).toInt().coerceAtLeast(1),
+                        cropped,
+                        (cropped.width * scale).toInt().coerceAtLeast(1),
+                        (cropped.height * scale).toInt().coerceAtLeast(1),
                         true,
-                    )
-                } else {
-                    tileBitmap
-                }
-                OcrBitmapLifetime.derive(tileBitmap, scaled)
-                try {
-                    ensureActive()
-                    recognizeComicLines(scaled, script).forEach { block ->
-                        val mapped = ComicOcrTiles.mapBoxToCrop(block.bounds, tile)
-                        tiled += block.copy(bounds = mapped.offset(offsetX, offsetY))
-                    }
-                } finally {
-                    if (scaled !== tileBitmap) OcrBitmapLifetime.recycle(scaled)
-                    if (tileBitmap !== cropped) OcrBitmapLifetime.recycle(tileBitmap)
-                }
+                    ),
+                )
+            } else {
+                cropped
             }
-            ComicOcrMerger.merge(fullPass, tiled)
+            val tPrepared = android.os.SystemClock.elapsedRealtime()
+            // Tiling decision stays based on the original crop size so detection behavior is unchanged.
+            val tile = ComicOcrTiles.shouldTile(cropped.width, cropped.height)
+            try {
+                coroutineScope {
+                    var fullMs = 0L
+                    var tilesMs = 0L
+                    val fullJob = async {
+                        val t = android.os.SystemClock.elapsedRealtime()
+                        val blocks = recognizeComicLines(ocrInput, script, extra = false)
+                        fullMs = android.os.SystemClock.elapsedRealtime() - t
+                        blocks
+                    }
+                    val tilesJob = if (!tile) null else async {
+                        val t = android.os.SystemClock.elapsedRealtime()
+                        val out = mutableListOf<ComicOcrBlock>()
+                        val tiles = ComicOcrTiles.leftRightTiles(ocrInput.width, ocrInput.height)
+                        // Left and right tiles run together on the extra recognizer, in parallel with the full pass.
+                        val jobs = tiles.mapIndexed { index, tileRect ->
+                            async {
+                                val tileBitmap = Bitmap.createBitmap(
+                                    ocrInput,
+                                    tileRect.left.coerceIn(0, ocrInput.width - 1),
+                                    tileRect.top.coerceIn(0, ocrInput.height - 1),
+                                    tileRect.width.coerceAtLeast(1).coerceAtMost(ocrInput.width - tileRect.left.coerceAtLeast(0)),
+                                    tileRect.height.coerceAtLeast(1).coerceAtMost(ocrInput.height - tileRect.top.coerceAtLeast(0)),
+                                )
+                                OcrBitmapLifetime.derive(ocrInput, tileBitmap)
+                                val scaled = if (tileRect.scale != 1f) {
+                                    Bitmap.createScaledBitmap(
+                                        tileBitmap,
+                                        (tileBitmap.width * tileRect.scale).toInt().coerceAtLeast(1),
+                                        (tileBitmap.height * tileRect.scale).toInt().coerceAtLeast(1),
+                                        true,
+                                    )
+                                } else {
+                                    tileBitmap
+                                }
+                                OcrBitmapLifetime.derive(tileBitmap, scaled)
+                                try {
+                                    ensureActive()
+                                    recognizeComicLines(scaled, script, extra = true).map { block ->
+                                        // Tile boxes are in the (possibly upscaled) tile; map to the OCR input, then to the crop.
+                                        val inTile = ComicOcrTiles.mapBoxToCrop(block.bounds, tileRect)
+                                        block.copy(bounds = scaleRect(inTile, 1f / scale))
+                                    }
+                                } finally {
+                                    if (scaled !== tileBitmap) OcrBitmapLifetime.recycle(scaled)
+                                    if (tileBitmap !== ocrInput) OcrBitmapLifetime.recycle(tileBitmap)
+                                }
+                            }
+                        }
+                        jobs.forEach { out += it.await() }
+                        tilesMs = android.os.SystemClock.elapsedRealtime() - t
+                        out
+                    }
+                    val fullPass = fullJob.await().map { block ->
+                        block.copy(bounds = scaleRect(block.bounds, 1f / scale).offset(offsetX, offsetY))
+                    }
+                    val tiled = tilesJob?.await()?.map { it.copy(bounds = it.bounds.offset(offsetX, offsetY)) } ?: emptyList()
+                    val merged = if (tilesJob == null) fullPass else ComicOcrMerger.merge(fullPass, tiled)
+                    lastComicOcrDetail = "input " + cropped.width + "x" + cropped.height +
+                        (if (scale < 1f) " -> " + ocrInput.width + "x" + ocrInput.height else "") +
+                        ", prepare " + (tPrepared - tStart) + " ms, full pass " + fullMs + " ms" +
+                        (if (tile) ", tiles " + tilesMs + " ms (parallel)" else ", no tiles") +
+                        ", total " + (android.os.SystemClock.elapsedRealtime() - tStart) + " ms"
+                    merged
+                }
+            } finally {
+                if (ocrInput !== cropped) OcrBitmapLifetime.recycle(ocrInput)
+            }
         } finally {
             if (cropped !== bitmap) OcrBitmapLifetime.recycle(cropped)
+        }
+    }
+
+    private fun scaleRect(box: ComicRect, factor: Float): ComicRect {
+        if (factor == 1f) return box
+        return ComicRect(
+            left = (box.left * factor).toInt(),
+            top = (box.top * factor).toInt(),
+            right = (box.right * factor).toInt(),
+            bottom = (box.bottom * factor).toInt(),
+        )
+    }
+
+    /** v68: loads the configured OCR model ahead of the first comic page. */
+    fun warmComicRecognizer(script: ComicOcrScript) {
+        runCatching {
+            val tiny = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+            recognizerFor(script).process(InputImage.fromBitmap(tiny, 0))
+                .addOnCompleteListener(java.util.concurrent.Executor { it.run() }) { runCatching { tiny.recycle() } }
+            val extraTiny = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+            extraRecognizerFor(script).process(InputImage.fromBitmap(extraTiny, 0))
+                .addOnCompleteListener(java.util.concurrent.Executor { it.run() }) { runCatching { extraTiny.recycle() } }
         }
     }
 
     private suspend fun recognizeComicLines(
         bitmap: Bitmap,
         script: ComicOcrScript,
+        extra: Boolean = false,
     ): List<ComicOcrBlock> {
         val image = InputImage.fromBitmap(bitmap, 0)
         val result = suspendCancellableCoroutine { cont ->
             val lease = OcrBitmapLifetime.begin(bitmap)
             try {
-                recognizerFor(script).process(image)
+                (if (extra) extraRecognizerFor(script) else recognizerFor(script)).process(image)
                     .addOnSuccessListener { text -> if (cont.isActive) cont.resume(text) }
                     .addOnFailureListener { error -> if (cont.isActive) cont.resumeWithException(error) }
                     .addOnCompleteListener(java.util.concurrent.Executor { it.run() }) { OcrBitmapLifetime.end(lease) }
@@ -215,12 +296,32 @@ class ScreenCaptureManager(private val context: Context) {
         return reported
     }
 
+    companion object {
+        /** v68: OCR input is downscaled so its long side is at most this many pixels. */
+        const val OCR_LONG_SIDE_PX = 2000
+    }
+
     fun stopProjection() {
         releaseDisplay()
         mediaProjection?.stop()
         mediaProjection = null
         scriptRecognizers.values.forEach { runCatching { it.close() } }
         scriptRecognizers.clear()
+        synchronized(extraRecognizers) {
+            extraRecognizers.values.forEach { runCatching { it.close() } }
+            extraRecognizers.clear()
+        }
+    }
+
+    private fun newRecognizer(script: ComicOcrScript): TextRecognizer = when (script) {
+        ComicOcrScript.JAPANESE -> TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+        ComicOcrScript.CHINESE -> TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+        ComicOcrScript.KOREAN -> TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
+        ComicOcrScript.LATIN, ComicOcrScript.AUTO -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
+
+    private fun extraRecognizerFor(script: ComicOcrScript): TextRecognizer = synchronized(extraRecognizers) {
+        extraRecognizers.getOrPut(script) { newRecognizer(script) }
     }
 
     private fun recognizerFor(script: ComicOcrScript): TextRecognizer {

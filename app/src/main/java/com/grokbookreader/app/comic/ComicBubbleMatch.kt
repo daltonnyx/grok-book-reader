@@ -96,6 +96,11 @@ object ComicBubbleMatch {
             val shorter = minOf(e.length, o.length)
             return if (shorter >= 8) 0.95 else 0.5 + 0.05 * shorter
         }
+        // v68: a partial src contained in the OCR text, or OCR text contained in src
+        // (for example OCR truncated the bubble), still identifies the box.
+        if ((o.contains(e) || e.contains(o)) && minOf(e.length, o.length) >= 6) {
+            return if (minOf(e.length, o.length) >= 8) 0.9 else 0.8
+        }
         val dist = levenshtein(e, o.take(maxOf(e.length, 1) + 4))
         return (1.0 - dist.toDouble() / maxOf(e.length, o.length)).coerceIn(0.0, 1.0)
     }
@@ -202,6 +207,28 @@ object ComicBubbleMatch {
         return resolved.takeIf { it >= 0 }
     }
 
+    /**
+     * v68: true only when [echo] clearly belongs to none of the local bubbles.
+     * A partial echo, a shared word, or a truncated OCR text is ambiguous, not "nowhere".
+     */
+    private fun clearlyBelongsNowhere(echo: String, bubbles: List<ComicBubble>): Boolean {
+        val e = normalize(echo)
+        if (e.length < 6) return false
+        val echoWords = echo.lowercase(Locale.ROOT).split(Regex("""[^\p{L}\p{N}]+""")).filter { it.length >= 3 }
+        for (b in bubbles) {
+            val o = normalize(b.sourceText)
+            if (o.isEmpty()) continue
+            if (similarity(echo, b.sourceText) >= 0.5) return false
+            if (o.contains(e) || e.contains(o)) return false
+            val ocrWords = b.sourceText.lowercase(Locale.ROOT).split(Regex("""[^\p{L}\p{N}]+""")).filter { it.length >= 3 }
+            if (echoWords.any { w -> w.length >= 4 && ocrWords.any { it == w } }) return false
+            // Truncated OCR: a short local text that is a prefix of the echo, or vice versa.
+            val shorter = minOf(e.length, o.length)
+            if (shorter >= 4 && (e.startsWith(o.take(shorter)) || o.startsWith(e.take(shorter))) && shorter >= minOf(4, o.length)) return false
+        }
+        return true
+    }
+
     fun reconcile(bubbles: List<ComicBubble>, items: List<Item>): Outcome {
         val notes = mutableListOf<String>()
         val byId = bubbles.associateBy { it.id }
@@ -222,10 +249,10 @@ object ComicBubbleMatch {
             var target = claimed.id
             if (item.echo.isNotBlank()) {
                 val own = similarity(item.echo, claimed.sourceText)
-                // v66: the echoed source matches no local box at all, so this item belongs to a bubble
-                // that has no local box (e.g. missed by OCR or filtered). Never stamp it on another box.
+                // v68: keep the translation on its own id when the src match is ambiguous, partial,
+                // or the OCR text was truncated. Skip only when src clearly belongs to no local bubble.
                 val bestAny = bubbles.maxOf { similarity(item.echo, it.sourceText) }
-                if (own < 0.5 && bestAny < 0.5 && normalize(item.echo).length >= 6) {
+                if (own < 0.5 && bestAny < 0.5 && clearlyBelongsNowhere(item.echo, bubbles)) {
                     notes += "skipped translation whose src matches no local box (echo \"" + item.echo.take(SNIPPET_CHARS) + "\")"
                     return@forEach
                 }

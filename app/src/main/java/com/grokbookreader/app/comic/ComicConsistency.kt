@@ -91,7 +91,76 @@ object ComicConsistency {
     }
 
     private fun mentions(text: String, name: KnownName): Boolean =
-        name.spellings.any { GlossaryTermMatcher.appearsIn(text, it) } || GlossaryTermMatcher.appearsIn(text, name.expected)
+        name.spellings.any { GlossaryTermMatcher.appearsIn(text, it) } ||
+            GlossaryTermMatcher.appearsIn(text, name.expected) ||
+            sinoVietnameseMention(text, name)
+
+    /**
+     * v68: Vietnamese translations often render Chinese names in Sino-Vietnamese
+     * (YE XINGHE -> Diệp Tinh Hà, LIN -> Lâm). Those are the same name, not a mismatch.
+     */
+    private fun sinoVietnameseMention(text: String, name: KnownName): Boolean {
+        val forms = (name.spellings + listOf(name.canonical, name.expected)).distinct()
+        val foldedText = " " + fold(text) + " "
+        for (form in forms) {
+            val rendered = sinoVietnamese(form)
+            if (rendered == null) continue
+            if (rendered.isNotBlank() && foldedText.contains(" " + rendered + " ")) return true
+        }
+        // Titles translated rather than kept: Master -> sư phụ.
+        val canon = fold(name.canonical)
+        val titleForms = titleTranslations[canon].orEmpty()
+        if (titleForms.any { foldedText.contains(" " + it + " ") }) return true
+        return false
+    }
+
+    private val titleTranslations = mapOf(
+        "master" to listOf("su phu", "su ton", "chu nhan", "lao su"),
+        "clan" to listOf("gia", "toc", "gia toc"),
+    )
+
+    private fun sinoVietnamese(name: String): String? {
+        val words = fold(name).split(" ").filter { it.isNotEmpty() }
+        if (words.isEmpty() || words.size > 4) return null
+        val out = mutableListOf<String>()
+        for (w in words) {
+            val direct = sino[w]
+            if (direct != null) {
+                out += direct
+                continue
+            }
+            // fold() can drop the space inside a name (XINGHE); segment it with the syllable map.
+            val parts = segmentPinyin(w) ?: return null
+            out += parts
+        }
+        return out.joinToString(" ")
+    }
+
+    private fun segmentPinyin(word: String): List<String>? {
+        if (word.isEmpty()) return emptyList()
+        for (len in minOf(6, word.length) downTo 1) {
+            val head = word.substring(0, len)
+            val mapped = sino[head] ?: continue
+            val rest = segmentPinyin(word.substring(len)) ?: continue
+            return listOf(mapped) + rest
+        }
+        return null
+    }
+
+    private val sino = mapOf(
+        "ye" to "diep", "xing" to "tinh", "he" to "ha", "lin" to "lam",
+        "yin" to "am", "chen" to "tran", "wang" to "vuong", "li" to "ly", "zhang" to "truong",
+        "liu" to "luu", "zhao" to "trieu", "sun" to "ton", "zhou" to "chu", "wu" to "ngo",
+        "xu" to "tu", "hu" to "ho", "zhu" to "chu", "gao" to "cao", "luo" to "la",
+        "liang" to "luong", "song" to "tong", "tang" to "duong", "han" to "han", "feng" to "phong",
+        "xiao" to "tieu", "long" to "long", "tian" to "thien", "ming" to "minh", "hua" to "hoa",
+        "yu" to "ngoc", "qing" to "thanh", "bai" to "bach", "jin" to "kim", "mu" to "moc",
+        "shui" to "thuy", "huo" to "hoa", "shan" to "son", "hai" to "hai", "yun" to "van",
+        "fei" to "phi", "lei" to "loi", "jian" to "kiem", "dao" to "dao", "xuan" to "huyen",
+        "mo" to "mac", "gu" to "co", "qin" to "tan", "wei" to "ve", "jiang" to "giang",
+        "shen" to "than", "lu" to "lo", "ding" to "dinh", "ren" to "nham", "yao" to "dieu",
+        "clan" to "gia", "family" to "gia", "an" to "an",
+    )
 
     private fun findOccurrences(text: String, spelling: String): List<IntRange> {
         if (spelling.isBlank()) return emptyList()
@@ -205,7 +274,8 @@ object ComicConsistency {
             .map { fold(it) }.filter { it.isNotEmpty() }.toSet()
         // Source names whose rendering is absent from the translation.
         val missing = tokens.filterIndexed { i, t ->
-            !GlossaryTermMatcher.appearsIn(translation, sourceRenderings[i]) && !GlossaryTermMatcher.appearsIn(translation, t)
+            !GlossaryTermMatcher.appearsIn(translation, sourceRenderings[i]) && !GlossaryTermMatcher.appearsIn(translation, t) &&
+                (sinoVietnamese(t)?.let { sv -> !(" " + fold(translation) + " ").contains(" " + sv + " ") } ?: true)
         }
         if (missing.isEmpty()) return Fix(translation, emptyList())
         val foreign = names.filter { it.isCharacter }.filter { n ->
@@ -230,6 +300,84 @@ object ComicConsistency {
             return Fix(sb.toString(), listOf("swapped name " + foreign.joinToString { it.canonical } + " restored to " + missing.joinToString { rendering(it) }))
         }
         return Fix(translation, listOf("name mismatch: source names " + missing.joinToString() + "; translation uses " + foreign.joinToString { it.canonical }))
+    }
+
+    /**
+     * v68: the source bubble names character X, but the translation uses a nickname that is not
+     * X's rendering (for example "Hành Hạ" copied from an address style). Restore X's target name.
+     */
+    fun restoreForeignNickname(
+        source: String,
+        translation: String,
+        names: List<KnownName>,
+        leakedNicknames: List<String>,
+        targetLanguage: String,
+    ): Fix {
+        if (source.isBlank() || translation.isBlank()) return Fix(translation, emptyList())
+        val named = names.filter { n -> n.spellings.any { GlossaryTermMatcher.appearsIn(source, it) } || GlossaryTermMatcher.appearsIn(source, n.canonical) }
+        val sourceNames = if (named.isNotEmpty()) named else {
+            sourceNameTokens(source).map { token ->
+                KnownName(token, listOf(token), token, true)
+            }
+        }
+        if (sourceNames.size != 1) return Fix(translation, emptyList())
+        val who = sourceNames.single()
+        if (mentions(translation, who)) return Fix(translation, emptyList())
+        val policy = com.grokbookreader.app.memory.CharacterNamePolicy
+        val expected = who.expected.trim().ifBlank { who.canonical }
+        val rendered = if (policy.isUntranslated(who.canonical, expected) && policy.isVietnamese(targetLanguage)) {
+            policy.sinoVietnameseName(who.canonical) ?: expected
+        } else expected
+        if (rendered.isBlank()) return Fix(translation, emptyList())
+        if ((" " + fold(translation) + " ").contains(" " + fold(rendered) + " ")) return Fix(translation, emptyList())
+
+        // 1. A nickname leaked from address style / relationships.
+        val leak = leakedNicknames.firstOrNull { nick ->
+            nick.isNotBlank() && GlossaryTermMatcher.appearsIn(translation, nick) &&
+                !fold(nick).equals(fold(rendered))
+        }
+        if (leak != null) {
+            val replaced = replaceIgnoreCase(translation, leak, rendered)
+            return Fix(replaced, listOf("nickname \"" + leak + "\" restored to \"" + rendered + "\""))
+        }
+
+        // 2. The whole translation is a short name-like phrase that is not X's rendering.
+        val stripped = translation.trim().trimEnd('!', '?', '.', '…', ',')
+        val words = stripped.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val nameLike = words.size in 1..3 && words.all { it.first().isUpperCase() }
+        val sourceIsName = fold(source).replace(" ", "").contains(fold(who.canonical).replace(" ", "")) &&
+            sourceNameTokens(source).isNotEmpty() && words(source) <= 4
+        if (nameLike && sourceIsName && !fold(stripped).equals(fold(rendered))) {
+            val suffix = translation.trim().removePrefix(stripped)
+            return Fix(rendered + suffix, listOf("name \"" + stripped + "\" restored to \"" + rendered + "\""))
+        }
+
+        // 3. A capitalized two- or three-word phrase inside the translation that is not X's rendering
+        // and is not a sentence-initial ordinary word. Only when the source bubble names X.
+        val phrase = Regex("\\b(\\p{Lu}\\p{Ll}+(?:\\s+\\p{Lu}\\p{Ll}+){1,2})\\b").findAll(translation)
+            .map { it.value }
+            .firstOrNull { candidate ->
+                val f = fold(candidate)
+                f != fold(rendered) && !f.equals(fold(who.canonical)) &&
+                    candidate.split(Regex("\\s+")).none { fold(it) in ordinaryCapitalized }
+            }
+        if (phrase != null && sourceNames.isNotEmpty()) {
+            val replaced = translation.replace(phrase, rendered)
+            return Fix(replaced, listOf("name \"" + phrase + "\" restored to \"" + rendered + "\""))
+        }
+        return Fix(translation, emptyList())
+    }
+
+    private val ordinaryCapitalized = setOf(
+        "cau", "toi", "anh", "chi", "em", "ta", "nguoi", "sao", "dung", "khong", "duoc",
+    )
+
+    private fun words(text: String): Int = text.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+
+    private fun replaceIgnoreCase(text: String, needle: String, replacement: String): String {
+        val idx = text.indexOf(needle, ignoreCase = true)
+        if (idx < 0) return text
+        return text.substring(0, idx) + replacement + text.substring(idx + needle.length)
     }
 
     enum class Seniority { YOUNGER_TO_OLDER, OLDER_TO_YOUNGER, PEER, HOSTILE, UNKNOWN }

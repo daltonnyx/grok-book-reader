@@ -60,6 +60,7 @@ import com.grokbookreader.app.playback.PrefetchReturn
 import com.grokbookreader.app.playback.PrefetchTrigger
 import com.grokbookreader.app.playback.PrefetchedPage
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import com.grokbookreader.app.playback.ReaderEngine
 import com.grokbookreader.app.playback.isPageCancellation
 import com.grokbookreader.app.playback.ReaderPhase
@@ -1286,6 +1287,12 @@ class OverlayService : Service() {
 
     private fun beginComicSession() {
         warmApiConnection()
+        // v68: load the comic OCR model before the first page.
+        scope.launch(Dispatchers.Default) {
+            runCatching {
+                captureManager.warmComicRecognizer((application as GrokBookReaderApp).settingsRepository.current().resolvedComicOcrScript())
+            }
+        }
         comicSessionActive = true
         val foreground = ReaderAccessibilityService.instance?.foregroundPackage()
         if (!ComicAutoTurnFilter.isIgnoredPackage(foreground, packageName)) {
@@ -1784,17 +1791,48 @@ class OverlayService : Service() {
             if (error is kotlinx.coroutines.CancellationException) throw error
             return
         }
+        var visionJobRef: kotlinx.coroutines.Deferred<String>? = null
         try {
             val crop = if (settings.useCustomRegion) {
                 settings.readingRegion().toPixelRect(bitmap.width, bitmap.height)
             } else {
                 PixelRect(0, 0, bitmap.width, bitmap.height)
             }
-            val blocks = captureManager.recognizeComicBlocks(
-                bitmap = bitmap,
-                crop = crop,
-                script = settings.resolvedComicOcrScript(),
-            )
+            // v68: encode the Vision JPEG while OCR runs; the request still waits for OCR because
+            // the prompt lists the OCR bubbles and their ids.
+            val visionStarted = android.os.SystemClock.elapsedRealtime()
+            val visionJob = if (!settings.comicUseVisionContext) null else scope.async(Dispatchers.Default) {
+                val visionBitmap = if (crop.left == 0 && crop.top == 0 &&
+                    crop.right == bitmap.width && crop.bottom == bitmap.height
+                ) {
+                    bitmap
+                } else {
+                    android.graphics.Bitmap.createBitmap(
+                        bitmap,
+                        crop.left,
+                        crop.top,
+                        crop.width.coerceAtLeast(1),
+                        crop.height.coerceAtLeast(1),
+                    )
+                }
+                try {
+                    ComicVisionImage.toDataUri(visionBitmap)
+                } finally {
+                    if (visionBitmap !== bitmap) visionBitmap.recycle()
+                }
+            }
+            val blocks = try {
+                captureManager.recognizeComicBlocks(
+                    bitmap = bitmap,
+                    crop = crop,
+                    script = settings.resolvedComicOcrScript(),
+                )
+            } catch (error: Throwable) {
+                visionJob?.cancel()
+                throw error
+            }
+            visionJobRef = visionJob
+            timing.ocrDetail = captureManager.lastComicOcrDetail
             // v64: drop margin text (watermarks, URLs, scanlator credits, page numbers) outside the page art.
             val artArea = ComicPageArt.detect(bitmap)
             timing.markOcrEnd()
@@ -1892,34 +1930,19 @@ class OverlayService : Service() {
                 )
                 return
             }
-            val visionUri = if (settings.comicUseVisionContext) {
-                withContext(Dispatchers.Default) {
-                    val visionBitmap = if (crop.left == 0 && crop.top == 0 &&
-                        crop.right == bitmap.width && crop.bottom == bitmap.height
-                    ) {
-                        bitmap
-                    } else {
-                        android.graphics.Bitmap.createBitmap(
-                            bitmap,
-                            crop.left,
-                            crop.top,
-                            crop.width.coerceAtLeast(1),
-                            crop.height.coerceAtLeast(1),
-                        )
-                    }
-                    try {
-                        ComicVisionImage.toDataUri(visionBitmap)
-                    } finally {
-                        if (visionBitmap !== bitmap) visionBitmap.recycle()
-                    }
-                }
-            } else {
+            val visionUri = if (visionJob == null) {
                 null
+            } else {
+                try {
+                    visionJob.await()
+                } finally {
+                    timing.visionEncodeMs = android.os.SystemClock.elapsedRealtime() - visionStarted
+                }
             }
             if (generation != comicGeneration) return
             com.grokbookreader.app.playback.ensurePageActive()
             engine.markComicTranslating()
-            timing.streamed = true
+            // v68: "(streamed)" is set only when the stream actually delivered deltas.
             val partialStamps = java.util.concurrent.ConcurrentHashMap<Int, ComicStamp>()
             val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
             val streamDone = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -2099,6 +2122,10 @@ class OverlayService : Service() {
                 }
             }
         } finally {
+            // v68: the parallel Vision encode reads this bitmap; let it finish before recycling.
+            visionJobRef?.let { job ->
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { runCatching { job.join() } }
+            }
             com.grokbookreader.app.capture.OcrBitmapLifetime.recycle(bitmap)
             // A cancelled page must not reveal the overlay while the next page is being captured.
             if (generation == comicGeneration) setOverlayHiddenForCapture(false)

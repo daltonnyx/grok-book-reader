@@ -171,6 +171,7 @@ class BookMemoryRepository(
                     maxGlossaryTerms(),
                     sourceText,
                     maxRelationships(),
+                    targetLanguage(),
                 )
                 updateProfile(profileId) { merged }
                 merged
@@ -189,7 +190,10 @@ class BookMemoryRepository(
     private fun loadOrCreate(): BookMemorySnapshot {
         val decoded = BookMemoryJson.decode(persistence.read())
         if (decoded != null && decoded.profiles.isNotEmpty()) {
-            val migrated = RelationshipFormsMigration.migrate(decoded, targetLanguage())
+            val migrated = CharacterNamePolicy.migrate(
+                RelationshipFormsMigration.migrate(decoded, targetLanguage()),
+                targetLanguage(),
+            )
             if (migrated !== decoded) persistence.write(BookMemoryJson.encode(migrated))
             return migrated
         }

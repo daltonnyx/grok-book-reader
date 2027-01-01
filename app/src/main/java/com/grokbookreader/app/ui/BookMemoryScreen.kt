@@ -28,6 +28,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -677,15 +678,32 @@ private fun GlossaryCastPane(
     val charactersAllSelected = profile.charactersAndAddress.isNotEmpty() &&
         profile.charactersAndAddress.all { it.name in selectedCharacters }
 
+    var glossarySection by remember(profile.id) { mutableStateOf(0) }
     Column(Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilterChip(
+                selected = glossarySection == 0,
+                onClick = { glossarySection = 0 },
+                label = { Text("Terms (" + profile.glossary.size + ")") },
+            )
+            FilterChip(
+                selected = glossarySection == 1,
+                onClick = { glossarySection = 1 },
+                label = { Text("Characters (" + profile.charactersAndAddress.size + ")") },
+            )
+        }
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+          if (glossarySection == 0) {
             item {
                 SectionHeader(
-                    title = "Glossary (${profile.glossary.size} / $glossaryCap)",
+                    title = "Terms (${profile.glossary.size} / $glossaryCap)",
                     showSelect = profile.glossary.isNotEmpty(),
                     allSelected = glossaryAllSelected,
                     onToggleAll = {
@@ -737,6 +755,8 @@ private fun GlossaryCastPane(
                     onDelete = { onDeleteGlossary(entry.sourceTerm) },
                 )
             }
+          }
+          if (glossarySection == 1) {
             item {
                 SectionHeader(
                     title = "Characters (${profile.charactersAndAddress.size})",
@@ -841,6 +861,7 @@ private fun GlossaryCastPane(
                     },
                 )
             }
+          }
         }
         if (selectedCount > 0) {
             Surface(
