@@ -43,3 +43,24 @@ One linear pipeline with one owner per decision. No stage duplicates or override
 - Removed duplicated inline `artArea` clamping in `OverlayService` (previously done separately for OCR bubbles and Vision extras, and then broken by `repairLatinBox`).
 - Replaced nudging in `ComicStampOverlay` (which called `ComicStampLayout.resolveOverlaps` and shifted stamps off source text onto art) with `ComicStampGeometry.resolveOverlapsWithoutMoving`.
 - Unified streaming early stamps (`onPartial`) and final stamps in `OverlayService` through `ComicStampGeometry.buildStamp`, applying the same filters and box geometry in both paths.
+
+## v75: Bubble-first placement for white outlined speech bubbles
+
+Before the v70-v74 geometry runs, each OCR bubble group tries the bubble-first path (`ComicBubbleRegion`, called from `ComicStampGeometry.buildStamp`):
+
+1. **Region detection.** A grid (3 px cells, coarser only if the art frame is huge) marks interior cells: near-white cells, plus dark glyph cells surrounded by near-white cells. The fill starts from several seeds inside the OCR union (union centre, a grid of interior points, and gaps between the group's OCR lines), so a seed on a glyph does not fail. It stops at the dark outline and at the page-art frame. Other OCR boxes inside the same bubble do **not** block the fill (in v72-v74 `detectBubbleInterior` stopped at neighbouring OCR boxes, so a thin left-edge fragment could not grow into a bubble whose other lines were separate groups).
+2. **Leak rejection.** The region is rejected when it runs along the art frame on 2+ sides, when its area is more than 8x the OCR union (40x for a thin fragment whose width is under a third of its height, and never more than 30% of the art frame), or when it does not enclose most of the OCR union.
+3. **Inscribed rectangle.** The largest axis-aligned rectangle inside the region is computed, preferring rectangles that cover the OCR union horizontally, and inset a few pixels from the outline. The stamp box is that rectangle unioned with the OCR union, so the white cover always covers the source text. Neighbouring bubbles outside the region still trim the box, never inside the OCR union.
+4. **Sanity guard.** A candidate narrower than 50% of the OCR union width, or too narrow for `MIN_CHARS_PER_LINE` (4) characters per line, is rejected and the stamp falls back to the v70-v74 path.
+
+Kept on the v70-v74 path: SFX (single short tokens of up to 8 characters), rotated vertical CJK, non-white bubbles, text without a white background, and Vision extras (`allowBubblePath = false`).
+
+**Vision extras and real OCR bubbles.** An extra whose box lands on an OCR bubble is never stamped as a second stamp. If that OCR bubble has no translation, the extra's translation is placed on the OCR bubble instead.
+
+**Debug overlay.** Settings > "Debug overlay" (default off) draws OCR line boxes (orange), group unions (blue), detected bubble regions (green), inscribed rectangles (pink), and the path label of each stamp (`bubble`, `fallback`, `extra`).
+
+The stamp cache prefix is `v75`, so stamps placed by older versions are recomputed.
+
+### Reported case: Star Martial God 7/10
+
+The thin vertical stamp ("Bây giờ hành động…", about 35 px wide) sits on the left edge of the big bubble while the English stays visible. Its text does not match the bubble translation the model returns for this page ("QUÁ NGUY HIỂM ĐỂ HÀNH ĐỘNG…"), and the slim v73+ reply has no speaker field that could be drawn. The most consistent explanation is a thin box on the bubble's left edge (a left-edge fragment group or a misplaced extra) that received a translation, while the main OCR group of the bubble was not stamped. The v72 expansion could not grow it because `detectBubbleInterior` stops at neighbouring OCR boxes and because the growth is bounded by them. Bubble-first placement grows such a fragment into the confirmed bubble; an extra that lands on an untranslated OCR bubble is moved onto that bubble.

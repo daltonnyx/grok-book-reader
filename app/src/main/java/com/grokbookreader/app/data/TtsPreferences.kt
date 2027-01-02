@@ -16,6 +16,7 @@ object TtsPreferences {
     private const val PAUSES = "tts_natural_pauses"
     private const val SCENE = "use_scene_context"
     private const val AUTO_FIX_PRONOUNS = "auto_fix_pronouns_v74"
+    private const val DEBUG_OVERLAY = "debug_overlay_v75"
 
     fun read(prefs: SharedPreferences, base: AppSettings): AppSettings = ReaderSettings.sanitize(
         base.copy(
@@ -29,6 +30,7 @@ object TtsPreferences {
             naturalPauses = prefs.getBoolean(PAUSES, true),
             useSceneContext = prefs.getBoolean(SCENE, true),
             autoFixPronouns = prefs.getBoolean(AUTO_FIX_PRONOUNS, false),
+            debugOverlay = prefs.getBoolean(DEBUG_OVERLAY, false),
         ),
     )
 
@@ -41,4 +43,5 @@ object TtsPreferences {
             .putBoolean(PAUSES, settings.naturalPauses)
             .putBoolean(SCENE, settings.useSceneContext)
             .putBoolean(AUTO_FIX_PRONOUNS, settings.autoFixPronouns)
+            .putBoolean(DEBUG_OVERLAY, settings.debugOverlay)
 }

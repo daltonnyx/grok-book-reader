@@ -20,6 +20,29 @@ class ComicStampOverlayView(context: Context) : View(context) {
     private var stamps: List<ComicStamp> = emptyList()
     private var stampsVisible: Boolean = true
     private var backgroundOpacity: Float = 1.0f
+    /** v75: debug overlay (Settings > Debug overlay, default off). */
+    private var debugEnabled: Boolean = false
+    private var debugLineBoxes: List<com.grokbookreader.app.comic.ComicRect> = emptyList()
+    private var debugGroupUnions: List<com.grokbookreader.app.comic.ComicRect> = emptyList()
+    private val debugStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+    }
+    private val debugText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 26f
+        isFakeBoldText = true
+    }
+
+    fun setDebugOverlay(
+        enabled: Boolean,
+        lineBoxes: List<com.grokbookreader.app.comic.ComicRect> = debugLineBoxes,
+        groupUnions: List<com.grokbookreader.app.comic.ComicRect> = debugGroupUnions,
+    ) {
+        debugEnabled = enabled
+        debugLineBoxes = lineBoxes
+        debugGroupUnions = groupUnions
+        invalidate()
+    }
     private val screenLocation = IntArray(2)
 
     fun setStamps(next: List<ComicStamp>) {
@@ -44,9 +67,40 @@ class ComicStampOverlayView(context: Context) : View(context) {
         invalidate()
     }
 
+    private fun drawDebug(
+        canvas: Canvas,
+        boxes: List<com.grokbookreader.app.comic.ComicRect>,
+        color: Int,
+    ) {
+        debugStroke.color = color
+        boxes.forEach { b ->
+            val v = ComicStampLayout.toViewCoords(b, screenLocation[0], screenLocation[1])
+            canvas.drawRect(v.left.toFloat(), v.top.toFloat(), v.right.toFloat(), v.bottom.toFloat(), debugStroke)
+        }
+    }
+
+    private fun drawDebugOverlay(canvas: Canvas) {
+        if (!debugEnabled) return
+        getLocationOnScreen(screenLocation)
+        drawDebug(canvas, debugLineBoxes, 0xFFFF9800.toInt()) // OCR lines: orange
+        drawDebug(canvas, debugGroupUnions, 0xFF2196F3.toInt()) // group unions: blue
+        stamps.forEach { stamp ->
+            stamp.bubbleRegionPx?.let { drawDebug(canvas, listOf(it), 0xFF4CAF50.toInt()) } // region: green
+            stamp.inscribedPx?.let { drawDebug(canvas, listOf(it), 0xFFE91E63.toInt()) } // inscribed: pink
+            val anchor = stamp.boundsPx
+            val v = ComicStampLayout.toViewCoords(anchor, screenLocation[0], screenLocation[1])
+            val label = stamp.placementPath.ifBlank { "legacy" }
+            debugText.color = 0xFFD50000.toInt()
+            canvas.drawText(label, v.left.toFloat(), (v.top - 4).coerceAtLeast(24).toFloat(), debugText)
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (!stampsVisible) return
+        if (!stampsVisible) {
+            drawDebugOverlay(canvas)
+            return
+        }
         val density = resources.displayMetrics.density
         val padH = (ComicStampLayout.COVER_PAD_H_DP * density).toInt().coerceAtLeast(8)
         val padV = (ComicStampLayout.COVER_PAD_V_DP * density).toInt().coerceAtLeast(6)
@@ -115,6 +169,7 @@ class ComicStampOverlayView(context: Context) : View(context) {
                 canvas.restore()
             }
         }
+        drawDebugOverlay(canvas)
     }
 
     private fun drawStamp(

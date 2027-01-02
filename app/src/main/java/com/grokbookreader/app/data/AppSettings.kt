@@ -79,6 +79,8 @@ data class AppSettings(
     val backgroundBatchSize: Int = 3,
     /** v74: local post-translation pronoun rewrites. Off by default, including upgrades. */
     val autoFixPronouns: Boolean = false,
+    /** v75: draw OCR lines, group unions, bubble regions and placement path. */
+    val debugOverlay: Boolean = false,
 ) {
     fun effectiveVoiceId(): String = customVoiceId.trim().ifBlank { voiceId }
 

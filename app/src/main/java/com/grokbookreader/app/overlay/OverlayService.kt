@@ -160,6 +160,7 @@ class OverlayService : Service() {
         scope.launch {
             app.settingsRepository.settings.collect { settings ->
                 stampView?.setBackgroundOpacity(settings.comicBubbleOpacity)
+                stampView?.setDebugOverlay(settings.debugOverlay)
             }
         }
         engine.setAutoNext(app.settingsRepository.current().autoTurnPage)
@@ -1855,6 +1856,9 @@ class OverlayService : Service() {
                 )
             }
             timing.groupMs = android.os.SystemClock.elapsedRealtime() - tGroup0
+            if (settings.debugOverlay) {
+                stampView?.setDebugOverlay(true, bubbles.flatMap { it.lineBoxesPx }, bubbles.map { it.boundsPx })
+            }
             val stampDensity = resources.displayMetrics.density
             if (generation != comicGeneration) return
             com.grokbookreader.app.playback.ensurePageActive()
@@ -1985,6 +1989,7 @@ class OverlayService : Service() {
                                 artArea = artArea,
                                 neighborBounds = neighbors,
                                 density = stampDensity,
+                                lineBoxes = bubble.lineBoxesPx,
                             ) ?: return@forEach
                             partialStamps[id] = stamp
                             added = true
@@ -2029,13 +2034,50 @@ class OverlayService : Service() {
                     artArea = artArea,
                     neighborBounds = neighbors,
                     density = stampDensity,
+                    lineBoxes = bubble.lineBoxesPx,
                     speaker = translation.speakers[bubble.id]?.speaker.orEmpty(),
                     listener = translation.speakers[bubble.id]?.listener.orEmpty(),
                     speakerConfidence = translation.speakers[bubble.id]?.confidence,
                 )
             }.toMutableList()
             var nextId = (bubbles.maxOfOrNull { it.id } ?: 0) + 1
-            ComicVisionExtraMapper.acceptedExtras(
+            // v75: an extra that lands on a real OCR bubble must not become a second stamp.
+            // If that bubble has no translation, the extra's text is given to the OCR bubble.
+            val rescuedTranslations = HashMap<Int, String>()
+            translation.extraBubbles.forEach { extra ->
+                if (extra.translation.isBlank()) return@forEach
+                val bounds = ComicVisionExtraMapper.toFullBitmap(
+                    ComicVisionExtraMapper.toCropPixels(extra.boxNorm, crop.width, crop.height),
+                    crop.left,
+                    crop.top,
+                )
+                val host = bubbles.firstOrNull { b ->
+                    b.boundsPx.intersectionArea(bounds) > 0 ||
+                        b.boundsPx.containsPoint(bounds.centerX, bounds.centerY) ||
+                        bounds.containsPoint(b.boundsPx.centerX, b.boundsPx.centerY)
+                } ?: return@forEach
+                if (stamps.none { it.id == host.id } && host.id !in rescuedTranslations) {
+                    rescuedTranslations[host.id] = extra.translation.trim()
+                }
+            }
+            rescuedTranslations.forEach { (hostId, text) ->
+                val bubble = bubbles.first { it.id == hostId }
+                val stamp = com.grokbookreader.app.comic.ComicStampGeometry.buildStamp(
+                    id = bubble.id,
+                    sourceText = bubble.sourceText,
+                    translatedText = text,
+                    ocrBounds = bubble.boundsPx,
+                    originalLineHeightPx = bubble.originalLineHeightPx,
+                    angleDegrees = bubble.angleDegrees,
+                    bitmap = bitmap,
+                    artArea = artArea,
+                    neighborBounds = bubbles.filter { it.id != bubble.id }.map { it.boundsPx },
+                    density = stampDensity,
+                    lineBoxes = bubble.lineBoxesPx,
+                )
+                if (stamp != null) stamps += stamp
+            }
+            val extraCandidates = ComicVisionExtraMapper.acceptedExtras(
                 extras = translation.extraBubbles,
                 cropLeft = crop.left,
                 cropTop = crop.top,
@@ -2052,6 +2094,21 @@ class OverlayService : Service() {
                     bitmap.height,
                 ) && !(ComicPageArt.isStrongCredit(extra.source) && ComicPageArt.isMarginText(extra.source)) &&
                     (blocks.isEmpty() || blocks.any { block -> bounds.intersectionArea(block.bounds) > 0 })
+            }.filter { (extra, bounds) ->
+                val host = bubbles.firstOrNull { b ->
+                    b.boundsPx.intersectionArea(bounds) > 0 ||
+                        b.boundsPx.containsPoint(bounds.centerX, bounds.centerY) ||
+                        bounds.containsPoint(b.boundsPx.centerX, b.boundsPx.centerY)
+                }
+                if (host == null) {
+                    true
+                } else {
+                    val hostHasStamp = stamps.any { it.id == host.id }
+                    if (!hostHasStamp && host.id !in rescuedTranslations && extra.translation.isNotBlank()) {
+                        rescuedTranslations[host.id] = extra.translation.trim()
+                    }
+                    false
+                }
             }.forEach { (extra, bounds) ->
                 val stamp = com.grokbookreader.app.comic.ComicStampGeometry.buildStamp(
                     id = nextId++,
@@ -2064,6 +2121,7 @@ class OverlayService : Service() {
                     artArea = artArea,
                     neighborBounds = stamps.map { it.boundsPx },
                     density = stampDensity,
+                    allowBubblePath = false,
                     speaker = extra.speaker,
                     listener = extra.listener,
                     speakerConfidence = extra.speakerConfidence,
@@ -2183,6 +2241,7 @@ class OverlayService : Service() {
         view.setBackgroundOpacity(
             (application as GrokBookReaderApp).settingsRepository.current().comicBubbleOpacity,
         )
+        view.setDebugOverlay((application as GrokBookReaderApp).settingsRepository.current().debugOverlay)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,

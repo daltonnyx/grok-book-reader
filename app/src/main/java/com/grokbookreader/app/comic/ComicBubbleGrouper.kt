@@ -22,6 +22,7 @@ object ComicBubbleGrouper {
                 boundsPx = clusterBounds(cluster),
                 originalLineHeightPx = medianGlyphThickness(cluster),
                 angleDegrees = representativeAngle(cluster),
+                lineBoxesPx = cluster.map { it.bounds },
             )
         }
     }

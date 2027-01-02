@@ -446,6 +446,79 @@ object ComicStampGeometry {
     }
 
     /**
+     * v75 bubble-first placement for white outlined speech bubbles.
+     * Returns null when no confirmed bubble region exists or the sanity guard rejects the result,
+     * so the caller falls back to the v70-v74 path (SFX, non-white bubbles, text without background).
+     */
+    private fun bubbleFirstStamp(
+        id: Int,
+        sourceText: String,
+        clean: String,
+        ocrBounds: ComicRect,
+        originalLineHeightPx: Int,
+        angleDegrees: Float,
+        bitmap: Bitmap,
+        artArea: ComicPageArt.ArtArea?,
+        neighborBounds: List<ComicRect>,
+        density: Float,
+        speaker: String,
+        listener: String,
+        speakerConfidence: Double?,
+        lineBoxes: List<ComicRect>,
+    ): ComicStamp? {
+        if (bitmap.isRecycled) return null
+        // Rotated vertical CJK keeps the legacy orientation path.
+        if (allowRotation(sourceText, ocrBounds, angleDegrees)) return null
+        // Short single-token text (SFX such as "Shaa") keeps the legacy path.
+        val compact = sourceText.filter { !it.isWhitespace() }
+        if (compact.length <= 8 && sourceText.trim().none { it.isWhitespace() }) return null
+        val union = clampToArt(ocrBounds, artArea, bitmap.width, bitmap.height)
+        val found = ComicBubbleRegion.detect(
+            bitmap = bitmap,
+            union = union,
+            lineBoxes = lineBoxes,
+            artBounds = artArea?.takeIf { it.detected }?.bounds,
+        )
+        val inscribed = found.inscribed ?: return null
+        if (!found.ok) return null
+        // Cover must include the OCR union (hard floor) and use the inscribed rectangle for text.
+        var box = inscribed.union(union)
+        // Do not extend into neighbouring bubbles that are outside this bubble region.
+        val region = found.region ?: inscribed
+        for (n in neighborBounds) {
+            if (region.mostlyContains(n, 0.6f) || n.mostlyContains(region, 0.9f)) continue
+            if (box.intersectionArea(n) <= 0) continue
+            // Trim only the part that sticks out beyond the OCR union.
+            val trimmed = trimAgainstNeighbors(box, union, listOf(n), gapPx = 2)
+            box = trimmed
+        }
+        box = clampToArt(box, artArea, bitmap.width, bitmap.height)
+        val line = originalLineHeightPx.takeIf { it > 0 }?.toFloat() ?: union.height.toFloat().coerceAtLeast(1f)
+        val cap = ComicStampLayout.fontCapPx(line, density)
+        val absFloor = ComicStampLayout.ABSOLUTE_MIN_FONT_SP * density
+        val font = ComicStampLayout.largestFittingFont(clean, box, absFloor, cap) ?: absFloor
+        if (ComicBubbleRegion.thinStampRejected(box, union, clean, font)) return null
+        val colors = ComicBitmapSampler.colorsFor(bitmap, union)
+        return ComicStamp(
+            id = id,
+            sourceText = sourceText,
+            translatedText = clean,
+            boundsPx = box,
+            backgroundColor = colors.backgroundColor,
+            textColor = colors.textColor,
+            originalLineHeightPx = originalLineHeightPx,
+            angleDegrees = 0f,
+            speaker = speaker,
+            listener = listener,
+            speakerConfidence = speakerConfidence,
+            placementPath = "bubble",
+            ocrUnionPx = union,
+            bubbleRegionPx = found.region,
+            inscribedPx = inscribed,
+        )
+    }
+
+    /**
      * Shared stamp builder called by BOTH streaming early stamps and the final pass in OverlayService.
      * Returns null when the item is non-dialogue (translator note or short voice note).
      */
@@ -463,10 +536,21 @@ object ComicStampGeometry {
         speaker: String = "",
         listener: String = "",
         speakerConfidence: Double? = null,
+        /** v75: OCR line boxes of this group, used to seed between lines. */
+        lineBoxes: List<ComicRect> = emptyList(),
+        /** v75: Vision extras keep the legacy path. */
+        allowBubblePath: Boolean = true,
     ): ComicStamp? {
         val clean = translatedText.trim()
         if (clean.isEmpty()) return null
         if (isTranslatorNote(sourceText) || isVoiceNote(sourceText, clean)) return null
+        if (allowBubblePath) {
+            val bubble = bubbleFirstStamp(
+                id, sourceText, clean, ocrBounds, originalLineHeightPx, angleDegrees,
+                bitmap, artArea, neighborBounds, density, speaker, listener, speakerConfidence, lineBoxes,
+            )
+            if (bubble != null) return bubble
+        }
         val interior = detectBubbleInterior(
             bitmap = bitmap,
             seed = ocrBounds,
@@ -496,6 +580,8 @@ object ComicStampGeometry {
             sourceText = sourceText,
             translatedText = clean,
             boundsPx = placed.box,
+            placementPath = if (allowBubblePath) "fallback" else "extra",
+            ocrUnionPx = placed.coreBox,
             backgroundColor = colors.backgroundColor,
             textColor = colors.textColor,
             originalLineHeightPx = originalLineHeightPx,

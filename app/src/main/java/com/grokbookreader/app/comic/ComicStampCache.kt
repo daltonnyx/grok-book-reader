@@ -289,8 +289,8 @@ class ComicStampCache(
         }
 
         fun fingerprint(bubbles: List<ComicBubble>, autoFixPronouns: Boolean = false): String {
-            // v74: invalidate older stamps and keep each pronoun-setting state separate.
-            val raw = "v74\n" + (if (autoFixPronouns) "pronouns=on\n" else "pronouns=off\n") + bubbles.joinToString("\n") { bubble ->
+            // v75: invalidate older stamps and keep each pronoun-setting state separate.
+            val raw = "v75\n" + (if (autoFixPronouns) "pronouns=on\n" else "pronouns=off\n") + bubbles.joinToString("\n") { bubble ->
                 "${bubble.id}|${bubble.boundsPx.left},${bubble.boundsPx.top},${bubble.boundsPx.right},${bubble.boundsPx.bottom}|${bubble.sourceText}"
             }
             val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))

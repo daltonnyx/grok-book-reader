@@ -185,6 +185,11 @@ fun SettingsScreen(
             checked = settings.autoFixPronouns,
             subtitle = "Rewrite pronouns after translation using relationships and seniority. Off = keep Grok's pronouns.",
         ) { checked -> onSettingsChange { it.copy(autoFixPronouns = checked) } }
+        ToggleRow(
+            label = "Debug overlay",
+            checked = settings.debugOverlay,
+            subtitle = "Draw OCR line boxes, bubble group unions, detected bubble regions, inscribed rectangles, and the placement path of each stamp.",
+        ) { checked -> onSettingsChange { it.copy(debugOverlay = checked) } }
         Text("Voice", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         val pickerVoices = (voices + VoiceInfo.FALLBACK.filter { fallback ->
             voices.none { it.voiceId.equals(fallback.voiceId, ignoreCase = true) }

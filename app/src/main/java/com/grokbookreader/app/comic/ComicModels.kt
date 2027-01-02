@@ -68,6 +68,8 @@ data class ComicBubble(
     val boundsPx: ComicRect,
     val originalLineHeightPx: Int = 0,
     val angleDegrees: Float = 0f,
+    /** v75: OCR line boxes that make up this bubble group (debug overlay and bubble seeds). */
+    val lineBoxesPx: List<ComicRect> = emptyList(),
 )
 
 data class ComicStamp(
@@ -83,6 +85,11 @@ data class ComicStamp(
     val speaker: String = "",
     val listener: String = "",
     val speakerConfidence: Double? = null,
+    /** v75: placement path used (bubble / fallback / legacy / extra) and debug geometry. Not persisted. */
+    val placementPath: String = "",
+    val ocrUnionPx: ComicRect? = null,
+    val bubbleRegionPx: ComicRect? = null,
+    val inscribedPx: ComicRect? = null,
 )
 
 data class ComicBubbleColors(
