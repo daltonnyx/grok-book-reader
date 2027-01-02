@@ -1853,6 +1853,7 @@ class OverlayService : Service() {
                     pageBlocks,
                     settings.comicReadsRightToLeft(),
                     hasBoundaryBetween = ComicBoundaryDetector.checker(bitmap),
+                    hasLongPanelBorder = ComicBoundaryDetector.longPanelChecker(bitmap),
                 )
             }
             timing.groupMs = android.os.SystemClock.elapsedRealtime() - tGroup0
@@ -2025,14 +2026,22 @@ class OverlayService : Service() {
                 hideComicStamps()
                 return
             }
+            val translatedIds = translation.translations.filterValues { it.trim().isNotEmpty() }.keys
+            val (expandedBounds, absorbedIds) = com.grokbookreader.app.comic.ComicBubbleGrouper.expandTranslatedToAdjacent(
+                bubbles,
+                translatedIds,
+                ComicBoundaryDetector.longPanelChecker(bitmap),
+            )
             val stamps = bubbles.mapNotNull { bubble ->
+                if (bubble.id in absorbedIds && bubble.id !in translatedIds) return@mapNotNull null
                 val translated = translation.translations[bubble.id]?.trim().orEmpty()
-                val neighbors = bubbles.filter { it.id != bubble.id }.map { it.boundsPx }
+                val stampBounds = expandedBounds[bubble.id] ?: bubble.boundsPx
+                val neighbors = bubbles.filter { it.id != bubble.id && it.id !in absorbedIds }.map { it.boundsPx }
                 com.grokbookreader.app.comic.ComicStampGeometry.buildStamp(
                     id = bubble.id,
                     sourceText = bubble.sourceText,
                     translatedText = translated,
-                    ocrBounds = bubble.boundsPx,
+                    ocrBounds = stampBounds,
                     originalLineHeightPx = bubble.originalLineHeightPx,
                     angleDegrees = bubble.angleDegrees,
                     bitmap = bitmap,

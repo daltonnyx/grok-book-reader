@@ -10,11 +10,17 @@ object ComicBubbleGrouper {
         blocks: List<ComicOcrBlock>,
         rightToLeft: Boolean,
         hasBoundaryBetween: ((ComicRect, ComicRect) -> Boolean)? = null,
+        hasLongPanelBorder: ((ComicRect, ComicRect) -> Boolean)? = null,
     ): List<ComicBubble> {
         val usable = blocks.filter { isUsable(it) }
         if (usable.isEmpty()) return emptyList()
-        val clusters = mergeThinLatinFragments(
-            absorbEdgeFragments(mergeClusters(usable, hasBoundaryBetween), hasBoundaryBetween),
+        val joined = joinRowFragments(usable, rightToLeft, hasLongPanelBorder, hasBoundaryBetween)
+        val clusters = mergeRowAlignedGroups(
+            mergeThinLatinFragments(
+                absorbEdgeFragments(mergeClusters(joined, hasBoundaryBetween), hasBoundaryBetween),
+            ),
+            hasLongPanelBorder,
+            hasBoundaryBetween,
         )
         val ordered = sortReadingOrder(clusters, rightToLeft)
         return ordered.mapIndexed { index, cluster ->
@@ -293,6 +299,189 @@ object ComicBubbleGrouper {
         val letters = text.filter { it.isLetter() }
         if (letters.isEmpty()) return false
         return letters.none { ComicTextOrientation.isCjk(it) }
+    }
+
+
+    /** v78: join OCR pieces that sit on the same row, including clipped left-edge pieces several characters wide. */
+    private fun joinRowFragments(
+        blocks: List<ComicOcrBlock>,
+        rightToLeft: Boolean,
+        hasLongPanelBorder: ((ComicRect, ComicRect) -> Boolean)?,
+        hasBoundaryBetween: ((ComicRect, ComicRect) -> Boolean)?,
+    ): List<ComicOcrBlock> {
+        val items = blocks.toMutableList()
+        var changed = true
+        while (changed) {
+            changed = false
+            outer@ for (i in items.indices) {
+                for (j in i + 1 until items.size) {
+                    if (!sameRow(items[i], items[j], hasLongPanelBorder, hasBoundaryBetween)) continue
+                    val left = if (items[i].bounds.left <= items[j].bounds.left) items[i] else items[j]
+                    val right = if (left === items[i]) items[j] else items[i]
+                    val text = if (rightToLeft) {
+                        listOf(right.text.trim(), left.text.trim()).filter { it.isNotEmpty() }.joinToString(" ")
+                    } else {
+                        listOf(left.text.trim(), right.text.trim()).filter { it.isNotEmpty() }.joinToString(" ")
+                    }
+                    val merged = ComicOcrBlock(
+                        text = text,
+                        bounds = items[i].bounds.union(items[j].bounds),
+                        angleDegrees = items[i].angleDegrees,
+                    )
+                    items[i] = merged
+                    items.removeAt(j)
+                    changed = true
+                    break@outer
+                }
+            }
+        }
+        return items
+    }
+
+    private fun sameRow(
+        a: ComicOcrBlock,
+        b: ComicOcrBlock,
+        hasLongPanelBorder: ((ComicRect, ComicRect) -> Boolean)?,
+        hasBoundaryBetween: ((ComicRect, ComicRect) -> Boolean)?,
+    ): Boolean {
+        if (ComicBubbleMatch.isFx(a.text, a.bounds) != ComicBubbleMatch.isFx(b.text, b.bounds)) return false
+        if (ComicStampGeometry.isTranslatorNote(a.text) || ComicStampGeometry.isTranslatorNote(b.text)) return false
+        val ha = a.bounds.height.coerceAtLeast(1)
+        val hb = b.bounds.height.coerceAtLeast(1)
+        if (maxOf(ha, hb).toFloat() / minOf(ha, hb) > 1.6f) return false
+        val vOverlap = overlap(a.bounds.top, a.bounds.bottom, b.bounds.top, b.bounds.bottom)
+        if (vOverlap.toFloat() / minOf(ha, hb) < 0.60f) return false
+        val hGap = gap(a.bounds.left, a.bounds.right, b.bounds.left, b.bounds.right)
+        val line = maxOf(ha, hb)
+        if (hGap > (line * 1.5f).toInt().coerceAtLeast(8)) return false
+        // Side-by-side pieces only. Stacked lines are not row fragments.
+        val hOverlap = overlap(a.bounds.left, a.bounds.right, b.bounds.left, b.bounds.right)
+        if (hOverlap > minOf(a.bounds.width, b.bounds.width) * 0.5f) return false
+        if (hasLongPanelBorder != null && hasLongPanelBorder(a.bounds, b.bounds)) return false
+        val partial = minOf(a.bounds.width, b.bounds.width) < maxOf(a.bounds.width, b.bounds.width) * 0.75f
+        if (!partial && hasLongPanelBorder == null && hasBoundaryBetween != null && hasBoundaryBetween(a.bounds, b.bounds)) return false
+        if (!partial && hasLongPanelBorder != null && hasBoundaryBetween != null && hasBoundaryBetween(a.bounds, b.bounds)) {
+            // A bubble outline between two full lines of similar width is a separate bubble.
+            return false
+        }
+        return true
+    }
+
+    /** v78: merge a group whose lines row-align with an adjacent group, regardless of width. */
+    private fun mergeRowAlignedGroups(
+        clusters: List<List<ComicOcrBlock>>,
+        hasLongPanelBorder: ((ComicRect, ComicRect) -> Boolean)?,
+        hasBoundaryBetween: ((ComicRect, ComicRect) -> Boolean)?,
+    ): List<List<ComicOcrBlock>> {
+        if (clusters.size <= 1) return clusters
+        val mutable = clusters.map { it.toMutableList() }.toMutableList()
+        var changed = true
+        while (changed) {
+            changed = false
+            outer@ for (i in mutable.indices) {
+                for (j in i + 1 until mutable.size) {
+                    if (!groupsRowAligned(mutable[i], mutable[j], hasLongPanelBorder, hasBoundaryBetween)) continue
+                    mutable[i].addAll(mutable[j])
+                    mutable.removeAt(j)
+                    changed = true
+                    break@outer
+                }
+            }
+        }
+        return mutable
+    }
+
+    private fun groupsRowAligned(
+        a: List<ComicOcrBlock>,
+        b: List<ComicOcrBlock>,
+        hasLongPanelBorder: ((ComicRect, ComicRect) -> Boolean)?,
+        hasBoundaryBetween: ((ComicRect, ComicRect) -> Boolean)?,
+    ): Boolean {
+        if (a.any { ComicBubbleMatch.isFx(it.text, it.bounds) } != b.any { ComicBubbleMatch.isFx(it.text, it.bounds) }) return false
+        val ab = clusterBounds(a)
+        val bb = clusterBounds(b)
+        val line = maxOf(medianGlyphThickness(a), medianGlyphThickness(b)).coerceAtLeast(1)
+        val hGap = gap(ab.left, ab.right, bb.left, bb.right)
+        if (hGap > (line * 1.5f).toInt().coerceAtLeast(8)) return false
+        val vOverlap = overlap(ab.top, ab.bottom, bb.top, bb.bottom)
+        if (vOverlap <= 0) return false
+        fun alignedFraction(src: List<ComicOcrBlock>, dst: List<ComicOcrBlock>): Float {
+            if (src.isEmpty()) return 0f
+            var hit = 0
+            for (s in src) {
+                val ok = dst.any { d ->
+                    val hs = s.bounds.height.coerceAtLeast(1)
+                    val hd = d.bounds.height.coerceAtLeast(1)
+                    if (maxOf(hs, hd).toFloat() / minOf(hs, hd) > 1.6f) return@any false
+                    val ov = overlap(s.bounds.top, s.bounds.bottom, d.bounds.top, d.bounds.bottom)
+                    ov.toFloat() / minOf(hs, hd) >= 0.50f
+                }
+                if (ok) hit++
+            }
+            return hit.toFloat() / src.size
+        }
+        val frac = maxOf(alignedFraction(a, b), alignedFraction(b, a))
+        if (frac < 0.50f) return false
+        if (hasLongPanelBorder != null && hasLongPanelBorder(ab, bb)) return false
+        val partialSide = minOf(ab.width, bb.width) < maxOf(ab.width, bb.width) * 0.75f
+        if (!partialSide && hasBoundaryBetween != null && hasBoundaryBetween(ab, bb)) return false
+        // Separate bubbles side by side are both wide and sit apart; clipped pieces overlap or nearly touch
+        // the main lines and at least one side is a partial row.
+        val smaller = if (ab.area <= bb.area) ab else bb
+        val larger = if (ab.area <= bb.area) bb else ab
+        val partial = smaller.width < larger.width * 0.75f
+        val overlapX = overlap(ab.left, ab.right, bb.left, bb.right)
+        if (!partial && overlapX <= 0 && hGap > (line * 0.6f).toInt()) return false
+        return true
+    }
+
+
+    /**
+     * v78: if a translated group is adjacent to an untranslated group in the same bubble,
+     * stamp the union so the adjacent group is not left uncovered.
+     * Returns expanded stamp bounds keyed by the translated bubble id, and ids that were absorbed.
+     */
+    fun expandTranslatedToAdjacent(
+        bubbles: List<ComicBubble>,
+        translatedIds: Set<Int>,
+        hasLongPanelBorder: ((ComicRect, ComicRect) -> Boolean)? = null,
+    ): Pair<Map<Int, ComicRect>, Set<Int>> {
+        val bounds = bubbles.associate { it.id to it.boundsPx }.toMutableMap()
+        val absorbed = mutableSetOf<Int>()
+        for (t in bubbles) {
+            if (t.id !in translatedIds) continue
+            var box = bounds[t.id] ?: t.boundsPx
+            for (o in bubbles) {
+                if (o.id == t.id || o.id in translatedIds || o.id in absorbed) continue
+                if (!adjacentSameBubble(box, o.boundsPx, t, o, hasLongPanelBorder)) continue
+                val small = minOf(box.area, o.boundsPx.area).toFloat()
+                val large = maxOf(box.area, o.boundsPx.area).coerceAtLeast(1).toFloat()
+                if (small / large >= 0.40f) continue
+                box = box.union(o.boundsPx)
+                absorbed += o.id
+            }
+            bounds[t.id] = box
+        }
+        return bounds to absorbed
+    }
+
+    private fun adjacentSameBubble(
+        a: ComicRect,
+        b: ComicRect,
+        ba: ComicBubble,
+        bb: ComicBubble,
+        hasLongPanelBorder: ((ComicRect, ComicRect) -> Boolean)?,
+    ): Boolean {
+        val line = maxOf(ba.originalLineHeightPx, bb.originalLineHeightPx, 1)
+        val hGap = gap(a.left, a.right, b.left, b.right)
+        val vGap = gap(a.top, a.bottom, b.top, b.bottom)
+        val vOverlap = overlap(a.top, a.bottom, b.top, b.bottom)
+        val minH = minOf(a.height, b.height).coerceAtLeast(1)
+        val rowAligned = vOverlap.toFloat() / minH >= 0.50f && hGap <= (line * 1.5f).toInt().coerceAtLeast(8)
+        val touches = hGap <= (line * 1.5f).toInt().coerceAtLeast(8) && vGap <= (line * 1.5f).toInt().coerceAtLeast(8)
+        if (!rowAligned && !touches) return false
+        if (hasLongPanelBorder != null && hasLongPanelBorder(a, b)) return false
+        return true
     }
 
     private fun clusterBounds(cluster: List<ComicOcrBlock>): ComicRect =

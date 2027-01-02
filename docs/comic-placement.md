@@ -99,3 +99,15 @@ The user asked to use the original blue OCR box as the stamp and shrink the font
 - If a one-column Latin fragment still survives, it is not stamped, and the debug overlay labels it `skipped`.
 - SFX covers keep the v76 cap: source box plus small padding, growth at most about 1.3x.
 - Debug path labels for OCR stamps are `box`. The cache prefix is `v77`.
+
+## v78: join clipped row pieces with the main bubble
+
+On Star Martial God 3/10 with the debug overlay on, the bottom-right bubble "OH, SO IT'S [BR]OTHER LING..." had a big blue group with no stamp. A small yellow `box` stamp sat on the bubble's left edge, over the partly hidden letters, with tiny font.
+
+Confirmed from the screenshot pixels: the yellow stamp is about x 739–852, y 1529–1725, and the blue group union is about x 771–1149, y 1565–1778. The yellow box overlaps the left side of the blue group and extends left of it. The main English lines stay visible inside the blue box. The left-edge pieces became a separate group that received the translation. v77's thin-fragment merge missed this because those pieces are several characters wide, not a one-column group of single letters.
+
+- Before grouping, OCR lines that overlap vertically by at least 60% of the smaller height, have similar height (ratio at most 1.6), and have a horizontal gap under about 1.5 line heights are joined into one line, left-to-right text in reading order. FX is not joined with speech. A long panel border blocks the join; a short dark clip or bubble outline does not.
+- After grouping, a group whose lines row-align with an adjacent group (at least 50% of its lines vertically overlap lines of that group, gap under 1.5 line heights) is merged into it, regardless of width, unless a long panel border separates them. Two separate side-by-side bubbles are not merged.
+- After translation mapping, if one of two adjacent same-bubble groups is translated and the other is not, and the smaller area is under 40% of the larger, the translation is stamped on the union of both groups.
+- Stamp geometry stays the v77 behaviour: OCR union plus padding, font shrinks to fit down to 7sp, growth at most 1.25x, StaticLayout measuring, clip.
+- The cache prefix is `v78`.

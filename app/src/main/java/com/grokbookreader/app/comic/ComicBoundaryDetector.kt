@@ -170,6 +170,64 @@ object ComicBoundaryDetector {
         return false
     }
 
+
+    /**
+     * v78: true only when a vertical border in the gap continues well above and below the two boxes,
+     * i.e. a long panel border. A short bubble outline, clip, or dark glyph gap does not count.
+     */
+    fun longPanelBorderBetween(
+        a: ComicRect,
+        b: ComicRect,
+        width: Int,
+        height: Int,
+        pixelAt: (Int, Int) -> Int,
+    ): Boolean {
+        if (width <= 0 || height <= 0) return false
+        val leftBox = if (a.left <= b.left) a else b
+        val rightBox = if (a.left <= b.left) b else a
+        val gapStart = leftBox.right
+        val gapEnd = rightBox.left
+        if (gapEnd < gapStart) return false
+        val x0 = gapStart.coerceIn(0, width - 1)
+        val x1 = gapEnd.coerceIn(x0, width - 1)
+        val top = minOf(a.top, b.top)
+        val bottom = maxOf(a.bottom, b.bottom)
+        val line = maxOf(a.height, b.height).coerceAtLeast(8)
+        val extend = (line * 1.6f).toInt().coerceAtLeast(12)
+        fun dark(x: Int, y: Int): Boolean {
+            if (x !in 0 until width || y !in 0 until height) return false
+            return luminance(pixelAt(x, y)) < 90
+        }
+        fun columnDark(x: Int, y0: Int, y1: Int): Boolean {
+            if (y1 < y0) return false
+            var hits = 0
+            var total = 0
+            var y = y0
+            while (y <= y1) {
+                total++
+                if (dark(x, y) || dark(x - 1, y) || dark(x + 1, y)) hits++
+                y += 2
+            }
+            return total > 0 && hits.toFloat() / total >= 0.7f
+        }
+        for (x in x0..x1) {
+            val through = columnDark(x, top, bottom)
+            val above = columnDark(x, (top - extend).coerceAtLeast(0), top - 2)
+            val below = columnDark(x, bottom + 2, (bottom + extend).coerceAtMost(height - 1))
+            if (through && above && below) return true
+        }
+        return false
+    }
+
+    fun longPanelChecker(bitmap: Bitmap): (ComicRect, ComicRect) -> Boolean {
+        val width = bitmap.width
+        val height = bitmap.height
+        return { a, b ->
+            if (bitmap.isRecycled) false
+            else longPanelBorderBetween(a, b, width, height) { x, y -> bitmap.getPixel(x, y) }
+        }
+    }
+
     private fun samplePositions(
         overlapStart: Int,
         overlapEnd: Int,
