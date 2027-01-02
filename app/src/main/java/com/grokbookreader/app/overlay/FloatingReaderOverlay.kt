@@ -94,6 +94,8 @@ fun FloatingReaderOverlay(
     bookMemory: BookMemorySnapshot,
     onSelectBookProfile: (String?) -> Unit,
     onCreateBookProfile: () -> Unit,
+    onRetranslatePage: (() -> Unit)? = null,
+    debugEnabled: Boolean = false,
     comicMode: Boolean = false,
     comicPeeking: Boolean = false,
     translationPaused: Boolean = false,
@@ -115,6 +117,8 @@ fun FloatingReaderOverlay(
     onRenameToDetectedTitle: (com.grokbookreader.app.memory.BookRenameSuggestion) -> Unit = {},
 ) {
     val state by engine.state.collectAsStateWithLifecycle()
+    val debugGlossary by engine.debugGlossary.collectAsStateWithLifecycle()
+    val translateTaps = remember(comicMode) { com.grokbookreader.app.playback.TranslateDoubleTap() }
     val activeProfile = bookMemory.activeProfile()
     var chrome by remember { mutableStateOf(OverlayChromeState()) }
     val measuredContentWidth = remember { intArrayOf(0) }
@@ -234,7 +238,16 @@ fun FloatingReaderOverlay(
                         autoPausedForContext = false,
                     )
                     CompactIconButton(
-                        onClick = onReadingPlayPause,
+                        onClick = {
+                            val now = android.os.SystemClock.uptimeMillis()
+                            val retranslate = onRetranslatePage
+                            if (retranslate != null && translateTaps.isDoubleTap(now)) {
+                                retranslate()
+                            } else {
+                                onReadingPlayPause()
+                                translateTaps.recordSingleTap(now, startedReading = true)
+                            }
+                        },
                         contentDescription = when {
                             !translationPaused && loading -> "Pause reading"
                             showPause -> "Pause"
@@ -266,6 +279,11 @@ fun FloatingReaderOverlay(
                     )
                     CompactIconButton(
                         onClick = {
+                            val now = android.os.SystemClock.uptimeMillis()
+                            val retranslate = onRetranslatePage
+                            if (retranslate != null && translateTaps.isDoubleTap(now)) {
+                                retranslate()
+                            } else {
                             when {
                                 // translationPaused is the effective paused state (manual or auto-paused
                                 // because the reader app/activity was left). Resume via readPage(), which
@@ -274,6 +292,8 @@ fun FloatingReaderOverlay(
                                 comicMode && OverlayChrome.playButtonReadsPage(state.phase) -> onReadPage()
                                 playing || paused -> engine.pauseOrResume()
                                 OverlayChrome.playButtonReadsPage(state.phase) -> onReadPage()
+                            }
+                            translateTaps.recordSingleTap(now, startedReading = true)
                             }
                         },
                         contentDescription = when {
@@ -396,6 +416,35 @@ fun FloatingReaderOverlay(
                 },
                 error = !translationPaused && state.phase == ReaderPhase.ERROR,
             )
+        }
+
+        if (debugEnabled) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xE612232E),
+                modifier = Modifier.widthIn(max = 280.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 160.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = "Debug: mandatory glossary for this page",
+                        color = Gold,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (debugGlossary.isEmpty()) {
+                        Text(text = "None", color = Color(0xFFD5E4EA), fontSize = 11.sp)
+                    } else {
+                        debugGlossary.forEach { entry ->
+                            Text(text = entry, color = Color(0xFFD5E4EA), fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
         }
 
         if (bookChangePrompt != null && !chrome.minimized) {

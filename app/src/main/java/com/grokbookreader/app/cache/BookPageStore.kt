@@ -70,6 +70,29 @@ class BookPageStore(
         return CachedPageMatch(page = page, audioReady = audioReady(bookId, page, ttsVoice) && (audioCacheKey == null || page.audioCacheKey == audioCacheKey))
     }
 
+    /** v79: delete every saved translation of these source texts in [targetLanguage]. */
+    @Synchronized
+    fun invalidatePages(bookId: String, sourceTexts: List<String>, targetLanguage: String): Int {
+        val bucket = bucketId(bookId)
+        val hashes = sourceTexts.filter { it.isNotBlank() }
+            .map { contentHash(TextChunker.normalize(it)) }
+            .toSet()
+        if (hashes.isEmpty()) return 0
+        val existing = readPages(bucket)
+        val removed = existing.filter { it.contentHash in hashes && it.targetLanguage == targetLanguage }
+        if (removed.isEmpty()) return 0
+        val ids = removed.map { it.pageId }.toSet()
+        val remaining = existing.filterNot { it.pageId in ids }
+        val dir = bookDir(bucket)
+        removed.flatMap { it.audioChunkFiles }.distinct().forEach { File(dir, it).delete() }
+        if (remaining.isEmpty()) {
+            dir.deleteRecursively()
+        } else {
+            writePages(bucket, remaining)
+        }
+        return removed.size
+    }
+
     @Synchronized
     fun savePage(
         bookId: String,

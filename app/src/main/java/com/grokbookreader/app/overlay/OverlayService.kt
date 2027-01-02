@@ -358,6 +358,8 @@ class OverlayService : Service() {
                         },
                         onDrag = { dx, dy -> moveOverlay(dx, dy) },
                         onReadPage = { readPage() },
+                        onRetranslatePage = { retranslateCurrentPage() },
+                        debugEnabled = settings.debugOverlay,
                         onSelectRegion = { showRegionSelector() },
                         onMinimizedChanged = { minimized ->
                             overlayView?.post {
@@ -584,7 +586,45 @@ class OverlayService : Service() {
         stopSelf()
     }
 
+    private var retranslationWaiters: List<Job> = emptyList()
+
+    /** v79: double-tap Translate. Restart the current page without using any cached translation. */
+    fun retranslateCurrentPage() {
+        val previous = (listOfNotNull(readJob, prefetchJob, monitorJob, syncTurnJob, comicJob, watchJob, watchDebounceJob) +
+            retranslationWaiters).filter { !it.isCompleted }.distinct()
+        retranslationWaiters = previous
+        translationPaused.value = false
+        relockToCurrentForeground(comic = comicMode())
+        autoPausedForContext = false
+        clearStuckScreenOff()
+        readJob?.cancel()
+        readJob = null
+        cancelPrefetch()
+        cancelManualPageWatch(resetEngine = false)
+        android.widget.Toast.makeText(this, "Retranslating…", android.widget.Toast.LENGTH_SHORT).show()
+        if (comicMode()) {
+            beginComicSession()
+            lastComicPageFingerprint = ""
+            lastComicPageText = ""
+            lastComicStamps = emptyList()
+            startComicTranslate(force = true, fromAutoTurn = false, retranslate = true, previousJobs = previous)
+            engine.markRetranslating()
+            return
+        }
+        engine.stopSpeechForRetranslation()
+        autoLoop = engine.state.value.autoNext
+        val request = com.grokbookreader.app.playback.RetranslateRequest()
+        readJob = scope.launch(request) {
+            previous.distinct().forEach { it.join() }
+            engine.markRetranslating()
+            // Always recapture this page; do not play a prefetched next page.
+            readCurrentPage(continuation = false)
+        }
+        engine.markRetranslating()
+    }
+
     fun readPage() {
+        engine.clearRetranslationStatus()
         if (translationPaused.value) {
             translationPaused.value = false
         }
@@ -1724,7 +1764,13 @@ class OverlayService : Service() {
         }
     }
 
-    private fun startComicTranslate(force: Boolean, fromAutoTurn: Boolean = false, debounce: Boolean = false) {
+    private fun startComicTranslate(
+        force: Boolean,
+        fromAutoTurn: Boolean = false,
+        debounce: Boolean = false,
+        retranslate: Boolean = false,
+        previousJobs: List<Job> = emptyList(),
+    ) {
         if (translationPaused.value) return
         if (fromAutoTurn && bookChangeHold.value) return
         if (screenOff) return
@@ -1747,11 +1793,14 @@ class OverlayService : Service() {
                     return@start
                 }
             }
-            translateComicPage(generation, fromAutoTurn = fromAutoTurn)
+            if (retranslate) {
+                previousJobs.distinct().forEach { it.join() }
+            }
+            translateComicPage(generation, fromAutoTurn = fromAutoTurn, retranslate = retranslate)
         }
     }
 
-    private suspend fun translateComicPage(generation: Int, fromAutoTurn: Boolean = false) {
+    private suspend fun translateComicPage(generation: Int, fromAutoTurn: Boolean = false, retranslate: Boolean = false) {
         val timing = ComicPageTiming()
         val app = application as GrokBookReaderApp
         val settings = app.settingsRepository.current()
@@ -1927,7 +1976,19 @@ class OverlayService : Service() {
                 targetLanguage = settings.targetLanguage,
                 userGlossaryRevision = profile?.userGlossaryRevision ?: 0L,
             )
-            val cached = if (bubbles.isEmpty()) null else app.comicStampCache.get(cacheKey)
+            if (retranslate) {
+                if (generation != comicGeneration) return
+                app.comicStampCache.invalidate(cacheKey)
+                engine.invalidateBookTranslationCache(listOf(pageText), settings.targetLanguage)
+                lastComicPageFingerprint = ""
+                lastComicPageText = ""
+                lastComicStamps = emptyList()
+                engine.markRetranslating()
+            }
+            val cached = if (bubbles.isEmpty() || retranslate) null else app.comicStampCache.get(cacheKey)
+            if (cached != null) {
+                engine.showCachedGlossaryDebug(pageText)
+            }
             if (cached != null) {
                 rememberComicPage(pageFingerprint, pageText, cached, settings.autoFixPronouns)
                 rememberComicContext(pageText, cached, cacheKey.bookId)
@@ -2157,6 +2218,8 @@ class OverlayService : Service() {
                 )
                 return
             }
+            if (generation != comicGeneration) return
+            com.grokbookreader.app.playback.ensurePageActive()
             if (bubbles.isNotEmpty()) {
                 app.comicStampCache.put(cacheKey, stamps)
             }

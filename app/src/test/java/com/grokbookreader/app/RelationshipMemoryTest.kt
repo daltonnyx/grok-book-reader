@@ -127,7 +127,7 @@ class RelationshipMemoryTest {
         assertEquals(setOf("Naruto→Sakura"), withPrev.map { it.from + "→" + it.to }.toSet())
         assertTrue(RelationshipRules.selectForPage(p, "The rain fell.", null).isEmpty())
         // Partial name inside another word does not count.
-        assertTrue(RelationshipRules.selectForPage(p, "Narutos and Sakuras", null).isEmpty())
+        assertTrue(RelationshipRules.selectForPage(p, "Narutomania and SuperSakura", null).isEmpty())
     }
 
     @Test fun formatsCompactlyAndTrimsUnderShare() {

@@ -42,6 +42,19 @@ RELATIONSHIPS (speaker → listener: self / you, tone)
 C1 → C2: ta / nàng, formal
 ```
 
+### Mandatory glossary matching (v79)
+
+Both comic and book modes select the per-page mandatory glossary and character names/aliases with the shared `GlossaryTermMatcher`. The normalized page is prepared once and reused for all terms.
+
+- Page text and terms use Unicode NFKC, locale-independent lowercasing, and normalized curly quotes and apostrophes. Whitespace, including line breaks, collapses to a single space. Hyphens and spaces are equivalent (`Spirit-Stone` matches `Spirit Stone`). A word split by a hyphen at the end of a line (`TECH-` followed by `NIQUE`) is rejoined; the compound form is also tried as separate words. Comics match against the joined text of each grouped bubble.
+- Spaced scripts retain a strict left word boundary. The final word may have the suffixes `s`, `es`, `'s`, or `s'`.
+- Terms with at least 6 letters allow one OCR edit per word (substitution, insertion, or deletion) in words of at least 4 characters; `rn`/`m` also counts as one edit. Shorter terms and generic titles are not matched fuzzily.
+- Non-spaced scripts (Chinese, Japanese, Korean, Thai, Lao, Khmer, and Myanmar) use substring matching with whitespace removed.
+
+When **Debug overlay** is on, the floating reader shows the glossary terms and characters injected as mandatory for the current page (`source → target`). The same entries are written to the translation logs and comic timing information. A page loaded from the translation cache shows its current glossary matches, labelled as cached.
+
+**Retranslating a page:** double-tap Translate in comic mode, or the Read/play button in book mode, within 300 ms. The first tap acts immediately; the second cancels the current work and prefetch, deletes the current page's cached translation, and translates the page again.
+
 ## 4. Model Outputs & Guards
 
 - **Comic mode**: each bubble returns `{"id":"b2","speaker":"C3","listener":"C1","names":["C2"],"translation":"..."}` (`"?"` for unknown).

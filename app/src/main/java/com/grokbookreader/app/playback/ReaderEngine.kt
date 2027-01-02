@@ -482,7 +482,7 @@ class ReaderEngine(
         _state.update {
             it.copy(
                 phase = ReaderPhase.TRANSLATING,
-                status = "Translating with Grok…",
+                status = if (retranslationStatus) "Retranslating…" else "Translating with Grok…",
                 originalText = incoming,
                 translatedText = "",
                 error = null,
@@ -490,7 +490,18 @@ class ReaderEngine(
         }
 
         return try {
-            val resolved = resolveSpeech(incoming, isolateFirstSentence = false, carryOverSplitRatio = liveCarryRatio)
+            retranslationStatus = false
+            val forceFresh = RetranslateRequest.consume()
+            if (forceFresh) {
+                invalidateBookTranslationCache(listOf(original, incoming), settings.targetLanguage)
+            }
+            val resolved = resolveSpeech(
+                incoming,
+                isolateFirstSentence = false,
+                carryOverSplitRatio = liveCarryRatio,
+                forceFresh = forceFresh,
+            )
+            if (resolved.translatedFromCache) showCachedGlossaryDebug(incoming)
             if (rememberPage) {
                 rememberSpokenPage(incoming, resolved.translated)
             }
@@ -698,6 +709,12 @@ class ReaderEngine(
     }
 
     fun playPrefetched(page: PrefetchedPage) {
+        val prefetchedDebug = prefetchGlossaryDebug[page.originalText]
+        if (prefetchedDebug != null) {
+            _debugGlossary.value = prefetchedDebug
+        } else {
+            showCachedGlossaryDebug(page.originalText)
+        }
         carryOver = CarryOverSession(
             lastRawCapturedPage = page.rawCapturedPage.ifBlank { page.originalText },
             pendingCarryOverFragment = page.deferredFragment,
@@ -769,16 +786,73 @@ class ReaderEngine(
         }
     }
 
+    private val _debugGlossary = MutableStateFlow<List<String>>(emptyList())
+    val debugGlossary: StateFlow<List<String>> = _debugGlossary.asStateFlow()
+
+    private val prefetchGlossaryDebug = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, List<String>>(8, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<String>>?): Boolean = size > 8
+        },
+    )
+
+    @Volatile private var retranslationStatus = false
+
+    fun isDebugOverlayEnabled(): Boolean = settingsRepository.current().debugOverlay
+
+    fun showCachedGlossaryDebug(pageText: String) {
+        if (!isDebugOverlayEnabled()) {
+            _debugGlossary.value = emptyList()
+            return
+        }
+        val matches = BookMemoryPrompt.matchTermsForPage(bookMemoryRepository.activeProfile(), pageText)
+        _debugGlossary.value = listOf("(cached translation; current glossary matches)") +
+            BookMemoryPrompt.debugMandatoryGlossary(matches)
+    }
+
+    fun markRetranslating() {
+        retranslationStatus = true
+        _state.update {
+            it.copy(
+                phase = if (it.phase == ReaderPhase.IDLE) ReaderPhase.CAPTURING else it.phase,
+                status = "Retranslating…",
+                error = null,
+            )
+        }
+    }
+
+    fun clearRetranslationStatus() {
+        retranslationStatus = false
+    }
+
+    fun stopSpeechForRetranslation() {
+        player.stop()
+        sessionJobActive = false
+    }
+
+    suspend fun invalidateBookTranslationCache(texts: List<String>, targetLanguage: String) {
+        val bookId = BookPageStore.bucketId(bookMemoryRepository.activeProfile()?.id)
+        withContext(Dispatchers.IO) {
+            bookPageStore.invalidatePages(bookId, texts, targetLanguage)
+        }
+        texts.forEach { prefetchGlossaryDebug.remove(it) }
+    }
+
     fun markComicCapturing() {
         sessionJobActive = true
         _state.update {
-            it.copy(phase = ReaderPhase.CAPTURING, status = "Reading comic bubbles…", error = null)
+            it.copy(
+                phase = ReaderPhase.CAPTURING,
+                status = if (retranslationStatus) "Retranslating…" else "Reading comic bubbles…",
+                error = null,
+            )
         }
     }
 
     fun markComicTranslating(status: String = "Translating bubbles…") {
+        val shown = if (retranslationStatus) "Retranslating…" else status
+        retranslationStatus = false
         _state.update {
-            it.copy(phase = ReaderPhase.TRANSLATING, status = status, error = null)
+            it.copy(phase = ReaderPhase.TRANSLATING, status = shown, error = null)
         }
     }
 
@@ -864,8 +938,13 @@ class ReaderEngine(
                 includeAppearance = imageDataUri != null,
             )
         }.orEmpty()
+        val pageMatches = BookMemoryPrompt.matchTermsForPage(bookMemoryRepository.activeProfile(), pageText)
+        val injected = BookMemoryPrompt.debugMandatoryGlossary(pageMatches)
+        _debugGlossary.value = injected
+        timing?.mandatoryGlossary = injected.joinToString("; ").ifBlank { "none" }
+        android.util.Log.i("ComicTiming", "Mandatory glossary (" + injected.size + "): " + injected.joinToString("; ").ifBlank { "none" })
         val mandatory = listOf(
-            BookMemoryPrompt.formatMandatoryGlossary(BookMemoryPrompt.matchTermsForPage(bookMemoryRepository.activeProfile(), pageText)),
+            BookMemoryPrompt.formatMandatoryGlossary(pageMatches),
             comicSubgraph,
         ).filter { it.isNotBlank() }.joinToString("\n\n")
         val recentCastText = ComicSpeakers.formatCast(
@@ -1250,7 +1329,11 @@ class ReaderEngine(
 
     fun markCapturing() {
         _state.update {
-            it.copy(phase = ReaderPhase.CAPTURING, status = "Reading the screen…", error = null)
+            it.copy(
+                phase = ReaderPhase.CAPTURING,
+                status = if (retranslationStatus) "Retranslating…" else "Reading the screen…",
+                error = null,
+            )
         }
     }
 
@@ -1295,6 +1378,13 @@ class ReaderEngine(
                 ),
                 mandatoryGlossary = run {
                     val activeProfile = bookMemoryRepository.activeProfile()
+                    val pageMatches = BookMemoryPrompt.matchTermsForPage(activeProfile, pageText)
+                    val injected = BookMemoryPrompt.debugMandatoryGlossary(pageMatches)
+                    prefetchGlossaryDebug[pageText] = injected
+                    if (recordSceneResult) {
+                        _debugGlossary.value = injected
+                        android.util.Log.i("BookTranslation", "Mandatory glossary (" + injected.size + "): " + injected.joinToString("; ").ifBlank { "none" })
+                    }
                     val g = activeProfile?.let { characterGraphStore.getOrMigrate(it, settings.targetLanguage) }
                     val sub = g?.let {
                         com.grokbookreader.app.memory.CharacterGraphPrompt.formatSubgraph(
@@ -1303,7 +1393,7 @@ class ReaderEngine(
                         )
                     }.orEmpty()
                     listOf(
-                        BookMemoryPrompt.formatMandatoryGlossary(BookMemoryPrompt.matchTermsForPage(activeProfile, pageText)),
+                        BookMemoryPrompt.formatMandatoryGlossary(pageMatches),
                         sub,
                     ).filter { it.isNotBlank() }.joinToString("\n\n")
                 },
@@ -1623,10 +1713,11 @@ class ReaderEngine(
         incoming: String,
         isolateFirstSentence: Boolean,
         carryOverSplitRatio: Float,
+        forceFresh: Boolean = false,
     ): ResolvedSpeech {
         val settings = settingsRepository.current()
         val bookId = BookPageStore.bucketId(bookMemoryRepository.activeProfile()?.id)
-        val match = if (settings.useBookPageCache) {
+        val match = if (settings.useBookPageCache && !forceFresh) {
             bookPageStore.findCachedPage(
                 bookId = bookId,
                 normalizedText = incoming,
@@ -1707,6 +1798,9 @@ class ReaderEngine(
         val chunks = speakableChunks(TextChunker.chunkTranslatedTextForPlayback(translated, isolateFirstSentence)).map(InlineCode::normalizeForSpeech)
         if (chunks.isEmpty()) throw IllegalStateException("The translation was empty.")
         val synthesized = synthesizeChunks(chunks, translated)
+        kotlinx.coroutines.currentCoroutineContext().let { ctx ->
+            ctx[kotlinx.coroutines.Job]?.let { job -> if (!job.isActive) throw kotlinx.coroutines.CancellationException("Page cancelled") }
+        }
         maybeSavePage(incoming, translated, synthesized.chunks, synthesized.audio, carryOverSplitRatio, synthesized)
         return ResolvedSpeech(
             translated,

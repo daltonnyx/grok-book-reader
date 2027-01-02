@@ -640,15 +640,197 @@ object BookMemoryMerger {
 }
 
 object GlossaryTermMatcher {
+    class PreparedPage internal constructor(
+        internal val normalized: String,
+        alternate: String?,
+    ) {
+        internal val variants: List<PreparedVariant> =
+            if (alternate == null) listOf(PreparedVariant(normalized))
+            else listOf(PreparedVariant(normalized), PreparedVariant(alternate))
+    }
+
+    internal class PreparedVariant(val text: String) {
+        val words: List<String> = tokenize(text)
+        val compact: String by lazy { text.filterNot { it.isWhitespace() } }
+    }
+
+    private const val DASHES = "-‐‑‒–—―−﹣－"
+    private val lineEndHyphen = Regex("""(?<=[\p{L}\p{M}])[-‐‑‒–—―−﹣－\u00AD][^\S\r\n]*(?:\r\n|\r|\n|\u2028|\u2029)\s*(?=[\p{L}])""")
+    private val recentPages = object : LinkedHashMap<String, PreparedPage>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, PreparedPage>?): Boolean = size > 4
+    }
+
+    fun prepare(sourceText: String): PreparedPage {
+        synchronized(recentPages) {
+            recentPages[sourceText]?.let { return it }
+        }
+        val base = baseNormalize(sourceText)
+        val hasBreak = lineEndHyphen.containsMatchIn(base)
+        val joined = unify(if (hasBreak) lineEndHyphen.replace(base, "") else base)
+        val page = PreparedPage(joined, if (hasBreak) unify(lineEndHyphen.replace(base, " ")) else null)
+        synchronized(recentPages) { recentPages[sourceText] = page }
+        return page
+    }
+
     fun appearsIn(sourceText: String, term: String): Boolean {
-        val needle = term.trim()
-        if (needle.isEmpty() || sourceText.isEmpty()) return false
-        return if (usesSubstringMatch(needle)) {
-            sourceText.contains(needle, ignoreCase = true)
-        } else {
-            boundaryMatch(sourceText, needle)
+        if (term.isBlank() || sourceText.isEmpty()) return false
+        return appearsIn(prepare(sourceText), term)
+    }
+
+    fun appearsIn(page: PreparedPage, term: String): Boolean {
+        val needle = normalize(term)
+        if (needle.isEmpty()) return false
+        if (usesSubstringMatch(needle)) {
+            val compactNeedle = needle.filterNot { it.isWhitespace() }
+            return compactNeedle.isNotEmpty() && page.variants.any { it.compact.contains(compactNeedle) }
+        }
+        val termWords = tokenize(needle)
+        if (termWords.isEmpty()) {
+            return page.variants.any { it.text.contains(needle) }
+        }
+        val fuzzy = needle.count { it.isLetter() } >= 6 &&
+            !com.grokbookreader.app.comic.ComicConsistency.isGenericTitle(needle)
+        for (variant in page.variants) {
+            val words = variant.words
+            val last = termWords.lastIndex
+            for (start in 0..words.size - termWords.size) {
+                var matched = true
+                for (j in termWords.indices) {
+                    val ok = wordMatches(termWords[j], words[start + j], j == last, fuzzy)
+                    if (!ok) {
+                        matched = false
+                        break
+                    }
+                }
+                if (matched) return true
+            }
+        }
+        // Comic bubble grouping already joins line-end hyphenation, including compounds
+        // such as "SPIRIT-\nSTONE". Match that exact joined word to a multi-word term.
+        if (termWords.size > 1 && needle.count { it.isLetter() } >= 6 &&
+            termWords.all { it.length >= 3 }) {
+            val combined = termWords.joinToString("")
+            if (page.variants.any { v -> v.words.any { wordMatches(combined, it, final = true, fuzzy = false) } }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    internal fun normalize(text: String): String {
+        val base = baseNormalize(text)
+        return unify(lineEndHyphen.replace(base, ""))
+    }
+
+    private fun baseNormalize(text: String): String {
+        val nfkc = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC)
+            .lowercase(java.util.Locale.ROOT)
+        val out = StringBuilder(nfkc.length)
+        for (ch in nfkc) {
+            when (ch) {
+                '‘', '’', '‚', '‛', '′', 'ʼ', 'ʻ', '´', '\u0060' -> out.append('\'')
+                '“', '”', '„', '‟', '″', '«', '»' -> out.append('"')
+                '\u200B', '\uFEFF' -> Unit
+                else -> out.append(ch)
+            }
+        }
+        return out.toString()
+    }
+
+    private fun unify(text: String): String {
+        val out = StringBuilder(text.length)
+        var pendingSpace = false
+        for (ch in text) {
+            if (ch == '\u00AD') continue
+            if (ch.isWhitespace() || Character.isSpaceChar(ch) || DASHES.indexOf(ch) >= 0) {
+                if (out.isNotEmpty()) pendingSpace = true
+            } else {
+                if (pendingSpace) out.append(' ')
+                pendingSpace = false
+                out.append(ch)
+            }
+        }
+        return out.toString()
+    }
+
+    private fun isWordChar(ch: Char): Boolean {
+        if (Character.isLetterOrDigit(ch) || Character.isSurrogate(ch)) return true
+        return when (Character.getType(ch).toByte()) {
+            Character.NON_SPACING_MARK, Character.COMBINING_SPACING_MARK, Character.ENCLOSING_MARK -> true
+            else -> false
         }
     }
+
+    private fun tokenize(text: String): List<String> {
+        val out = ArrayList<String>()
+        var i = 0
+        while (i < text.length) {
+            if (!isWordChar(text[i])) {
+                i++
+                continue
+            }
+            val start = i
+            i++
+            while (i < text.length) {
+                if (isWordChar(text[i])) {
+                    i++
+                } else if (text[i] == '\'' && i + 1 < text.length && isWordChar(text[i + 1])) {
+                    i++
+                } else {
+                    break
+                }
+            }
+            out += text.substring(start, i)
+        }
+        return out
+    }
+
+    private fun wordMatches(term: String, page: String, final: Boolean, fuzzy: Boolean): Boolean {
+        if (term == page) return true
+        if (fuzzy && similar(term, page)) return true
+        if (!final) return false
+        for (suffix in SUFFIXES) {
+            if (page.length > suffix.length && page.endsWith(suffix)) {
+                val stem = page.substring(0, page.length - suffix.length)
+                // The stem must start at the same word boundary as the original page word.
+                if (stem == term) return true
+                if (suffix == "es" && (stem + "e") == term) return true
+                if (fuzzy && similar(term, stem)) return true
+            }
+        }
+        return false
+    }
+
+    private val SUFFIXES = listOf("'s", "s", "es")
+
+    /** One substitution, insertion or deletion. Common OCR pair rn/m counts as one edit. */
+    private fun similar(term: String, page: String): Boolean {
+        if (term.length < 4) return false
+        if (kotlin.math.abs(term.length - page.length) > 1) return false
+        // Numeric distinctions (levels, chapters) are meaningful, except OCR 0/O and 1/l.
+        if (term.all { !it.isLetter() }) return false
+
+        var prefix = 0
+        val minLen = minOf(term.length, page.length)
+        while (prefix < minLen && term[prefix] == page[prefix]) prefix++
+
+        fun singleEdit(): Boolean {
+            if (term.length == page.length) {
+                if (prefix >= term.length) return true
+                val a = term[prefix]
+                val b = page[prefix]
+                if (a.isDigit() && b.isDigit() && a != b) return false
+                return term.regionMatches(prefix + 1, page, prefix + 1, term.length - prefix - 1)
+            }
+            val shorter = if (term.length < page.length) term else page
+            val longer = if (term.length < page.length) page else term
+            return shorter.regionMatches(prefix, longer, prefix + 1, shorter.length - prefix)
+        }
+        if (singleEdit()) return true
+        return replaceRn(term) == replaceRn(page)
+    }
+
+    private fun replaceRn(s: String): String = s.replace("rn", "m")
 
     private fun usesSubstringMatch(term: String): Boolean {
         var index = 0
@@ -673,33 +855,6 @@ object GlossaryTermMatcher {
             -> true
             else -> false
         }
-
-    private fun boundaryMatch(text: String, term: String): Boolean {
-        var start = 0
-        while (start <= text.length - term.length) {
-            val index = indexOfIgnoreCase(text, term, start)
-            if (index < 0) return false
-            val beforeOk = index == 0 || !isWordChar(text, index - 1)
-            val after = index + term.length
-            val afterOk = after >= text.length || !isWordChar(text, after)
-            if (beforeOk && afterOk) return true
-            start = index + 1
-        }
-        return false
-    }
-
-    private fun indexOfIgnoreCase(text: String, term: String, start: Int): Int {
-        val last = text.length - term.length
-        for (index in start..last) {
-            if (text.regionMatches(index, term, 0, term.length, ignoreCase = true)) return index
-        }
-        return -1
-    }
-
-    private fun isWordChar(text: String, index: Int): Boolean {
-        val codePoint = text.codePointAt(index)
-        return Character.isLetterOrDigit(codePoint)
-    }
 }
 
 object BookMemoryPrompt {
@@ -795,17 +950,27 @@ object BookMemoryPrompt {
 
     fun matchTermsForPage(profile: BookProfile?, pageText: String): PageTermMatches {
         if (profile == null || pageText.isBlank()) return PageTermMatches()
+        val page = GlossaryTermMatcher.prepare(pageText)
         return PageTermMatches(
             glossary = prioritizeGlossary(profile.glossary).filter {
-                GlossaryTermMatcher.appearsIn(pageText, it.sourceTerm)
+                GlossaryTermMatcher.appearsIn(page, it.sourceTerm)
             },
             characters = prioritizeCharacters(profile.charactersAndAddress).filter { note ->
                 CharacterNamePolicy.allSourceForms(note).any { form ->
-                    GlossaryTermMatcher.appearsIn(pageText, form)
+                    GlossaryTermMatcher.appearsIn(page, form)
                 }
             },
         )
     }
+
+    /** v79: exactly the entries injected by [formatMandatoryGlossary]. */
+    fun debugMandatoryGlossary(matches: PageTermMatches): List<String> =
+        matches.glossary
+            .filterNot { com.grokbookreader.app.comic.ComicConsistency.isGenericTitle(it.sourceTerm) }
+            .map { it.sourceTerm + " → " + it.targetTerm } +
+        matches.characters
+            .filterNot { com.grokbookreader.app.comic.ComicConsistency.isGenericTitle(it.name) }
+            .map { it.name + " → " + it.targetName }
 
     fun formatMandatoryGlossary(matchesIn: PageTermMatches): String {
         // v67: generic titles are not name aliases; do not force their glossary rendering.

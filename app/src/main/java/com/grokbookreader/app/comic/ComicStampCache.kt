@@ -71,6 +71,21 @@ class ComicStampCache(
         writeStamps(key.bookId, book)
     }
 
+    /** v79: remove only this page's cached stamps, from memory and disk. */
+    @Synchronized
+    fun invalidate(key: ComicStampCacheKey): Boolean {
+        var removed = entries.remove(key) != null
+        if (storageDir != null) {
+            val book = loadBook(key.bookId)
+            val diskKey = DiskKey(key.ocrFingerprint, key.targetLanguage, key.userGlossaryRevision)
+            if (book.remove(diskKey) != null) {
+                removed = true
+                writeStamps(key.bookId, book)
+            }
+        }
+        return removed
+    }
+
     @Synchronized
     fun size(): Int = entries.size
 
@@ -290,7 +305,7 @@ class ComicStampCache(
 
         fun fingerprint(bubbles: List<ComicBubble>, autoFixPronouns: Boolean = false): String {
             // v75: invalidate older stamps and keep each pronoun-setting state separate.
-            val raw = "v78\n" + (if (autoFixPronouns) "pronouns=on\n" else "pronouns=off\n") + bubbles.joinToString("\n") { bubble ->
+            val raw = "v79\n" + (if (autoFixPronouns) "pronouns=on\n" else "pronouns=off\n") + bubbles.joinToString("\n") { bubble ->
                 "${bubble.id}|${bubble.boundsPx.left},${bubble.boundsPx.top},${bubble.boundsPx.right},${bubble.boundsPx.bottom}|${bubble.sourceText}"
             }
             val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
