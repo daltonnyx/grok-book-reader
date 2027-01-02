@@ -301,6 +301,34 @@ class ComicStampOverlayView(context: Context) : View(context) {
             }
         }
         drawDebugOverlay(canvas)
+        drawWindowCoverageCheck(canvas)
+    }
+
+    /** v88: if this drawing view does not cover a stamp rect, outline the uncovered stamp in magenta. */
+    private fun drawWindowCoverageCheck(canvas: Canvas) {
+        if (!debugEnabled) return
+        getLocationOnScreen(screenLocation)
+        val viewRect = com.grokbookreader.app.comic.ComicRect(
+            left = screenLocation[0],
+            top = screenLocation[1],
+            right = screenLocation[0] + width,
+            bottom = screenLocation[1] + height,
+        )
+        stamps.forEach { stamp ->
+            val b = stamp.boundsPx
+            val covered = b.left >= viewRect.left && b.top >= viewRect.top &&
+                b.right <= viewRect.right && b.bottom <= viewRect.bottom
+            if (covered) return@forEach
+            val v = ComicStampLayout.toViewCoords(b, screenLocation[0], screenLocation[1])
+            debugStroke.color = 0xFFE040FB.toInt()
+            canvas.drawRect(v.left.toFloat(), v.top.toFloat(), v.right.toFloat(), v.bottom.toFloat(), debugStroke)
+            debugText.color = 0xFFE040FB.toInt()
+            canvas.drawText("window clips stamp", v.left.toFloat(), (v.top - 4).coerceAtLeast(24).toFloat(), debugText)
+            android.util.Log.w(
+                "ComicStampOverlay",
+                "Drawing window " + viewRect + " does not cover stamp " + stamp.id + " " + b,
+            )
+        }
     }
 
     private fun drawPeekOutline(canvas: Canvas, item: PreparedStamp, radius: Float, density: Float) {

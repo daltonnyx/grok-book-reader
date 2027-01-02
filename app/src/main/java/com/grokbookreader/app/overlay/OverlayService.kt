@@ -2158,6 +2158,36 @@ class OverlayService : Service() {
                     mergedTranslations[host.id] = text
                 }
             }
+            // v88: Vision extras that continue the same white bubble (a line OCR missed) are appended.
+            val continuationBounds = mutableMapOf<Int, com.grokbookreader.app.comic.ComicRect>()
+            val consumedExtras = mutableSetOf<com.grokbookreader.app.comic.ComicVisionExtra>()
+            run {
+                val mapped = translation.extraBubbles.map { extra ->
+                    extra to ComicVisionExtraMapper.toFullBitmap(
+                        ComicVisionExtraMapper.toCropPixels(extra.boxNorm, crop.width, crop.height),
+                        crop.left,
+                        crop.top,
+                    )
+                }
+                val attached = com.grokbookreader.app.comic.ComicMissedLine.attachments(mapped, bubbles, pageRegions)
+                attached.forEach { item ->
+                    val before = mergedTranslations[item.bubbleId].orEmpty()
+                    val after = com.grokbookreader.app.comic.ComicMissedLine.appendTranslation(before, item.extra.translation)
+                    if (after != before.trim()) {
+                        mergedTranslations[item.bubbleId] = after
+                        val base = continuationBounds[item.bubbleId] ?: bubbles.first { it.id == item.bubbleId }.boundsPx
+                        continuationBounds[item.bubbleId] = base.union(item.bounds)
+                        consumedExtras += item.extra
+                        app.errorLogRepository.record(
+                            source = com.grokbookreader.app.errors.ErrorLogSource.TRANSLATION,
+                            message = "Comic missed line appended to bubble " + item.bubbleId + ": " + item.extra.translation.take(60),
+                            endpoint = "comic missed line",
+                        )
+                    } else {
+                        consumedExtras += item.extra
+                    }
+                }
+            }
             val translatedIds = mergedTranslations.filterValues { it.trim().isNotEmpty() }.keys
             val (expandedBounds, absorbedIds) = com.grokbookreader.app.comic.ComicBubbleGrouper.expandTranslatedToAdjacent(
                 bubbles,
@@ -2168,7 +2198,8 @@ class OverlayService : Service() {
             val stamps = bubbles.mapNotNull { bubble ->
                 if (bubble.id in absorbedIds && bubble.id !in translatedIds) return@mapNotNull null
                 val translated = mergedTranslations[bubble.id]?.trim().orEmpty()
-                val stampBounds = expandedBounds[bubble.id] ?: bubble.boundsPx
+                val baseBounds = expandedBounds[bubble.id] ?: bubble.boundsPx
+                val stampBounds = continuationBounds[bubble.id]?.union(baseBounds) ?: baseBounds
                 val neighbors = bubbles.filter { it.id != bubble.id && it.id !in absorbedIds }.map { it.boundsPx }
                 com.grokbookreader.app.comic.ComicStampGeometry.buildStamp(
                     id = bubble.id,
@@ -2197,6 +2228,7 @@ class OverlayService : Service() {
                 cropHeight = crop.height,
                 existingBubbles = bubbles.map { it.boundsPx },
             ).filter { (extra, bounds) ->
+                extra !in consumedExtras &&
                 !com.grokbookreader.app.comic.ComicStampGeometry.isTranslatorNote(extra.source) &&
                     !com.grokbookreader.app.comic.ComicStampGeometry.isTranslatorNote(extra.translation) &&
                     !ComicPageArt.isNonTranslatable(

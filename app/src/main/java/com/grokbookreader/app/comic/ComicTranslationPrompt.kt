@@ -82,6 +82,7 @@ object ComicTranslationPrompt {
                 append("Put those missed items in \"extra\" with a normalized 0..1000 box. Do not repeat text already listed in Bubbles JSON. ")
                 append("Ignore watermarks, site logos, and page numbers.\n")
             }
+            append("Translate every line inside each speech bubble, including a larger or bolder last line, even if that line is missing from the OCR text. If OCR missed such a line, either include it in that bubble translation or return it in extra with its box.\n")
             append("Keep each translation short enough for its bubble. Do not translate the previous-page excerpt.\n")
             append(pronounGuidance())
             append("\n\n")
