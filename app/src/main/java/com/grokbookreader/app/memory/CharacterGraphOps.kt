@@ -366,7 +366,7 @@ object CharacterGraphOps {
     fun opsPromptInstruction(): String =
         "Emit character/relationship updates as JSON {\"ops\":[...]} using only: " +
             "add_node, add_alias, set_target_name, set_edge, merge_nodes, set_appearance. " +
-            "Every op MUST include an exact \"evidence\" quote copied verbatim from the source text; never invent nicknames."
+            "Every op MUST include an exact \"evidence\" quote copied verbatim from the source text; never invent nicknames. targetName and targetForm must be the rendering in the TARGET language as a native reader would see it (translate titles, honorifics and ranks; names per target-language convention, e.g. Sino-Vietnamese for Chinese names into Vietnamese), never a copy of the source unless the target language genuinely keeps it unchanged."
 
     private fun looksLikeCharacterName(graph: CharacterGraph, value: String): Boolean {
         val v = value.trim()

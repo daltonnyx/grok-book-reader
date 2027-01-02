@@ -132,6 +132,7 @@ class ReaderEngine(
         private set
 
     init {
+        scheduleCopiedGlossaryRepairOnLoad()
         player.onChunkStarted = { index, total, durationMs ->
             _state.update {
                 it.copy(
@@ -832,7 +833,7 @@ class ReaderEngine(
             _debugGlossary.value = emptyList()
             return
         }
-        val matches = BookMemoryPrompt.matchTermsForPage(bookMemoryRepository.activeProfile(), pageText)
+        val matches = BookMemoryPrompt.matchTermsForPage(bookMemoryRepository.activeProfile(), pageText, settingsRepository.current().sourceLanguage, settingsRepository.current().targetLanguage)
         _debugGlossary.value = listOf("(cached translation; current glossary matches)") +
             BookMemoryPrompt.debugMandatoryGlossary(matches)
     }
@@ -928,6 +929,7 @@ class ReaderEngine(
             targetLanguage,
             maxMemoryPromptChars,
             relationships = relationships,
+            sourceLanguage = settingsRepository.current().sourceLanguage,
         )
         val guide = com.grokbookreader.app.comic.ComicConsistency.addressGuide(profile, relationships, targetLanguage)
         return listOf(memory, guide).filter { it.isNotBlank() }.joinToString("\n")
@@ -964,9 +966,11 @@ class ReaderEngine(
                     recentCastPages.flatten().distinct(),
                 ),
                 includeAppearance = imageDataUri != null,
+                sourceLanguage = settingsRepository.current().sourceLanguage,
+                targetLanguage = settingsRepository.current().targetLanguage,
             )
         }.orEmpty()
-        val pageMatches = BookMemoryPrompt.matchTermsForPage(bookMemoryRepository.activeProfile(), pageText)
+        val pageMatches = BookMemoryPrompt.matchTermsForPage(bookMemoryRepository.activeProfile(), pageText, settings.sourceLanguage, settings.targetLanguage)
         val injected = BookMemoryPrompt.debugMandatoryGlossary(pageMatches)
         _debugGlossary.value = injected
         timing?.mandatoryGlossary = injected.joinToString("; ").ifBlank { "none" }
@@ -1109,7 +1113,7 @@ class ReaderEngine(
             val sceneForFix = if (!sceneOn) null else parsed.scene ?: if (brokeBefore) null else sceneStore.current(sceneBookId(bookIdAtStart))
             val intimateScene = sceneForFix?.intimate == true
             val profileNow = bookMemoryRepository.activeProfile()
-            val knownNames = com.grokbookreader.app.comic.ComicConsistency.knownNames(profileNow)
+            val knownNames = com.grokbookreader.app.comic.ComicConsistency.knownNames(profileNow, settings.sourceLanguage, settings.targetLanguage)
             val notes = mutableListOf<String>()
             val nameChanges = mutableListOf<String>()
             val fixedTranslations = LinkedHashMap<Int, String>()
@@ -1433,6 +1437,7 @@ class ReaderEngine(
                     bookMemoryRepository.activeProfile(),
                     settings.targetLanguage,
                     settings.maxMemoryPromptChars,
+                    sourceLanguage = settings.sourceLanguage,
                     relationships = RelationshipRules.selectForPage(
                         bookMemoryRepository.activeProfile(),
                         pageText,
@@ -1442,7 +1447,7 @@ class ReaderEngine(
                 ),
                 mandatoryGlossary = run {
                     val activeProfile = bookMemoryRepository.activeProfile()
-                    val pageMatches = BookMemoryPrompt.matchTermsForPage(activeProfile, pageText)
+                    val pageMatches = BookMemoryPrompt.matchTermsForPage(activeProfile, pageText, settingsRepository.current().sourceLanguage, settingsRepository.current().targetLanguage)
                     val injected = BookMemoryPrompt.debugMandatoryGlossary(pageMatches)
                     prefetchGlossaryDebug[pageText] = injected
                     if (recordSceneResult) {
@@ -1454,6 +1459,8 @@ class ReaderEngine(
                         com.grokbookreader.app.memory.CharacterGraphPrompt.formatSubgraph(
                             com.grokbookreader.app.memory.CharacterGraphPrompt.selectSubgraph(it, pageText),
                             includeAppearance = false,
+                            sourceLanguage = settingsRepository.current().sourceLanguage,
+                            targetLanguage = settingsRepository.current().targetLanguage,
                         )
                     }.orEmpty()
                     listOf(
@@ -1485,7 +1492,7 @@ class ReaderEngine(
                     source = pageText,
                     before = strippedText,
                     after = guardedBook.text,
-                    names = com.grokbookreader.app.comic.ComicConsistency.knownNames(bookMemoryRepository.activeProfile()),
+                    names = com.grokbookreader.app.comic.ComicConsistency.knownNames(bookMemoryRepository.activeProfile(), settingsRepository.current().sourceLanguage, settingsRepository.current().targetLanguage),
                 )
                 if (reviewedBook.text != strippedText || !reviewedBook.accepted) {
                     val line = "book page: " + strippedText + " → " + reviewedBook.text +
@@ -1532,6 +1539,68 @@ class ReaderEngine(
             ),
         ) ?: return
         launchBackgroundBatch(batch)
+    }
+
+    private val copyRepairAttempted = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    /**
+     * v85: on book load, repair copied glossary terms of the active book with one batched call.
+     * Also retried on the next background batch (see launchBackgroundBatch).
+     */
+    private fun scheduleCopiedGlossaryRepairOnLoad() {
+        if (!authSession.isConfigured()) return
+        val pid = bookMemoryRepository.activeProfile()?.id ?: return
+        bookMemoryScope.launch {
+            try {
+                repairCopiedGlossary(pid)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                recordException(ErrorLogSource.BOOK_MEMORY, error)
+            }
+        }
+    }
+
+    /** v85: one batched, cheap call translating copied (untranslated) non-user glossary entries. */
+    private suspend fun repairCopiedGlossary(profileId: String) {
+        val profile = bookMemoryRepository.current().profiles.firstOrNull { it.id == profileId } ?: return
+        val settings = settingsRepository.current()
+        val candidates = com.grokbookreader.app.memory.GlossaryCopyGuard.repairCandidates(
+            profile, settings.sourceLanguage, settings.targetLanguage,
+        ).take(com.grokbookreader.app.memory.GlossaryCopyRepair.MAX_TERMS_PER_CALL)
+        if (candidates.isEmpty()) return
+        val attemptKey = profileId + "|" + settings.sourceLanguage + "|" + settings.targetLanguage + "|" +
+            candidates.joinToString("\u0001") { it.sourceTerm.lowercase() }
+        if (!copyRepairAttempted.add(attemptKey)) return
+        if (!authSession.isConfigured()) return
+        val model = settings.backgroundMetadataModel.ifBlank { settings.translationModel }
+        val result = api.extractBookMemory(
+            token = authSession.getValidAccessToken(),
+            model = model,
+            systemPrompt = com.grokbookreader.app.memory.GlossaryCopyRepair.systemPrompt(settings.sourceLanguage, settings.targetLanguage),
+            userPrompt = com.grokbookreader.app.memory.GlossaryCopyRepair.userPrompt(candidates, settings.sourceLanguage, settings.targetLanguage),
+        )
+        usageStatsRepository.recordMemory(bookProfileId = profile.id, bookTitle = profile.title, model = result.model, usage = result.usage)
+        val answers = BookMemoryJson.parseUpdate(result.text)?.glossaryUpdates.orEmpty()
+        var outcome: com.grokbookreader.app.memory.GlossaryCopyRepair.Outcome? = null
+        bookMemoryRepository.mutate(profileId) { cur ->
+            val o = com.grokbookreader.app.memory.GlossaryCopyRepair.apply(
+                cur, candidates, answers, settings.sourceLanguage, settings.targetLanguage, System.currentTimeMillis(),
+            )
+            outcome = o
+            o.profile
+        }
+        val o = outcome ?: return
+        val parts = mutableListOf<String>()
+        if (o.fixed.isNotEmpty()) parts += "auto-fixed " + o.fixed.joinToString("; ") { it.first + " → " + it.second }
+        if (o.unresolved.isNotEmpty()) parts += "needs translation " + o.unresolved.joinToString("; ")
+        if (parts.isNotEmpty()) {
+            recordFailure(
+                source = ErrorLogSource.BOOK_MEMORY,
+                message = "Glossary copy repair (" + profile.title + "): " + parts.joinToString(" | "),
+                endpoint = "glossary-copy-repair",
+            )
+        }
     }
 
     /** Flushes any pending background metadata pages on chapter/book change or app idle. */
@@ -1605,6 +1674,7 @@ class ReaderEngine(
                         if (parsedScene != null) recordScene(profile.id, parsedScene, settings.useSceneContext)
                     }
                 }
+                repairCopiedGlossary(profile.id)
                 val update = BookMemoryJson.parseUpdate(result.text)
                 if (update != null) {
                     val merged = bookMemoryRepository.applyUpdate(profile.id, update, combinedSource)

@@ -15,6 +15,8 @@ data class GlossaryEntry(
     val updatedAtMs: Long = 0L,
     val pronunciation: String = "",
     val pronunciationUserEdited: Boolean = false,
+    /** v85: "" | "auto-fixed" (a copied source term was translated by the repair call) | "needs-translation". */
+    val copyRepair: String = "",
 )
 
 data class CharacterNote(
@@ -173,7 +175,8 @@ object BookMemoryJson {
                     .put("lastSeenPage", entry.lastSeenPage.coerceAtLeast(0))
                     .put("updatedAtMs", entry.updatedAtMs.coerceAtLeast(0L))
                     .put("pronunciation", entry.pronunciation)
-                    .put("pronunciationUserEdited", entry.pronunciationUserEdited),
+                    .put("pronunciationUserEdited", entry.pronunciationUserEdited)
+                    .put("copyRepair", entry.copyRepair),
             )
         }
         val characters = JSONArray()
@@ -270,6 +273,7 @@ object BookMemoryJson {
                         updatedAtMs = item.optLong("updatedAtMs", 0L).coerceAtLeast(0L),
                         pronunciation = pronunciationOf(item),
                         pronunciationUserEdited = item.optBoolean("pronunciationUserEdited", false),
+                        copyRepair = item.optString("copyRepair").trim(),
                     ),
                 )
             }
@@ -390,6 +394,7 @@ object BookMemoryMerger {
         sourceText: String = "",
         maxRelationships: Int = RelationshipRules.DEFAULT_MAX_RELATIONSHIPS,
         targetLanguage: String = "vi",
+        sourceLanguage: String = "en",
     ): BookProfile {
         val nextPage = profile.pagesProcessed + 1
         val glossary = mergeGlossary(
@@ -398,6 +403,9 @@ object BookMemoryMerger {
             maxGlossaryTerms = maxGlossaryTerms,
             nextPage = nextPage,
             sourceText = sourceText,
+            characters = profile.charactersAndAddress + update.characterUpdates,
+            sourceLanguage = sourceLanguage,
+            targetLanguage = targetLanguage,
         )
         val characters = mergeAppearances(
             mergeCharacters(profile.charactersAndAddress, update.characterUpdates),
@@ -447,6 +455,9 @@ object BookMemoryMerger {
         maxGlossaryTerms: Int = BookMemoryLimits.DEFAULT_MAX_GLOSSARY,
         nextPage: Int = 0,
         sourceText: String = "",
+        characters: List<CharacterNote> = emptyList(),
+        sourceLanguage: String = "en",
+        targetLanguage: String = "vi",
     ): List<GlossaryEntry> {
         val page = nextPage.coerceAtLeast(0)
         val bumpedThisPage = mutableSetOf<String>()
@@ -465,7 +476,13 @@ object BookMemoryMerger {
             val source = incoming.sourceTerm.trim()
             val target = incoming.targetTerm.trim()
             if (source.isBlank() || target.isBlank()) return@forEach
+            // v85: a model update that copies the source term across different languages is not a translation.
+            val copied = GlossaryCopyGuard.rejectsIncoming(source, target, characters, sourceLanguage, targetLanguage, incoming.pronunciation)
             val index = merged.indexOfFirst { it.sourceTerm.equals(source, ignoreCase = true) }
+            if (copied) {
+                // Keep whatever is stored (user-edited entries always win); never add or overwrite with a copy.
+                return@forEach
+            }
             if (index < 0) {
                 merged += GlossaryEntry(
                     sourceTerm = source,
@@ -503,6 +520,7 @@ object BookMemoryMerger {
                         targetTerm = target,
                         note = incoming.note.trim().ifBlank { current.note },
                         pronunciation = if (current.pronunciationUserEdited) current.pronunciation else suggested.ifBlank { retained },
+                        copyRepair = if (current.targetTerm.equals(target, ignoreCase = true)) current.copyRepair else "",
                     )
                 }
             }
@@ -863,6 +881,7 @@ object BookMemoryPrompt {
         targetLanguage: String,
         maxPromptChars: Int = BookMemoryLimits.MAX_PROMPT_CHARS,
         relationships: List<RelationshipEntry> = emptyList(),
+        sourceLanguage: String = "en",
     ): String {
         if (profile == null || !profile.hasMemory) return ""
         val targetName = LanguageCatalog.languageName(targetLanguage)
@@ -872,8 +891,13 @@ object BookMemoryPrompt {
             (cap * RelationshipRules.PROMPT_SHARE).toInt(),
             targetLanguage,
         )
-        val glossary = prioritizeGlossary(profile.glossary)
-        val characters = prioritizeCharacters(profile.charactersAndAddress)
+        // v85: copied untranslated entries are not shown as locked renderings.
+        val glossary = prioritizeGlossary(profile.glossary).filterNot {
+            GlossaryCopyGuard.isBlockedGlossaryCopy(it, profile.charactersAndAddress, sourceLanguage, targetLanguage)
+        }
+        val characters = prioritizeCharacters(profile.charactersAndAddress).filterNot {
+            GlossaryCopyGuard.isBlockedCharacterCopy(it, sourceLanguage, targetLanguage)
+        }
         val header = buildString {
             append("Book memory for consistent translation into ")
             append(targetName)
@@ -948,17 +972,24 @@ object BookMemoryPrompt {
             .map { it.second }
     }
 
-    fun matchTermsForPage(profile: BookProfile?, pageText: String): PageTermMatches {
+    fun matchTermsForPage(
+        profile: BookProfile?,
+        pageText: String,
+        sourceLanguage: String = "en",
+        targetLanguage: String = "vi",
+    ): PageTermMatches {
         if (profile == null || pageText.isBlank()) return PageTermMatches()
         val page = GlossaryTermMatcher.prepare(pageText)
         return PageTermMatches(
+            // v85: copied (untranslated) non-user entries are never mandatory.
             glossary = prioritizeGlossary(profile.glossary).filter {
-                GlossaryTermMatcher.appearsIn(page, it.sourceTerm)
+                GlossaryTermMatcher.appearsIn(page, it.sourceTerm) &&
+                    !GlossaryCopyGuard.isBlockedGlossaryCopy(it, profile.charactersAndAddress, sourceLanguage, targetLanguage)
             },
             characters = prioritizeCharacters(profile.charactersAndAddress).filter { note ->
                 CharacterNamePolicy.allSourceForms(note).any { form ->
                     GlossaryTermMatcher.appearsIn(page, form)
-                }
+                } && !GlossaryCopyGuard.isBlockedCharacterCopy(note, sourceLanguage, targetLanguage)
             },
         )
     }
@@ -1121,6 +1152,7 @@ object BookMemoryExtractorPrompt {
             append("Do NOT extract common everyday vocabulary, ordinary verbs or adjectives, or one-off words that appear only once and need no locked translation. ")
             append("If this page introduces no essential new terms, return empty glossaryUpdates and characterUpdates arrays. ")
             append("glossaryUpdates items use sourceTerm, targetTerm, and optional note for those essential recurring terms, proper nouns, idioms, and stable spellings that read well aloud. ")
+            append("targetTerm must be the translation or rendering in the TARGET language, written as a native reader of that language would see it. Translate titles, honorifics, ranks, factions, and places; render personal names according to the target-language convention (for example Sino-Vietnamese for Chinese names translated into Vietnamese). Never copy the source term into targetTerm unchanged unless the target language genuinely keeps that term unchanged. ")
             append("characterUpdates items use name, targetName, and addressStyle only for recurring people, locked ")
             append(targetName)
             append(" names, and pronouns, honorifics, formality, or relationships in ")
@@ -1164,6 +1196,7 @@ object BookMemoryExtractorPrompt {
             profile,
             targetLanguage,
             maxPromptChars,
+            sourceLanguage = sourceLanguage,
         ).ifBlank { "No book memory yet." }
         return buildString {
             append("Source language: ")

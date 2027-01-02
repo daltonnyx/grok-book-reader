@@ -70,6 +70,7 @@ class BackgroundMetadataBatcher(
                 "\"ops\" (character/relationship graph ops: add_node, add_alias, set_target_name, set_edge, merge_nodes, set_appearance), " +
                 "\"scene\" ({\"setting\":\"few words\",\"mood\":\"tense|playful|romantic|formal|sad|calm|action\",\"formality\":\"formal|neutral|casual|intimate|hostile\",\"shift\":false}), " +
                 "\"glossaryUpdates\" ([{\"sourceTerm\":\"...\",\"targetTerm\":\"...\"}]), " +
+                "targetTerm must be the translation or rendering in the TARGET language, written as a native reader of that language would see it. Translate titles, honorifics, ranks, factions, and places; render personal names according to the target-language convention (for example Sino-Vietnamese for Chinese names translated into Vietnamese). Never copy the source term into targetTerm unchanged unless the target language genuinely keeps that term unchanged. " +
                 "\"rollingSummary\" (2-3 concise sentences). " +
                 CharacterGraphOps.opsPromptInstruction() + " " +
                 "Use ONLY the provided source text; never invent nicknames; omit unchanged fields."

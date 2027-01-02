@@ -22,6 +22,7 @@ object GlossaryRewritePrompt {
             append(targetName)
             append(". Return ONLY a JSON object with keys glossaryUpdates and characterUpdates. ")
             append("glossaryUpdates items use sourceTerm, targetTerm, and optional note. ")
+            append("targetTerm must be the translation or rendering in the TARGET language, written as a native reader of that language would see it. Translate titles, honorifics, ranks, factions, and places; render personal names according to the target-language convention (for example Sino-Vietnamese for Chinese names translated into Vietnamese). Never copy the source term into targetTerm unchanged unless the target language genuinely keeps that term unchanged. ")
             append("characterUpdates items use name, targetName, and addressStyle. ")
             append("Update ONLY the selected items supplied in the request, and keep each sourceTerm or name exactly as given. ")
             append("Follow the user's instruction. ")

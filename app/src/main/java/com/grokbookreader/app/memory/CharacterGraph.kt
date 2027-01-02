@@ -520,15 +520,34 @@ object CharacterGraphPrompt {
         )
     }
 
-    fun formatSubgraph(subgraph: Subgraph, includeAppearance: Boolean = false): String {
+    fun formatSubgraph(
+        subgraph: Subgraph,
+        includeAppearance: Boolean = false,
+        sourceLanguage: String = "en",
+        targetLanguage: String = "vi",
+    ): String {
         if (subgraph.nodes.isEmpty()) return ""
         return buildString {
             append("CHARACTERS ON THIS PAGE (use these renderings exactly; never invent names)\n")
             subgraph.nodes.forEach { n ->
                 append("[").append(n.id).append("] ")
-                append(n.canonicalSourceName).append(" → ").append(n.targetName)
+                // v85: a copied, untranslated title is not an enforced rendering.
+                val copiedTitle = GlossaryCopyGuard.isBlockedCharacterCopy(
+                    n.canonicalSourceName, n.targetName, n.isUserEdited("targetName"), sourceLanguage, targetLanguage,
+                )
+                if (copiedTitle) {
+                    append(n.canonicalSourceName).append(" → (translate the title into the target language)")
+                } else {
+                    append(n.canonicalSourceName).append(" → ").append(n.targetName)
+                }
                 val aliasSummary = n.aliases
                     .filter { it.sourceForm.isNotBlank() && it.targetForm.isNotBlank() }
+                    // v85: drop copied, untranslated title aliases.
+                    .filterNot {
+                        GlossaryCopyGuard.isBlockedCharacterCopy(
+                            it.sourceForm, it.targetForm, n.isUserEdited("targetName"), sourceLanguage, targetLanguage,
+                        )
+                    }
                     .distinctBy { it.sourceForm.lowercase(Locale.ROOT) }
                     .take(3)
                     .joinToString(", ") { "${it.sourceForm} → ${it.targetForm}" }

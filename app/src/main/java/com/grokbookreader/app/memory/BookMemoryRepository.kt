@@ -49,6 +49,7 @@ class BookMemoryRepository(
     private val onProfileDeleted: (String) -> Unit = {},
     private val targetLanguage: () -> String = { "vi" },
     private val onMigrationLog: (String) -> Unit = {},
+    private val sourceLanguage: () -> String = { "en" },
 ) {
     private val mutex = Mutex()
     private val profileMutexes = mutableMapOf<String, Mutex>()
@@ -173,6 +174,7 @@ class BookMemoryRepository(
                     sourceText,
                     maxRelationships(),
                     targetLanguage(),
+                    sourceLanguage(),
                 )
                 updateProfile(profileId) { merged }
                 merged

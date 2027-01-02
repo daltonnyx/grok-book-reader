@@ -65,6 +65,7 @@ class GrokBookReaderApp : Application() {
         bookMemoryRepository = BookMemoryRepository(
             persistence = SharedPreferencesBookMemoryPersistence(this),
             targetLanguage = { settingsRepository.current().targetLanguage },
+            sourceLanguage = { settingsRepository.current().sourceLanguage },
             maxGlossaryTerms = { settingsRepository.current().maxGlossaryTerms },
             maxRelationships = { settingsRepository.current().maxRelationships },
             onProfileDeleted = { profileId ->

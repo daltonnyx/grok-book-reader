@@ -205,7 +205,7 @@ fun BookMemoryScreen(
                                 current.copy(
                                     glossary = current.glossary.map { existing ->
                                         if (existing.sourceTerm.equals(updated.sourceTerm, ignoreCase = true)) {
-                                            updated.copy(userEdited = true, updatedAtMs = now)
+                                            updated.copy(userEdited = true, updatedAtMs = now, copyRepair = "")
                                         } else {
                                             existing
                                         }
@@ -1090,6 +1090,9 @@ private fun GlossaryEditor(
                     Text("${entry.sourceTerm} → ${entry.targetTerm}", fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     val meta = buildList {
                         if (entry.userEdited) add("Locked")
+                        // v85: copied-term repair status.
+                        if (!entry.userEdited && entry.copyRepair == com.grokbookreader.app.memory.GlossaryCopyGuard.STATUS_AUTO_FIXED) add("auto-fixed")
+                        if (!entry.userEdited && entry.copyRepair == com.grokbookreader.app.memory.GlossaryCopyGuard.STATUS_NEEDS_TRANSLATION) add("needs translation")
                         if (entry.seenCount > 1) add("seen ${entry.seenCount}×")
                     }.joinToString(" · ")
                     if (meta.isNotBlank()) {
@@ -1117,6 +1120,7 @@ private fun GlossaryEditor(
                                 targetTerm = target.trim(),
                                 note = note.trim(),
                                 userEdited = true,
+                                copyRepair = "",
                                 pronunciation = if (targetChanged && !changed) "" else pronunciation.trim(),
                                 pronunciationUserEdited = if (changed) true else if (targetChanged) false else entry.pronunciationUserEdited,
                             ),

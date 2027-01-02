@@ -373,7 +373,7 @@ class BetterVoicesV58Test {
             """{"glossaryUpdates":[
                 {"sourceTerm":"Hermione","targetTerm":"Hermione","pronunciation":"ハーマイオニー"},
                 {"sourceTerm":"Harry","targetTerm":"Harry","pronunciation":null}
-            ],"characterUpdates":[{"name":"Luna","targetName":"Luna","addressStyle":"","pronunciation":"Lunae"}]}""",
+            ],"characterUpdates":[{"name":"Luna","targetName":"Luna","addressStyle":"","pronunciation":"Lunae"},{"name":"Hermione","targetName":"Hermione","addressStyle":""},{"name":"Harry","targetName":"Harry","addressStyle":""}]}""",
         )!!
         var profile = BookMemoryMerger.merge(BookProfile("b", "Book"), update, 1L)
         assertEquals("ハーマイオニー", profile.glossary.first { it.sourceTerm == "Hermione" }.pronunciation)

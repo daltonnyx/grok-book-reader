@@ -62,11 +62,17 @@ object ComicConsistency {
     fun isGenericTitle(term: String): Boolean = fold(term) in genericTitles
 
     /** Known names: characters (name/target name) and glossary terms that look like names. */
-    fun knownNames(profile: BookProfile?): List<KnownName> {
+    fun knownNames(
+        profile: BookProfile?,
+        sourceLanguage: String = "en",
+        targetLanguage: String = "vi",
+    ): List<KnownName> {
         if (profile == null) return emptyList()
         val out = LinkedHashMap<String, KnownName>()
         profile.charactersAndAddress.forEach { c ->
             if (isGenericTitle(c.name)) return@forEach
+            // v85: a title whose target name is just the copied source is not an enforced rendering.
+            if (com.grokbookreader.app.memory.GlossaryCopyGuard.isBlockedCharacterCopy(c, sourceLanguage, targetLanguage)) return@forEach
             val fullForms = com.grokbookreader.app.memory.CharacterNamePolicy.fullSourceForms(c)
             val given = com.grokbookreader.app.memory.CharacterNamePolicy.givenNameMapping(c)
             val spellings = (fullForms + listOf(c.targetName))
@@ -87,6 +93,11 @@ object ComicConsistency {
             val target = g.targetTerm.trim()
             if (source.length < 2 || target.isEmpty()) return@forEach
             if (!looksLikeName(source) || isGenericTitle(source)) return@forEach
+            // v85: never restore an untranslated copied term.
+            if (com.grokbookreader.app.memory.GlossaryCopyGuard.isBlockedGlossaryCopy(
+                    g, profile.charactersAndAddress, sourceLanguage, targetLanguage,
+                )
+            ) return@forEach
             val existingCharacter = profile.charactersAndAddress.firstOrNull {
                 RelationshipRules.norm(it.name) == RelationshipRules.norm(source)
             }
