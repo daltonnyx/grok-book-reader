@@ -695,7 +695,19 @@ object GlossaryTermMatcher {
         return appearsIn(prepare(sourceText), term)
     }
 
-    fun appearsIn(page: PreparedPage, term: String): Boolean {
+    /**
+     * v86: stricter matching for character-name detection. Fuzzy OCR tolerance never changes the
+     * first letter, is off for short forms (< 7 letters, e.g. given-name forms like "Xinghe"),
+     * and matching stays on whole-word boundaries.
+     */
+    fun nameAppearsIn(sourceText: String, term: String): Boolean {
+        if (term.isBlank() || sourceText.isEmpty()) return false
+        return appearsIn(prepare(sourceText), term, strictName = true)
+    }
+
+    fun appearsIn(page: PreparedPage, term: String): Boolean = appearsIn(page, term, strictName = false)
+
+    fun appearsIn(page: PreparedPage, term: String, strictName: Boolean): Boolean {
         val needle = normalize(term)
         if (needle.isEmpty()) return false
         if (usesSubstringMatch(needle)) {
@@ -706,7 +718,7 @@ object GlossaryTermMatcher {
         if (termWords.isEmpty()) {
             return page.variants.any { it.text.contains(needle) }
         }
-        val fuzzy = needle.count { it.isLetter() } >= 6 &&
+        val fuzzy = needle.count { it.isLetter() } >= (if (strictName) 7 else 6) &&
             !com.grokbookreader.app.comic.ComicConsistency.isGenericTitle(needle)
         for (variant in page.variants) {
             val words = variant.words
@@ -714,7 +726,7 @@ object GlossaryTermMatcher {
             for (start in 0..words.size - termWords.size) {
                 var matched = true
                 for (j in termWords.indices) {
-                    val ok = wordMatches(termWords[j], words[start + j], j == last, fuzzy)
+                    val ok = wordMatches(termWords[j], words[start + j], j == last, fuzzy, strictName)
                     if (!ok) {
                         matched = false
                         break
@@ -728,7 +740,7 @@ object GlossaryTermMatcher {
         if (termWords.size > 1 && needle.count { it.isLetter() } >= 6 &&
             termWords.all { it.length >= 3 }) {
             val combined = termWords.joinToString("")
-            if (page.variants.any { v -> v.words.any { wordMatches(combined, it, final = true, fuzzy = false) } }) {
+            if (!strictName && page.variants.any { v -> v.words.any { wordMatches(combined, it, final = true, fuzzy = false) } }) {
                 return true
             }
         }
@@ -803,9 +815,9 @@ object GlossaryTermMatcher {
         return out
     }
 
-    private fun wordMatches(term: String, page: String, final: Boolean, fuzzy: Boolean): Boolean {
+    private fun wordMatches(term: String, page: String, final: Boolean, fuzzy: Boolean, strictName: Boolean = false): Boolean {
         if (term == page) return true
-        if (fuzzy && similar(term, page)) return true
+        if (fuzzy && similar(term, page) && (!strictName || term.first() == page.firstOrNull())) return true
         if (!final) return false
         for (suffix in SUFFIXES) {
             if (page.length > suffix.length && page.endsWith(suffix)) {
@@ -813,7 +825,7 @@ object GlossaryTermMatcher {
                 // The stem must start at the same word boundary as the original page word.
                 if (stem == term) return true
                 if (suffix == "es" && (stem + "e") == term) return true
-                if (fuzzy && similar(term, stem)) return true
+                if (fuzzy && similar(term, stem) && (!strictName || term.first() == stem.firstOrNull())) return true
             }
         }
         return false

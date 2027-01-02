@@ -83,6 +83,13 @@ class GrokBookReaderApp : Application() {
             },
         )
         // v71: scrub stale Translation: blocks from context.json and denied names from scene.json on startup.
+        characterGraphStore.onCleanupLog = { msg ->
+            errorLogRepository.record(
+                source = com.grokbookreader.app.errors.ErrorLogSource.BOOK_MEMORY,
+                message = msg,
+                endpoint = "denied-name-cleanup",
+            )
+        }
         bookMemoryRepository.current().profiles.forEach { profile ->
             characterGraphStore.getOrMigrate(profile, settingsRepository.current().targetLanguage)
             val cleanedScene = com.grokbookreader.app.translation.SceneStore(java.io.File(filesDir, ComicStampCache.ROOT_DIR_NAME)).sanitize(profile.id, profile.deniedNames)

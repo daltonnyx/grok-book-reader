@@ -77,6 +77,14 @@ object CharacterGraphGuard {
         if (translation.isBlank() || graph.nodes.isEmpty()) return GuardFix(translation, emptyList())
         val expectedNodes = LinkedHashMap<String, CharacterNode>()
         // v80: a node the model returned counts only if that character is written in this source.
+        // v86: ignore denied entries that are plausible renderings of another character's name.
+        val deniedNames = graph.deniedNames.filterNot { d ->
+            graph.nodes.any { n ->
+                (listOf(n.canonicalSourceName) + n.aliases.map { it.sourceForm }).any { form ->
+                    CharacterNamePolicy.fold(d) in CharacterNamePolicy.renderingsOf(form)
+                }
+            }
+        }
         val detected = CharacterGraphPrompt.detectNodesInSource(graph, source)
         val detectedIds = detected.map { it.id }.toSet()
         returnedNodeIds.forEach { ref ->
@@ -100,14 +108,20 @@ object CharacterGraphGuard {
         if (missing.size == 1) {
             val who = missing.single()
             val replacement = who.expectedTargetForSource(source)
-            val bad = graph.deniedNames.firstOrNull { d -> d.isNotBlank() && GlossaryTermMatcher.appearsIn(out, d) }
+            // v86: never replace text that is a valid rendering of a name written in this source,
+            // and only act when the expected character is genuinely written in the source.
+            val expectedInSource = who.allSourceForms().any { GlossaryTermMatcher.nameAppearsIn(source, it) }
+            val bad = if (!expectedInSource) null else deniedNames.firstOrNull { d ->
+                d.isNotBlank() && GlossaryTermMatcher.appearsIn(out, d) &&
+                    !CharacterNamePolicy.isRenderingOfSourceToken(d, source)
+            }
             if (bad != null) {
                 out = replaceIgnoreCase(out, bad, replacement)
                 notes += "graph-guard[" + who.id + "]: denied " + bad + " -> " + replacement
                 return GuardFix(out, notes)
             }
             val foreign = graph.nodes.filter { it.id !in expectedIds }.firstOrNull { other ->
-                other.allSourceForms().any { GlossaryTermMatcher.appearsIn(source, it) } &&
+                other.allSourceForms().any { GlossaryTermMatcher.nameAppearsIn(source, it) } &&
                     other.validTargetRenderings().any { GlossaryTermMatcher.appearsIn(out, it) }
             }
             if (foreign != null) {

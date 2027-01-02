@@ -26,12 +26,12 @@ object ComicConsistency {
             (spellings + givenSourceForms).distinctBy { it.lowercase(Locale.ROOT) }
 
         fun matchesSource(source: String): Boolean =
-            allSourceSpellings().any { GlossaryTermMatcher.appearsIn(source, it) }
+            allSourceSpellings().any { GlossaryTermMatcher.nameAppearsIn(source, it) }
 
         fun expectedForSource(source: String): String {
-            val fullHit = spellings.any { GlossaryTermMatcher.appearsIn(source, it) }
+            val fullHit = spellings.any { GlossaryTermMatcher.nameAppearsIn(source, it) }
             if (fullHit || givenExpected.isNullOrBlank()) return expected
-            val givenHit = givenSourceForms.any { GlossaryTermMatcher.appearsIn(source, it) }
+            val givenHit = givenSourceForms.any { GlossaryTermMatcher.nameAppearsIn(source, it) }
             return if (givenHit) givenExpected else expected
         }
     }
@@ -227,7 +227,9 @@ object ComicConsistency {
             wrong.none { o -> o !== h && o.range.first <= h.range.first && o.range.last >= h.range.last && o.range != h.range }
         }.distinctBy { it.range }.sortedBy { it.range.first }
         val wrongNames = hits.map { it.name.canonical }.distinct()
-        if (missing.size == 1 && wrongNames.size == 1) {
+        // v86: never replace text that validly renders a name written in this source.
+        val protectedHits = hits.any { h -> com.grokbookreader.app.memory.CharacterNamePolicy.isRenderingOfSourceToken(translation.substring(h.range), source) }
+        if (missing.size == 1 && wrongNames.size == 1 && !protectedHits) {
             val replacement = missing.single().expectedForSource(source)
             val sb = StringBuilder(translation)
             hits.sortedByDescending { it.range.first }.forEach { h ->
@@ -311,7 +313,8 @@ object ComicConsistency {
             }
         }
         val ordered = hits.sortedBy { it.first }
-        if (ordered.size == missing.size) {
+        val protectedHit = ordered.any { r -> com.grokbookreader.app.memory.CharacterNamePolicy.isRenderingOfSourceToken(translation.substring(r), source) }
+        if (ordered.size == missing.size && !protectedHit) {
             val sb = StringBuilder(translation)
             ordered.indices.reversed().forEach { i ->
                 val r = ordered[i]
@@ -334,7 +337,7 @@ object ComicConsistency {
         targetLanguage: String,
     ): Fix {
         if (source.isBlank() || translation.isBlank()) return Fix(translation, emptyList())
-        val named = names.filter { n -> n.matchesSource(source) || GlossaryTermMatcher.appearsIn(source, n.canonical) }
+        val named = names.filter { n -> n.matchesSource(source) || GlossaryTermMatcher.nameAppearsIn(source, n.canonical) }
         val sourceNames = if (named.isNotEmpty()) named else {
             sourceNameTokens(source).map { token ->
                 KnownName(token, listOf(token), token, true)
@@ -354,9 +357,10 @@ object ComicConsistency {
         // 1. A nickname leaked from address style / relationships.
         val leak = leakedNicknames.firstOrNull { nick ->
             nick.isNotBlank() && GlossaryTermMatcher.appearsIn(translation, nick) &&
-                !fold(nick).equals(fold(rendered))
+                !fold(nick).equals(fold(rendered)) &&
+                !com.grokbookreader.app.memory.CharacterNamePolicy.isRenderingOfSourceToken(nick, source)
         }
-        if (leak != null && GlossaryTermMatcher.appearsIn(source, leak)) {
+        if (leak != null && GlossaryTermMatcher.nameAppearsIn(source, leak)) {
             val replaced = replaceIgnoreCase(translation, leak, rendered)
             return Fix(replaced, listOf("nickname \"" + leak + "\" restored to \"" + rendered + "\""))
         }
@@ -367,7 +371,7 @@ object ComicConsistency {
         val nameLike = words.size in 1..3 && words.all { it.first().isUpperCase() }
         val sourceIsName = fold(source).replace(" ", "").contains(fold(who.canonical).replace(" ", "")) &&
             sourceNameTokens(source).isNotEmpty() && words(source) <= 4
-        if (nameLike && sourceIsName && GlossaryTermMatcher.appearsIn(source, stripped) && !fold(stripped).equals(fold(rendered))) {
+        if (nameLike && sourceIsName && GlossaryTermMatcher.nameAppearsIn(source, stripped) && !fold(stripped).equals(fold(rendered))) {
             val suffix = translation.trim().removePrefix(stripped)
             return Fix(rendered + suffix, listOf("name \"" + stripped + "\" restored to \"" + rendered + "\""))
         }
@@ -381,7 +385,7 @@ object ComicConsistency {
                 f != fold(rendered) && !f.equals(fold(who.canonical)) &&
                     candidate.split(Regex("\\s+")).none { fold(it) in ordinaryCapitalized }
             }
-        if (phrase != null && sourceNames.isNotEmpty() && GlossaryTermMatcher.appearsIn(source, phrase)) {
+        if (phrase != null && sourceNames.isNotEmpty() && GlossaryTermMatcher.nameAppearsIn(source, phrase)) {
             val replaced = translation.replace(phrase, rendered)
             return Fix(replaced, listOf("name \"" + phrase + "\" restored to \"" + rendered + "\""))
         }

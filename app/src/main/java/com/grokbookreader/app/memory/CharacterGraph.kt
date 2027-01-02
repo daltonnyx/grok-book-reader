@@ -33,7 +33,8 @@ data class CharacterNode(
         val out = LinkedHashSet<String>()
         out += CharacterNamePolicy.spacingVariants(canonicalSourceName)
         aliases.forEach { a ->
-            if (a.sourceForm.trim().length >= 2) {
+            // v86: one-syllable / surname-only aliases never identify a character.
+            if (a.sourceForm.trim().length >= 2 && !CharacterNamePolicy.isWeakAlias(a.sourceForm, canonicalSourceName)) {
                 out += CharacterNamePolicy.spacingVariants(a.sourceForm)
             }
         }
@@ -46,19 +47,20 @@ data class CharacterNode(
     /** Returns the authoritative target rendering for [sourceText] (alias/given form if only that form appeared, else full targetName). */
     fun expectedTargetForSource(sourceText: String): String {
         val fullHit = CharacterNamePolicy.spacingVariants(canonicalSourceName).any {
-            GlossaryTermMatcher.appearsIn(sourceText, it)
+            GlossaryTermMatcher.nameAppearsIn(sourceText, it)
         }
         if (fullHit) return targetName.ifBlank { canonicalSourceName }
         for (alias in aliases) {
+            if (CharacterNamePolicy.isWeakAlias(alias.sourceForm, canonicalSourceName)) continue
             if (alias.targetForm.isNotBlank() &&
-                CharacterNamePolicy.spacingVariants(alias.sourceForm).any { GlossaryTermMatcher.appearsIn(sourceText, it) }
+                CharacterNamePolicy.spacingVariants(alias.sourceForm).any { GlossaryTermMatcher.nameAppearsIn(sourceText, it) }
             ) {
                 return alias.targetForm
             }
         }
         val synthetic = CharacterNote(canonicalSourceName, targetName, "")
         val given = CharacterNamePolicy.givenNameMapping(synthetic)
-        if (given != null && given.sourceForms.any { GlossaryTermMatcher.appearsIn(sourceText, it) }) {
+        if (given != null && given.sourceForms.any { GlossaryTermMatcher.nameAppearsIn(sourceText, it) }) {
             return given.targetGivenName
         }
         return targetName.ifBlank { canonicalSourceName }
@@ -308,9 +310,25 @@ class CharacterGraphStore(private val storageDir: File?) {
         return decoded
     }
 
+    /** v86: optional sink for cleanup notes (wired to the Error Log). */
+    @Volatile
+    var onCleanupLog: ((String) -> Unit)? = null
+
+    private fun cleanDenied(graph: CharacterGraph, profile: BookProfile?): CharacterGraph {
+        val chars = (profile?.charactersAndAddress.orEmpty()) + graph.nodes.map {
+            CharacterNote(it.canonicalSourceName, it.targetName, "", aliases = it.aliases.map { a -> a.sourceForm })
+        }
+        val (kept, removed) = CharacterNamePolicy.deniedCleanup(graph.deniedNames, chars, profile?.glossary.orEmpty())
+        if (removed.isEmpty()) return graph
+        val cleaned = graph.copy(deniedNames = kept)
+        save(cleaned)
+        onCleanupLog?.invoke("v86 removed denied name(s) from character graph of '" + (profile?.title ?: graph.bookId) + "': " + removed.joinToString())
+        return cleaned
+    }
+
     @Synchronized
     fun getOrMigrate(profile: BookProfile, targetLanguage: String): CharacterGraph {
-        get(profile.id)?.let { return it }
+        get(profile.id)?.let { return cleanDenied(it, profile) }
         val migrated = CharacterGraphMigration.fromBookProfile(profile, targetLanguage)
         save(migrated)
         return migrated
@@ -484,7 +502,7 @@ object CharacterGraphPrompt {
     fun detectNodesInSource(graph: CharacterGraph, sourceText: String): List<CharacterNode> {
         if (sourceText.isBlank() || graph.nodes.isEmpty()) return emptyList()
         return graph.nodes.filter { node ->
-            node.allSourceForms().any { form -> GlossaryTermMatcher.appearsIn(sourceText, form) }
+            node.allSourceForms().any { form -> GlossaryTermMatcher.nameAppearsIn(sourceText, form) }
         }
     }
 

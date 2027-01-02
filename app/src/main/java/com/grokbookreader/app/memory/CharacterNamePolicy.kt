@@ -53,6 +53,42 @@ object CharacterNamePolicy {
         "gang" to "Cương", "sheng" to "Thánh", "de" to "Đức", "zhi" to "Chí", "ping" to "Bình",
     )
 
+
+    /** v86: additional common pinyin syllables, used only for rendering checks and alias analysis (not for automatic renaming). */
+    private val extraSino: Map<String, String> = mapOf(
+        "guang" to "Quang", "duan" to "Đoan", "ming" to "Minh", "jian" to "Kiếm", "qiang" to "Cường", "xiang" to "Tương",
+        "xiong" to "Hùng", "quan" to "Toàn", "chuan" to "Xuyên", "shuang" to "Sương", "zhen" to "Chân", "zheng" to "Chính",
+        "zhong" to "Trung", "zhuo" to "Trác", "zong" to "Tông", "zun" to "Tôn", "zuo" to "Tả", "chang" to "Trường",
+        "chao" to "Triều", "chen" to "Thần", "chi" to "Trì", "chou" to "Sừu", "chu" to "Sở", "chun" to "Xuân",
+        "cong" to "Thông", "cui" to "Thôi", "dai" to "Đới", "dan" to "Đan", "dang" to "Đảng", "di" to "Địch",
+        "dian" to "Điền", "diao" to "Điêu", "dou" to "Đậu", "du" to "Đỗ", "duo" to "Đa", "er" to "Nhị",
+        "fa" to "Pháp", "fang" to "Phương", "fu" to "Phù", "gan" to "Cam", "ge" to "Cát", "geng" to "Canh",
+        "gong" to "Cung", "gou" to "Câu", "guan" to "Quan", "gui" to "Quế", "guo" to "Quách", "heng" to "Hành",
+        "hou" to "Hầu", "hui" to "Huy", "hun" to "Hồn", "ji" to "Kỷ", "jia" to "Gia", "jie" to "Kiệt",
+        "jing" to "Kinh", "jiu" to "Cửu", "ju" to "Cư", "jue" to "Quyết", "kai" to "Khải", "kan" to "Kham",
+        "kang" to "Khang", "ke" to "Khắc", "kuang" to "Khuông", "kun" to "Côn", "lai" to "Lai", "lang" to "Lang",
+        "le" to "Lạc", "leng" to "Lãnh", "lian" to "Liêm", "liao" to "Liêu", "lie" to "Liệt", "ling" to "Lăng",
+        "lou" to "Lâu", "luan" to "Loan", "lun" to "Luân", "lv" to "Lữ", "man" to "Mạn", "mao" to "Mao",
+        "mei" to "Mỹ", "men" to "Môn", "mi" to "Mễ", "mian" to "Miễn", "miao" to "Miêu", "min" to "Mẫn",
+        "mou" to "Mưu", "na" to "Na", "nai" to "Nại", "ni" to "Ni", "nian" to "Niên", "niao" to "Điểu",
+        "nie" to "Niếp", "niu" to "Ngưu", "nong" to "Nông", "nu" to "Nỗ", "ou" to "Âu", "pan" to "Phan",
+        "pang" to "Bàng", "pei" to "Bùi", "pi" to "Bì", "pian" to "Thiên", "piao" to "Phiêu", "pin" to "Phẩm",
+        "po" to "Phá", "pu" to "Phổ", "qi" to "Tề", "qiao" to "Kiều", "qie" to "Thiết", "qin" to "Cầm",
+        "qiu" to "Khâu", "qu" to "Cù", "que" to "Khuyết", "ran" to "Nhiên", "rang" to "Nhượng", "rong" to "Dung",
+        "rou" to "Nhu", "ru" to "Như", "ruan" to "Nguyễn", "run" to "Nhuận", "sai" to "Sài", "san" to "Tam",
+        "sang" to "Tang", "se" to "Sắc", "sha" to "Sa", "shang" to "Thượng", "shao" to "Thiệu", "she" to "Xà",
+        "shi" to "Thạch", "shou" to "Thủ", "si" to "Tư", "su" to "Tô", "sui" to "Tùy", "tai" to "Thái",
+        "tan" to "Đàm", "tao" to "Đào", "teng" to "Đằng", "ti" to "Thể", "tie" to "Thiết", "ting" to "Đình",
+        "tong" to "Đồng", "tu" to "Đồ", "tuan" to "Đoàn", "tun" to "Đồn", "tuo" to "Thác", "wan" to "Vạn",
+        "wang" to "Vãng", "wei" to "Vi", "wo" to "Ngọa", "wu" to "Vũ", "xia" to "Hạ", "xian" to "Tiên",
+        "xiao" to "Hiểu", "xie" to "Tạ", "xing" to "Hành", "xiu" to "Tú", "xu" to "Hứa", "xue" to "Học",
+        "xun" to "Huân", "yan" to "Nghiêm", "yao" to "Yêu", "yin" to "Dần", "ying" to "Anh", "yong" to "Dũng",
+        "you" to "Hữu", "yu" to "Vũ", "yuan" to "Viên", "yun" to "Duẫn", "zan" to "Tán", "zang" to "Tang",
+        "zao" to "Tảo", "zhai" to "Trại", "zhan" to "Chiến", "zhao" to "Chiêu", "zhe" to "Giả", "zhi" to "Trí",
+        "zhou" to "Châu", "zhuang" to "Trang", "zhui" to "Truy", "zhun" to "Chuẩn",
+    )
+    private val sinoAll: Map<String, String> by lazy { extraSino + sino }
+
     private fun segmentSyllables(word: String): List<String>? {
         if (word.isEmpty()) return emptyList()
         for (len in minOf(6, word.length) downTo 1) {
@@ -167,7 +203,7 @@ object CharacterNamePolicy {
     fun fullSourceForms(note: CharacterNote): List<String> {
         val forms = LinkedHashSet<String>()
         forms += spacingVariants(note.name)
-        note.aliases.forEach { a ->
+        strongAliases(note).forEach { a ->
             val clean = a.trim()
             if (clean.length >= 2 && !ComicConsistency.isGenericTitle(clean)) {
                 forms += spacingVariants(clean)
@@ -417,7 +453,11 @@ object CharacterNamePolicy {
             if (g.userEdited) return@filter true
             val valid = charTargetsByForm[compact(g.sourceTerm)] ?: return@filter true
             if (fold(g.targetTerm) in valid) return@filter true
-            newlyDenied += g.targetTerm.trim()
+            // v86: a target that validly renders its own source term (e.g. "Hong" => "Hồng") or another
+            // character's name is not a bad name; drop the shadowing entry but do not deny the target.
+            val rendersOwnSource = fold(g.targetTerm) in renderingsOf(g.sourceTerm) ||
+                words(g.sourceTerm).any { fold(g.targetTerm) in renderingsOf(it) }
+            if (!rendersOwnSource) newlyDenied += g.targetTerm.trim()
             notes += "dropped shadowing glossary '${g.sourceTerm} => ${g.targetTerm}'"
             false
         }
@@ -463,7 +503,7 @@ object CharacterNamePolicy {
     fun cleanProfile(profile: BookProfile, targetLanguage: String): BookProfile =
         sanitizeProfile(profile, targetLanguage).profile
 
-    const val VERSION = 2
+    const val VERSION = 3
 
     data class MigrationResult(
         val snapshot: BookMemorySnapshot,
@@ -476,11 +516,17 @@ object CharacterNamePolicy {
         val logs = mutableListOf<String>()
         val profiles = snapshot.profiles.map { profile ->
             val report = sanitizeProfile(profile, targetLanguage)
+            // v86: remove denied names that are plausible renderings of another name or a short surname.
+            val (keptDenied, removedDenied) = deniedCleanup(report.profile.deniedNames, report.profile.charactersAndAddress, report.profile.glossary)
+            if (removedDenied.isNotEmpty()) {
+                logs += "[" + profile.title + "] v86 removed denied name(s): " + removedDenied.joinToString()
+            }
+            val cleanedReport = report.copy(profile = report.profile.copy(deniedNames = keptDenied))
             if (report.notes.isNotEmpty()) {
                 logs += "[${profile.title}] " + report.notes.joinToString("; ")
             }
-            if (!report.changed) profile
-            else report.profile.copy(userGlossaryRevision = profile.userGlossaryRevision + 1)
+            if (!cleanedReport.changed && removedDenied.isEmpty()) profile
+            else cleanedReport.profile.copy(userGlossaryRevision = profile.userGlossaryRevision + 1)
         }
         return MigrationResult(
             snapshot = snapshot.copy(profiles = profiles, characterNameVersion = VERSION),
@@ -517,5 +563,151 @@ object CharacterNamePolicy {
             .map { it.trim() }
             .filter { it.length >= 2 && fold(it) !in authoritative && !ComicConsistency.isGenericTitle(it) }
             .distinctBy { fold(it) }
+    }
+
+    // ---------------- v86: weak aliases and protected renderings ----------------
+
+    private val syllableKeys: Set<String> by lazy { sinoAll.keys }
+
+    /** Common Chinese surnames in pinyin (folded), used to reject surname-only aliases. */
+    private val commonSurnames = setOf(
+        "hong", "ye", "li", "wang", "zhang", "liu", "chen", "yang", "zhao", "huang", "zhou", "wu", "xu", "sun",
+        "hu", "zhu", "gao", "lin", "he", "guo", "ma", "luo", "liang", "song", "zheng", "xie", "han", "tang",
+        "feng", "yu", "dong", "xiao", "cheng", "cao", "yuan", "deng", "xu", "fu", "shen", "zeng", "peng", "lv",
+        "su", "lu", "jiang", "cai", "jia", "ding", "wei", "xue", "ye", "yan", "du", "dai", "xia", "zhong",
+        "wang", "tian", "ren", "jiang", "fan", "fang", "shi", "yao", "tan", "liao", "zou", "xiong", "jin",
+        "lu", "hao", "kong", "bai", "cui", "kang", "mao", "qiu", "qin", "jiang", "shi", "gu", "hou", "shao",
+        "meng", "long", "wan", "duan", "cao", "qian", "tang", "yin", "li", "yi", "chang", "wu", "qiao", "he",
+        "lai", "gong", "wen", "pang", "lan", "yin", "ni", "ou", "rong", "leng", "xin", "chu", "ji", "mi",
+    )
+
+    private fun words(text: String): List<String> =
+        fold(text).split(Regex("""[\s\-]+""")).filter { it.isNotEmpty() }
+
+    private fun segmentAll(word: String): List<String>? {
+        if (word.isEmpty()) return emptyList()
+        for (len in minOf(6, word.length) downTo 1) {
+            val head = word.substring(0, len)
+            if (head !in sinoAll) continue
+            val rest = segmentAll(word.substring(len)) ?: continue
+            return listOf(head) + rest
+        }
+        return null
+    }
+
+    private fun sinoVietnameseAll(name: String): String? {
+        val ws = fold(name).split(" ").filter { it.isNotEmpty() }
+        if (ws.isEmpty() || ws.size > 4) return null
+        val out = mutableListOf<String>()
+        for (w in ws) {
+            val direct = sinoAll[w]
+            if (direct != null) out += direct
+            else out += (segmentAll(w) ?: return null).map { sinoAll.getValue(it) }
+        }
+        if (compact(out.joinToString(" ")) == compact(name)) return null
+        return out.joinToString(" ")
+    }
+
+    /** True when [word] is a single pinyin syllable (or a short Latin token that behaves like one). */
+    fun isSingleSyllable(word: String): Boolean {
+        val w = fold(word).replace(" ", "")
+        if (w.isEmpty()) return false
+        if (w.any { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HAN }) return w.length <= 1
+        if (w in syllableKeys) return true
+        val seg = segmentAll(w)
+        if (seg != null) return seg.size <= 1
+        return w.length <= 4
+    }
+
+    /**
+     * v86: an alias that is only one syllable or only a surname must not identify a character
+     * (e.g. alias "Hong" on "xinghe" matched "Hong Guang" / "Hong Duan").
+     */
+    fun isWeakAlias(alias: String, canonical: String): Boolean {
+        val a = alias.trim()
+        if (a.isEmpty()) return true
+        if (compact(a) == compact(canonical)) return false
+        val aw = words(a)
+        if (aw.size != 1) return false
+        val w = aw.single()
+        val canonWords = words(canonical)
+        if (canonWords.size >= 2 && w == canonWords.first()) return true
+        if (w in commonSurnames) return true
+        return isSingleSyllable(w)
+    }
+
+    /** Aliases of [note] that may identify it in source text. */
+    fun strongAliases(note: CharacterNote): List<String> =
+        note.aliases.filter { it.trim().length >= 2 && !isWeakAlias(it, note.name) }
+
+    /**
+     * v86: plausible target-language renderings of one source name token/phrase:
+     * the folded source itself plus its Sino-Vietnamese rendering (when segmentable).
+     */
+    fun renderingsOf(sourceForm: String): Set<String> {
+        val out = LinkedHashSet<String>()
+        val f = fold(sourceForm)
+        if (f.isEmpty()) return out
+        out += f
+        sinoVietnameseAll(sourceForm)?.let { out += fold(it) }
+        // Also allow each syllable's rendering on its own (surname or given syllable).
+        words(sourceForm).forEach { w ->
+            out += w
+            sinoAll[w]?.let { out += fold(it) }
+            segmentAll(w)?.forEach { syl -> sinoAll[syl]?.let { out += fold(it) } }
+        }
+        return out
+    }
+
+    /**
+     * v86: true when [candidate] (a denied name or replacement victim) is a plausible rendering of a
+     * name token that is actually written in [source]. Such text must never be replaced by a guard.
+     */
+    fun isRenderingOfSourceToken(candidate: String, source: String): Boolean {
+        val c = fold(candidate).trim()
+        if (c.isEmpty() || source.isBlank()) return false
+        val cWords = c.split(" ").filter { it.isNotEmpty() }
+        val srcWords = Regex("""[\p{L}\p{M}]+""").findAll(source).map { it.value }.toList()
+        if (srcWords.isEmpty()) return false
+        val n = cWords.size
+        for (start in 0..srcWords.size - n) {
+            val phrase = srcWords.subList(start, start + n).joinToString(" ")
+            if (c in renderingsOf(phrase)) return true
+        }
+        // Single candidate word equal to the rendering of one syllable inside a joined source token.
+        if (n == 1) {
+            for (w in srcWords) {
+                if (c in renderingsOf(w)) return true
+            }
+        }
+        return false
+    }
+
+    /** v86: denied entries that are plausible renderings of some character/glossary source name, or a short surname. */
+    fun deniedCleanup(
+        denied: List<String>,
+        characters: List<CharacterNote>,
+        glossary: List<GlossaryEntry>,
+    ): Pair<List<String>, List<String>> {
+        val renderings = HashSet<String>()
+        characters.forEach { c ->
+            (listOf(c.name) + c.aliases).forEach { form ->
+                renderings += renderingsOf(form)
+                words(form).forEach { renderings += renderingsOf(it) }
+            }
+        }
+        glossary.forEach { g ->
+            renderings += renderingsOf(g.sourceTerm)
+            words(g.sourceTerm).forEach { renderings += renderingsOf(it) }
+        }
+        val kept = mutableListOf<String>()
+        val removed = mutableListOf<String>()
+        denied.forEach { d ->
+            val f = fold(d)
+            val single = !f.contains(' ')
+            val shortSurname = single && (f in commonSurnames || sinoAll.values.any { fold(it) == f } || isSingleSyllable(f))
+            if (f in renderings || shortSurname) removed += d else kept += d
+        }
+        return kept to removed
     }
 }

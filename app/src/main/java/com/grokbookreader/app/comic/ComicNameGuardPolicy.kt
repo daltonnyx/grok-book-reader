@@ -62,10 +62,10 @@ object ComicNameGuardPolicy {
     }
 
     fun nicknameAllowed(source: String, nickname: String): Boolean =
-        nickname.isNotBlank() && GlossaryTermMatcher.appearsIn(source, nickname)
+        nickname.isNotBlank() && GlossaryTermMatcher.nameAppearsIn(source, nickname)
 
     private fun inSource(source: String, name: ComicConsistency.KnownName): Boolean =
-        name.matchesSource(source) || GlossaryTermMatcher.appearsIn(source, name.canonical)
+        name.matchesSource(source) || GlossaryTermMatcher.nameAppearsIn(source, name.canonical)
 
     private fun mentionsTranslation(text: String, name: ComicConsistency.KnownName): Boolean {
         if (name.spellings.any { GlossaryTermMatcher.appearsIn(text, it) }) return true
