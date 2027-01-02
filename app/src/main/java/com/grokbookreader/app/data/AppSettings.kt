@@ -83,6 +83,8 @@ data class AppSettings(
     val autoFixNames: Boolean = true,
     /** v75: draw OCR lines, group unions, bubble regions and placement path. */
     val debugOverlay: Boolean = false,
+    /** v84: tapping a translated stamp toggles it between shown and see-through. */
+    val tapBubbleToPeek: Boolean = true,
 ) {
     fun effectiveVoiceId(): String = customVoiceId.trim().ifBlank { voiceId }
 

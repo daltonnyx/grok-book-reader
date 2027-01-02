@@ -89,6 +89,7 @@ class OverlayService : Service() {
     private var stampView: ComicStampOverlayView? = null
     private var stampWindowManager: WindowManager? = null
     private var stampUsesAccessibilityOverlay = false
+    private var stampTouchWindows: ComicStampTouchWindows? = null
     private val comicTurns = com.grokbookreader.app.playback.PageTurnCoordinator(scope)
     private val comicJob: Job? get() = comicTurns.job
     private var comicDebounceJob: Job? = null
@@ -161,6 +162,8 @@ class OverlayService : Service() {
             app.settingsRepository.settings.collect { settings ->
                 stampView?.setBackgroundOpacity(settings.comicBubbleOpacity)
                 stampView?.setDebugOverlay(settings.debugOverlay)
+                stampView?.setTapToPeekEnabled(settings.tapBubbleToPeek)
+                syncStampTouchWindows()
             }
         }
         engine.setAutoNext(app.settingsRepository.current().autoTurnPage)
@@ -1318,6 +1321,7 @@ class OverlayService : Service() {
         val peeking = !comicPeeking.value
         comicPeeking.value = peeking
         stampView?.setStampsVisible(!peeking)
+            syncStampTouchWindows()
         noteComicStampMutation()
     }
 
@@ -1433,6 +1437,7 @@ class OverlayService : Service() {
     private fun hideComicStamps() {
         comicPeeking.value = false
         stampView?.clearStamps()
+        syncStampTouchWindows()
         stampView?.setStampsVisible(true)
     }
 
@@ -1600,6 +1605,7 @@ class OverlayService : Service() {
             if (decision.clearStampsImmediately) {
                 comicPeeking.value = false
                 stampView?.clearStamps()
+        syncStampTouchWindows()
                 stampView?.setStampsVisible(true)
             }
             engine.cancelPageSpeech()
@@ -1822,6 +1828,7 @@ class OverlayService : Service() {
         val stampsWereVisible = stampView?.hasStamps() == true
         if (!fromAutoTurn || !stampsWereVisible) {
             stampView?.clearStamps()
+        syncStampTouchWindows()
         }
         ensureStampOverlay()
         setOverlayHiddenForCapture(true)
@@ -1992,6 +1999,7 @@ class OverlayService : Service() {
             }
             if (fromAutoTurn && stampsWereVisible) {
                 stampView?.clearStamps()
+        syncStampTouchWindows()
                 stampView?.setDebugArtFrame(artArea)
             }
             if (lastComicContext.isBlank()) loadComicContextForActiveBook()
@@ -2286,6 +2294,7 @@ class OverlayService : Service() {
         if (stamps.isNotEmpty()) {
             stampView?.setStamps(stamps)
             stampView?.setStampsVisible(!peeking)
+            syncStampTouchWindows()
             stampView?.visibility = android.view.View.VISIBLE
         }
     }
@@ -2322,6 +2331,7 @@ class OverlayService : Service() {
             (application as GrokBookReaderApp).settingsRepository.current().comicBubbleOpacity,
         )
         view.setDebugOverlay((application as GrokBookReaderApp).settingsRepository.current().debugOverlay)
+        view.setTapToPeekEnabled((application as GrokBookReaderApp).settingsRepository.current().tapBubbleToPeek)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -2352,16 +2362,33 @@ class OverlayService : Service() {
             stampView = view
             stampWindowManager = hostWindowManager
             stampUsesAccessibilityOverlay = accessibility
+            stampTouchWindows = ComicStampTouchWindows(hostContext, hostWindowManager, type) { id ->
+                stampView?.togglePeek(id)
+            }
+            syncStampTouchWindows()
             true
         } catch (_: Exception) {
             false
         }
     }
 
+    /** v84: place one small touch window over each visible stamp when tap-to-peek is on. */
+    private fun syncStampTouchWindows() {
+        val windows = stampTouchWindows ?: return
+        val view = stampView
+        if (view == null) {
+            windows.clear()
+            return
+        }
+        windows.sync(view.stampScreenRects())
+    }
+
     private fun detachStampOverlay() {
         val view = stampView ?: return
         val host = stampWindowManager ?: windowManager
         runCatching { host.removeView(view) }
+        stampTouchWindows?.clear()
+        stampTouchWindows = null
         stampView = null
         stampWindowManager = null
         stampUsesAccessibilityOverlay = false
@@ -2372,6 +2399,7 @@ class OverlayService : Service() {
         stampView?.setStamps(stamps)
         stampView?.setStampsVisible(!comicPeeking.value)
         stampView?.visibility = android.view.View.VISIBLE
+        syncStampTouchWindows()
         noteComicStampMutation()
     }
 

@@ -18,6 +18,7 @@ object TtsPreferences {
     private const val AUTO_FIX_PRONOUNS = "auto_fix_pronouns_v74"
     private const val AUTO_FIX_NAMES = "auto_fix_names_v80"
     private const val DEBUG_OVERLAY = "debug_overlay_v75"
+    private const val TAP_BUBBLE_TO_PEEK = "tap_bubble_to_peek_v84"
 
     fun read(prefs: SharedPreferences, base: AppSettings): AppSettings = ReaderSettings.sanitize(
         base.copy(
@@ -33,6 +34,7 @@ object TtsPreferences {
             autoFixPronouns = prefs.getBoolean(AUTO_FIX_PRONOUNS, false),
             autoFixNames = prefs.getBoolean(AUTO_FIX_NAMES, true),
             debugOverlay = prefs.getBoolean(DEBUG_OVERLAY, false),
+            tapBubbleToPeek = prefs.getBoolean(TAP_BUBBLE_TO_PEEK, true),
         ),
     )
 
@@ -47,4 +49,5 @@ object TtsPreferences {
             .putBoolean(AUTO_FIX_PRONOUNS, settings.autoFixPronouns)
             .putBoolean(AUTO_FIX_NAMES, settings.autoFixNames)
             .putBoolean(DEBUG_OVERLAY, settings.debugOverlay)
+            .putBoolean(TAP_BUBBLE_TO_PEEK, settings.tapBubbleToPeek)
 }

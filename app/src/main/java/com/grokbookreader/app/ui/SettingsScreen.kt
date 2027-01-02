@@ -195,6 +195,11 @@ fun SettingsScreen(
             checked = settings.debugOverlay,
             subtitle = "Draw OCR line boxes, bubble group unions, detected bubble regions, inscribed rectangles, and the placement path of each stamp.",
         ) { checked -> onSettingsChange { it.copy(debugOverlay = checked) } }
+        ToggleRow(
+            label = "Tap bubble to peek",
+            checked = settings.tapBubbleToPeek,
+            subtitle = "Tap a translated bubble to make it see-through and show the original, then tap again to show the translation. Touches outside bubbles still reach the reader.",
+        ) { checked -> onSettingsChange { it.copy(tapBubbleToPeek = checked) } }
         Text("Voice", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         val pickerVoices = (voices + VoiceInfo.FALLBACK.filter { fallback ->
             voices.none { it.voiceId.equals(fallback.voiceId, ignoreCase = true) }

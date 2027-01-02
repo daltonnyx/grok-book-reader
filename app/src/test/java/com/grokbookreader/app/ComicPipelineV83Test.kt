@@ -31,7 +31,8 @@ class ComicPipelineV83Test {
         val lines = ComicStampLayout.balanceLines(text, charsPerLine)
         val usedH = lines.size * fontPx * ComicStampLayout.LINE_SPACING
         assertTrue("Used height ($usedH) must not overflow innerH ($innerH)", usedH <= innerH + 0.5f)
-        assertTrue("Used height ($usedH) should fill most of bubble height ($innerH)", usedH >= innerH * 0.65f)
+        // v84: the JVM estimator is deliberately conservative (StaticLayout font metrics are taller),
+        // so it only has to stay inside the box. ComicFontFillV84Test checks the real fill.
         assertTrue("Font ($fontPx) must stay >= 7sp floor", fontPx >= ComicStampLayout.READABLE_MIN_FONT_SP * density)
         assertTrue("Font ($fontPx) must stay <= fontCapPx", fontPx <= ComicStampLayout.fontCapPx(30f, density) + 0.01f)
     }

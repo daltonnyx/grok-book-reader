@@ -34,6 +34,10 @@ object ComicStampLayout {
     const val MAX_FONT_HARD_SP = 44f
     const val READABLE_MIN_FONT_SP = 7f
     const val LINE_SPACING = 1.05f
+    /** v84: conservative average glyph width (fraction of font size) so the JVM estimate stays below StaticLayout. */
+    const val CONSERVATIVE_CHAR_WIDTH = 0.80f
+    /** v84: conservative line height (fraction of font size) versus StaticLayout font metrics. */
+    const val CONSERVATIVE_LINE_HEIGHT = 1.45f
     const val MAX_EXPAND = 1.25f
 
     fun opaque(color: Int): Int = color or 0xFF000000.toInt()
@@ -208,11 +212,11 @@ object ComicStampLayout {
         val inset = insetPx(fontPx)
         val width = (box.width - inset * 2).coerceAtLeast(1)
         val height = (box.height - inset * 2).coerceAtLeast(1)
-        val charWidth = (fontPx * 0.62f).coerceAtLeast(1f)
+        val charWidth = (fontPx * CONSERVATIVE_CHAR_WIDTH).coerceAtLeast(1f)
         val charsPerLine = (width / charWidth).toInt().coerceAtLeast(1)
         val compact = text.trim().replace(Regex("\\s+"), " ")
         val lines = ((compact.length + charsPerLine - 1) / charsPerLine).coerceAtLeast(1)
-        val needed = lines * fontPx * LINE_SPACING
+        val needed = lines * fontPx * CONSERVATIVE_LINE_HEIGHT
         return needed <= height + 0.5f
     }
 
@@ -220,12 +224,12 @@ object ComicStampLayout {
         val inset = insetPx(fontPx)
         val width = (box.width - inset * 2).coerceAtLeast(1)
         val height = (box.height - inset * 2).coerceAtLeast(1)
-        val charWidth = (fontPx * 0.62f).coerceAtLeast(1f)
+        val charWidth = (fontPx * CONSERVATIVE_CHAR_WIDTH).coerceAtLeast(1f)
         val charsPerLine = (width / charWidth).toInt().coerceAtLeast(1)
         val longestWord = text.split(Regex("\\s+")).maxOfOrNull { it.length } ?: 0
         if (longestWord > charsPerLine) return false
         val lines = balanceLines(text, charsPerLine).size
-        val needed = lines * fontPx * LINE_SPACING
+        val needed = lines * fontPx * CONSERVATIVE_LINE_HEIGHT
         return needed <= height + 0.5f
     }
 

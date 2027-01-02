@@ -58,3 +58,13 @@ When debug overlay is enabled, `ComicStampOverlayView` draws:
 - **Green**: connected white-region bounds
 - **Yellow**: final stamp layout rectangles
 - **Red labels**: placement path (`box`, `extra`, or `skipped`)
+
+## v84: font fit uses the layout that is drawn, and tap-to-peek
+
+v83 built every StaticLayout on one shared mutable TextPaint. Later measurements and word-width checks changed that paint's text size, so a cached layout was drawn at a different size from the one it was measured with. That produced the huge, overlapping, clipped text on Star Martial God 5/10.
+
+In v84, ComicStampTextFit builds each layout on its own TextPaint copy, and the cache key stores the exact size bits and width. The layout returned for drawing is the one that was checked. A size fits only when the layout height is within the inner box height and every line width is within the inner width. Because balanced line breaking is not strictly monotonic, the search scans down from the cap in small steps and refines upward, instead of relying on a binary search. Line spacing stays at 1.05. The JVM estimator uses a conservative glyph width (0.80 of the font size) and line height (1.45 of the font size).
+
+Tap-to-peek: the drawing overlay stays FLAG_NOT_TOUCHABLE. When "Tap bubble to peek" is on (default), ComicStampTouchWindows places one small transparent window over each visible stamp. Touches outside those rectangles reach the app underneath. A tap shorter than 200 ms with little movement toggles that stamp between shown and a thin outline. Per-stamp peek resets when the stamps are cleared or replaced by another page. The global eye-button peek still hides all stamps and removes the touch windows. A swipe that starts on a stamp is delivered to that stamp's touch window and cannot be forwarded to the reader, so it does not turn the page. Swipes that start outside stamps work as before.
+
+Cache prefix: v84.
