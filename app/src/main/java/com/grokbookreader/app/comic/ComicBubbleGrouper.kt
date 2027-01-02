@@ -48,7 +48,11 @@ object ComicBubbleGrouper {
         val isNote = BooleanArray(usable.size) { ComicStampGeometry.isTranslatorNote(usable[it].text) }
         val isFx = BooleanArray(usable.size) { ComicBubbleMatch.isFx(usable[it].text, usable[it].bounds) }
         val thicknesses = IntArray(usable.size) { ComicTextOrientation.glyphThicknessPx(usable[it]) }
-        val maxSpan = IntArray(usable.size) { (thicknesses[it] * 2).coerceAtLeast(20) }
+        // v87: lines inside one white bubble may be separated by a larger gap (emphasis lines), so allow more.
+        val maxSpan = IntArray(usable.size) {
+            val base = (thicknesses[it] * 2).coerceAtLeast(20)
+            if ((regionIds?.get(it) ?: -1) >= 0) maxOf(base, (thicknesses[it] * 3).coerceAtLeast(20)) else base
+        }
 
         for (i in usable.indices) {
             if (isNote[i]) continue
@@ -158,6 +162,8 @@ object ComicBubbleGrouper {
         val hyphenBreak = upper.text.trimEnd().endsWith("-") &&
             lower.text.trimStart().firstOrNull()?.isLetter() == true
         val maxStackGap = when {
+            // v87: same white bubble: a larger/bolder emphasis line may sit a bit farther from its neighbours.
+            sameWhite -> (line * 1.6f).toInt().coerceAtLeast(8)
             hyphenBreak -> (line * 1.25f).toInt().coerceAtLeast(8)
             hOverlap.toFloat() / minW >= 0.40f -> (line * 0.90f).toInt().coerceAtLeast(6)
             else -> (line * 0.75f).toInt().coerceAtLeast(6)
@@ -187,7 +193,7 @@ object ComicBubbleGrouper {
 
         if (!(stacked || sameRow || verticalColumns || thinAdjacent)) return false
 
-        val lineGap = (line * 1.5f).toInt().coerceAtLeast(8)
+        val lineGap = (line * (if (sameWhite) 1.8f else 1.5f)).toInt().coerceAtLeast(8)
         if (!thinAdjacent) {
             if (vGap > lineGap || (hGap > lineGap && !verticalColumns)) return false
         }
@@ -197,7 +203,7 @@ object ComicBubbleGrouper {
         }
 
         // Area-ratio guard: only skip for same-row partial pieces or thin edge fragments (never stacked lines).
-        if (!(sameRow && partialSide) && !thinAdjacent) {
+        if (!(sameRow && partialSide) && !thinAdjacent && !(sameWhite && stacked)) {
             val union = a.bounds.union(b.bounds)
             val parts = (a.bounds.area + b.bounds.area).coerceAtLeast(1)
             if (union.area.toFloat() / parts.toFloat() > MAX_UNION_AREA_RATIO) return false

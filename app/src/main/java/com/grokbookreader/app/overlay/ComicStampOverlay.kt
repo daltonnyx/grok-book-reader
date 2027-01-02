@@ -36,6 +36,7 @@ class ComicStampOverlayView(context: Context) : View(context) {
     private var debugGroupUnions: List<ComicRect> = emptyList()
     private var debugSkipped: List<ComicRect> = emptyList()
     private var debugArtFrame: ComicPageArt.ArtArea? = null
+    private var debugDropped: List<Pair<ComicRect, String>> = emptyList()
     private var tapToPeekEnabled: Boolean = true
     private val peekedIds = HashSet<Int>()
     private data class PreparedStamp(
@@ -84,6 +85,12 @@ class ComicStampOverlayView(context: Context) : View(context) {
         debugLineBoxes = lineBoxes
         debugGroupUnions = groupUnions
         debugSkipped = skippedFragments
+        invalidate()
+    }
+
+    /** v87: OCR lines that were filtered out or bubbles left without a stamp, with the reason. */
+    fun setDebugDropped(items: List<Pair<ComicRect, String>>) {
+        debugDropped = items
         invalidate()
     }
 
@@ -175,6 +182,13 @@ class ComicStampOverlayView(context: Context) : View(context) {
         }
         drawDebug(canvas, debugLineBoxes, 0xFFFF9800.toInt()) // OCR lines: orange
         drawDebug(canvas, debugGroupUnions, 0xFF2196F3.toInt()) // group unions: blue
+        debugDropped.forEach { (b, reason) ->
+            val v = ComicStampLayout.toViewCoords(b, screenLocation[0], screenLocation[1])
+            debugStroke.color = 0xFFE040FB.toInt() // dropped / unstamped: magenta
+            canvas.drawRect(v.left.toFloat(), v.top.toFloat(), v.right.toFloat(), v.bottom.toFloat(), debugStroke)
+            debugText.color = 0xFFE040FB.toInt()
+            canvas.drawText(reason, v.left.toFloat(), (v.bottom + 26).toFloat(), debugText)
+        }
         debugSkipped.forEach { b ->
             val v = ComicStampLayout.toViewCoords(b, screenLocation[0], screenLocation[1])
             debugText.color = 0xFFD50000.toInt()

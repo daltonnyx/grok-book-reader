@@ -1918,9 +1918,16 @@ class OverlayService : Service() {
                 ?: ComicBoundaryDetector.checker(bitmap)
             val longPanelChecker = pageGrid?.let { ComicBoundaryDetector.longPanelChecker(it) }
                 ?: ComicBoundaryDetector.longPanelChecker(bitmap)
+            // v87: remember OCR lines that never become part of a stamp, with the reason, for debug + Error Log.
+            val droppedLines = mutableListOf<Pair<com.grokbookreader.app.comic.ComicRect, String>>()
             val bubbles = withContext(Dispatchers.Default) {
-                val pageBlocks = ComicPageArt.filter(blocks, artArea, bitmap.width, bitmap.height)
-                    .filterNot { com.grokbookreader.app.comic.ComicStampGeometry.isTranslatorNote(it.text) }
+                val artKept = ComicPageArt.filter(blocks, artArea, bitmap.width, bitmap.height)
+                blocks.filter { it !in artKept }.forEach { droppedLines += it.bounds to "dropped: credit/margin" }
+                val pageBlocks = artKept.filterNot { com.grokbookreader.app.comic.ComicStampGeometry.isTranslatorNote(it.text) }
+                artKept.filter { com.grokbookreader.app.comic.ComicStampGeometry.isTranslatorNote(it.text) }
+                    .forEach { droppedLines += it.bounds to "dropped: translator note" }
+                pageBlocks.filterNot { com.grokbookreader.app.comic.ComicBubbleGrouper.isUsable(it) }
+                    .forEach { droppedLines += it.bounds to "dropped: empty/too small" }
                 val tRegion0 = android.os.SystemClock.elapsedRealtime()
                 pageRegions = if (pageGrid != null) {
                     com.grokbookreader.app.comic.ComicWhiteRegions.fromGrid(pageGrid, pageBlocks.map { it.bounds })
@@ -1938,6 +1945,15 @@ class OverlayService : Service() {
             }
             timing.groupMs = android.os.SystemClock.elapsedRealtime() - tGroup0
             stampView?.setDebugArtFrame(artArea)
+            stampView?.setDebugDropped(droppedLines.toList())
+            if (droppedLines.isNotEmpty()) {
+                app.errorLogRepository.record(
+                    source = com.grokbookreader.app.errors.ErrorLogSource.TRANSLATION,
+                    message = "Comic OCR lines dropped (" + droppedLines.size + "): " +
+                        droppedLines.joinToString("; ") { it.second },
+                    endpoint = "comic dropped lines",
+                )
+            }
             if (settings.debugOverlay) {
                 stampView?.setDebugOverlay(
                     true,
@@ -2213,6 +2229,31 @@ class OverlayService : Service() {
                     speakerConfidence = extra.speakerConfidence,
                 )
                 if (stamp != null) stamps += stamp
+            }
+            // v87: a bubble without a stamp must not vanish silently; show why in debug and log it.
+            run {
+                val unstamped = mutableListOf<Pair<com.grokbookreader.app.comic.ComicRect, String>>()
+                bubbles.forEach { bubble ->
+                    if (stamps.any { it.id == bubble.id }) return@forEach
+                    if (bubble.id in absorbedIds) return@forEach
+                    val t = mergedTranslations[bubble.id]
+                    val reason = when {
+                        t == null -> "no translation returned"
+                        t.isBlank() -> "empty translation"
+                        com.grokbookreader.app.comic.ComicStampGeometry.isTranslatorNote(bubble.sourceText) -> "translator note"
+                        com.grokbookreader.app.comic.ComicStampGeometry.isOneColumnLatinFragment(bubble.sourceText, bubble.boundsPx, bubble.lineBoxesPx) -> "one-column fragment"
+                        else -> "not stamped"
+                    }
+                    unstamped += bubble.boundsPx to ("skipped: " + reason + " '" + bubble.sourceText.take(30) + "'")
+                }
+                if (unstamped.isNotEmpty()) {
+                    app.errorLogRepository.record(
+                        source = com.grokbookreader.app.errors.ErrorLogSource.TRANSLATION,
+                        message = "Comic bubbles not stamped (" + unstamped.size + "): " + unstamped.joinToString("; ") { it.second },
+                        endpoint = "comic unstamped",
+                    )
+                }
+                stampView?.setDebugDropped(droppedLines + unstamped)
             }
             if (stamps.isEmpty()) {
                 if (fromAutoTurn) {
