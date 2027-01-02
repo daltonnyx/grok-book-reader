@@ -165,7 +165,8 @@ class CharacterGraphV72Test {
             returnedNodeIds = listOf("C2"),
             targetLanguage = "vi",
         )
-        assertEquals("An Tuyết Vân thật sự quan tâm đến cậu.", fixSwapped.text)
+        // v80: Diệp Tinh Hà is not written in this source, so the swap is not applied.
+        assertEquals("Diệp Tinh Hà thật sự quan tâm đến cậu.", fixSwapped.text)
     }
 
     // 5. Edge pronoun consistency enforces directed edge pronouns when present and falls back otherwise.

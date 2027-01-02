@@ -76,11 +76,15 @@ object CharacterGraphGuard {
     ): GuardFix {
         if (translation.isBlank() || graph.nodes.isEmpty()) return GuardFix(translation, emptyList())
         val expectedNodes = LinkedHashMap<String, CharacterNode>()
+        // v80: a node the model returned counts only if that character is written in this source.
+        val detected = CharacterGraphPrompt.detectNodesInSource(graph, source)
+        val detectedIds = detected.map { it.id }.toSet()
         returnedNodeIds.forEach { ref ->
             val id = graph.resolveNodeId(ref) ?: return@forEach
+            if (id !in detectedIds) return@forEach
             graph.nodeById(id)?.let { expectedNodes[id] = it }
         }
-        CharacterGraphPrompt.detectNodesInSource(graph, source).forEach { node ->
+        detected.forEach { node ->
             expectedNodes.putIfAbsent(node.id, node)
         }
         if (expectedNodes.isEmpty()) return GuardFix(translation, emptyList())
@@ -103,7 +107,8 @@ object CharacterGraphGuard {
                 return GuardFix(out, notes)
             }
             val foreign = graph.nodes.filter { it.id !in expectedIds }.firstOrNull { other ->
-                other.validTargetRenderings().any { GlossaryTermMatcher.appearsIn(out, it) }
+                other.allSourceForms().any { GlossaryTermMatcher.appearsIn(source, it) } &&
+                    other.validTargetRenderings().any { GlossaryTermMatcher.appearsIn(out, it) }
             }
             if (foreign != null) {
                 val hit = foreign.validTargetRenderings().sortedByDescending { it.length }.first { GlossaryTermMatcher.appearsIn(out, it) }

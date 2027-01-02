@@ -1895,14 +1895,19 @@ class OverlayService : Service() {
             val artArea = artJob.await()
             timing.markOcrEnd()
             val tGroup0 = android.os.SystemClock.elapsedRealtime()
+            var pageRegions: com.grokbookreader.app.comic.ComicWhiteRegions? = null
             val bubbles = withContext(Dispatchers.Default) {
                 val pageBlocks = ComicPageArt.filter(blocks, artArea, bitmap.width, bitmap.height)
                     .filterNot { com.grokbookreader.app.comic.ComicStampGeometry.isTranslatorNote(it.text) }
+                val tRegion0 = android.os.SystemClock.elapsedRealtime()
+                pageRegions = com.grokbookreader.app.comic.ComicWhiteRegions.fromBitmap(bitmap, pageBlocks.map { it.bounds })
+                timing.regionMs = android.os.SystemClock.elapsedRealtime() - tRegion0
                 ComicBubbleGrouper.group(
                     pageBlocks,
                     settings.comicReadsRightToLeft(),
                     hasBoundaryBetween = ComicBoundaryDetector.checker(bitmap),
                     hasLongPanelBorder = ComicBoundaryDetector.longPanelChecker(bitmap),
+                    regions = pageRegions,
                 )
             }
             timing.groupMs = android.os.SystemClock.elapsedRealtime() - tGroup0
@@ -1972,7 +1977,7 @@ class OverlayService : Service() {
             val profile = app.bookMemoryRepository.activeProfile()
             val cacheKey = ComicStampCacheKey(
                 bookId = profile?.id ?: "none",
-                ocrFingerprint = ComicStampCache.fingerprint(bubbles, settings.autoFixPronouns),
+                ocrFingerprint = ComicStampCache.fingerprint(bubbles, settings.autoFixPronouns, settings.autoFixNames),
                 targetLanguage = settings.targetLanguage,
                 userGlossaryRevision = profile?.userGlossaryRevision ?: 0L,
             )
@@ -2092,6 +2097,7 @@ class OverlayService : Service() {
                 bubbles,
                 translatedIds,
                 ComicBoundaryDetector.longPanelChecker(bitmap),
+                pageRegions,
             )
             val stamps = bubbles.mapNotNull { bubble ->
                 if (bubble.id in absorbedIds && bubble.id !in translatedIds) return@mapNotNull null
@@ -2121,6 +2127,9 @@ class OverlayService : Service() {
             val rescuedTranslations = HashMap<Int, String>()
             translation.extraBubbles.forEach { extra ->
                 if (extra.translation.isBlank()) return@forEach
+                if (com.grokbookreader.app.comic.ComicStampGeometry.isTranslatorNote(extra.source) ||
+                    com.grokbookreader.app.comic.ComicStampGeometry.isTranslatorNote(extra.translation)
+                ) return@forEach
                 val bounds = ComicVisionExtraMapper.toFullBitmap(
                     ComicVisionExtraMapper.toCropPixels(extra.boxNorm, crop.width, crop.height),
                     crop.left,
@@ -2162,6 +2171,8 @@ class OverlayService : Service() {
             ).filter { pair ->
                 val extra = pair.first
                 val bounds = pair.second
+                !com.grokbookreader.app.comic.ComicStampGeometry.isTranslatorNote(extra.source) &&
+                    !com.grokbookreader.app.comic.ComicStampGeometry.isTranslatorNote(extra.translation) &&
                 !ComicPageArt.isNonTranslatable(
                     com.grokbookreader.app.comic.ComicOcrBlock(extra.source, bounds),
                     artArea,

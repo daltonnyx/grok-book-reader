@@ -345,7 +345,7 @@ object ComicConsistency {
             nick.isNotBlank() && GlossaryTermMatcher.appearsIn(translation, nick) &&
                 !fold(nick).equals(fold(rendered))
         }
-        if (leak != null) {
+        if (leak != null && GlossaryTermMatcher.appearsIn(source, leak)) {
             val replaced = replaceIgnoreCase(translation, leak, rendered)
             return Fix(replaced, listOf("nickname \"" + leak + "\" restored to \"" + rendered + "\""))
         }
@@ -356,7 +356,7 @@ object ComicConsistency {
         val nameLike = words.size in 1..3 && words.all { it.first().isUpperCase() }
         val sourceIsName = fold(source).replace(" ", "").contains(fold(who.canonical).replace(" ", "")) &&
             sourceNameTokens(source).isNotEmpty() && words(source) <= 4
-        if (nameLike && sourceIsName && !fold(stripped).equals(fold(rendered))) {
+        if (nameLike && sourceIsName && GlossaryTermMatcher.appearsIn(source, stripped) && !fold(stripped).equals(fold(rendered))) {
             val suffix = translation.trim().removePrefix(stripped)
             return Fix(rendered + suffix, listOf("name \"" + stripped + "\" restored to \"" + rendered + "\""))
         }
@@ -370,7 +370,7 @@ object ComicConsistency {
                 f != fold(rendered) && !f.equals(fold(who.canonical)) &&
                     candidate.split(Regex("\\s+")).none { fold(it) in ordinaryCapitalized }
             }
-        if (phrase != null && sourceNames.isNotEmpty()) {
+        if (phrase != null && sourceNames.isNotEmpty() && GlossaryTermMatcher.appearsIn(source, phrase)) {
             val replaced = translation.replace(phrase, rendered)
             return Fix(replaced, listOf("name \"" + phrase + "\" restored to \"" + rendered + "\""))
         }

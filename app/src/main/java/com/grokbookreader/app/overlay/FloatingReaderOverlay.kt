@@ -118,6 +118,7 @@ fun FloatingReaderOverlay(
 ) {
     val state by engine.state.collectAsStateWithLifecycle()
     val debugGlossary by engine.debugGlossary.collectAsStateWithLifecycle()
+    val debugNameChanges by engine.debugNameChanges.collectAsStateWithLifecycle()
     val translateTaps = remember(comicMode) { com.grokbookreader.app.playback.TranslateDoubleTap() }
     val activeProfile = bookMemory.activeProfile()
     var chrome by remember { mutableStateOf(OverlayChromeState()) }
@@ -440,6 +441,19 @@ fun FloatingReaderOverlay(
                         Text(text = "None", color = Color(0xFFD5E4EA), fontSize = 11.sp)
                     } else {
                         debugGlossary.forEach { entry ->
+                            Text(text = entry, color = Color(0xFFD5E4EA), fontSize = 11.sp)
+                        }
+                    }
+                    Text(
+                        text = "Debug: name/pronoun changes",
+                        color = Gold,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (debugNameChanges.isEmpty()) {
+                        Text(text = "None", color = Color(0xFFD5E4EA), fontSize = 11.sp)
+                    } else {
+                        debugNameChanges.forEach { entry ->
                             Text(text = entry, color = Color(0xFFD5E4EA), fontSize = 11.sp)
                         }
                     }

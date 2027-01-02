@@ -11,9 +11,12 @@ object ComicBubbleGrouper {
         rightToLeft: Boolean,
         hasBoundaryBetween: ((ComicRect, ComicRect) -> Boolean)? = null,
         hasLongPanelBorder: ((ComicRect, ComicRect) -> Boolean)? = null,
+        regions: ComicWhiteRegions? = null,
     ): List<ComicBubble> {
         val usable = blocks.filter { isUsable(it) }
         if (usable.isEmpty()) return emptyList()
+        whiteRegions = regions
+        try {
         val joined = joinRowFragments(usable, rightToLeft, hasLongPanelBorder, hasBoundaryBetween)
         val clusters = mergeRowAlignedGroups(
             mergeThinLatinFragments(
@@ -32,6 +35,9 @@ object ComicBubbleGrouper {
                 angleDegrees = representativeAngle(cluster),
                 lineBoxesPx = cluster.map { it.bounds },
             )
+        }
+        } finally {
+            whiteRegions = null
         }
     }
 
@@ -68,7 +74,10 @@ object ComicBubbleGrouper {
                 // Only check the adjacent candidate pair (i, j) itself; scanning non-adjacent
                 // cluster pairs would shoot rays through intermediate text lines inside the
                 // same bubble and shatter 3+ line bubbles.
-                if (hasBoundaryBetween != null && hasBoundaryBetween(blocks[i].bounds, blocks[j].bounds)) {
+                if (regionsForbid(blocks[i].bounds, blocks[j].bounds)) continue
+                if (!sameWhiteRegion(blocks[i].bounds, blocks[j].bounds) &&
+                    hasBoundaryBetween != null && hasBoundaryBetween(blocks[i].bounds, blocks[j].bounds)
+                ) {
                     continue
                 }
                 union(i, j)
@@ -146,6 +155,11 @@ object ComicBubbleGrouper {
         val union = a.bounds.union(b.bounds)
         val parts = (a.bounds.area + b.bounds.area).coerceAtLeast(1)
         if (union.area.toFloat() / parts.toFloat() > MAX_UNION_AREA_RATIO) return false
+        if (regionsForbid(a.bounds, b.bounds)) return false
+        if (bothNonWhite(a.bounds, b.bounds)) {
+            val strict = (line * 0.7f).toInt().coerceAtLeast(4)
+            if (verticalGap > strict || horizontalGap > strict) return false
+        }
         return true
     }
 
@@ -176,6 +190,26 @@ object ComicBubbleGrouper {
             sorted.map { it.first }
         }
     }
+
+    /**
+     * v80: white-region test for the current [group] call. Null when the page pixels are unavailable
+     * (unit tests that only pass boundary lambdas), which keeps the older distance rules.
+     */
+    private var whiteRegions: ComicWhiteRegions? = null
+
+    private fun regionRelation(a: ComicRect, b: ComicRect): ComicWhiteRegions.Relation =
+        whiteRegions?.relation(a, b) ?: ComicWhiteRegions.Relation.UNKNOWN
+
+    /** Different white regions are never the same bubble. */
+    private fun regionsForbid(a: ComicRect, b: ComicRect): Boolean =
+        regionRelation(a, b) == ComicWhiteRegions.Relation.DIFFERENT
+
+    private fun sameWhiteRegion(a: ComicRect, b: ComicRect): Boolean =
+        regionRelation(a, b) == ComicWhiteRegions.Relation.SAME
+
+    /** Neither box sits in a white bubble, so distance rules are stricter. */
+    private fun bothNonWhite(a: ComicRect, b: ComicRect): Boolean =
+        whiteRegions != null && whiteRegions!!.regionOf(a) < 0 && whiteRegions!!.regionOf(b) < 0
 
     private fun joinClusterText(cluster: List<ComicOcrBlock>, rightToLeft: Boolean): String {
         val vertical = cluster.count { ComicTextOrientation.isCjkVerticalColumn(it) } * 2 >= cluster.size
@@ -249,6 +283,7 @@ object ComicBubbleGrouper {
                     val minW = minOf(fb.width, hb.width).coerceAtLeast(1)
                     if (hOverlap.toFloat() / minW < 0.50f) continue
                 }
+                if (regionsForbid(fb, hb)) continue
                 val gapPx = if (beside) hGap else vGap
                 if (gapPx < bestGap) {
                     bestGap = gapPx
@@ -357,10 +392,13 @@ object ComicBubbleGrouper {
         // Side-by-side pieces only. Stacked lines are not row fragments.
         val hOverlap = overlap(a.bounds.left, a.bounds.right, b.bounds.left, b.bounds.right)
         if (hOverlap > minOf(a.bounds.width, b.bounds.width) * 0.5f) return false
-        if (hasLongPanelBorder != null && hasLongPanelBorder(a.bounds, b.bounds)) return false
+        if (regionsForbid(a.bounds, b.bounds)) return false
+        val sameWhite = sameWhiteRegion(a.bounds, b.bounds)
+        if (!sameWhite && hasLongPanelBorder != null && hasLongPanelBorder(a.bounds, b.bounds)) return false
+        if (bothNonWhite(a.bounds, b.bounds) && hGap > (line * 0.7f).toInt().coerceAtLeast(4)) return false
         val partial = minOf(a.bounds.width, b.bounds.width) < maxOf(a.bounds.width, b.bounds.width) * 0.75f
-        if (!partial && hasLongPanelBorder == null && hasBoundaryBetween != null && hasBoundaryBetween(a.bounds, b.bounds)) return false
-        if (!partial && hasLongPanelBorder != null && hasBoundaryBetween != null && hasBoundaryBetween(a.bounds, b.bounds)) {
+        if (!sameWhite && !partial && hasLongPanelBorder == null && hasBoundaryBetween != null && hasBoundaryBetween(a.bounds, b.bounds)) return false
+        if (!sameWhite && !partial && hasLongPanelBorder != null && hasBoundaryBetween != null && hasBoundaryBetween(a.bounds, b.bounds)) {
             // A bubble outline between two full lines of similar width is a separate bubble.
             return false
         }
@@ -422,9 +460,12 @@ object ComicBubbleGrouper {
         }
         val frac = maxOf(alignedFraction(a, b), alignedFraction(b, a))
         if (frac < 0.50f) return false
-        if (hasLongPanelBorder != null && hasLongPanelBorder(ab, bb)) return false
+        if (regionsForbid(ab, bb)) return false
+        val sameWhite = sameWhiteRegion(ab, bb)
+        if (!sameWhite && hasLongPanelBorder != null && hasLongPanelBorder(ab, bb)) return false
+        if (bothNonWhite(ab, bb) && hGap > (line * 0.7f).toInt().coerceAtLeast(4)) return false
         val partialSide = minOf(ab.width, bb.width) < maxOf(ab.width, bb.width) * 0.75f
-        if (!partialSide && hasBoundaryBetween != null && hasBoundaryBetween(ab, bb)) return false
+        if (!sameWhite && !partialSide && hasBoundaryBetween != null && hasBoundaryBetween(ab, bb)) return false
         // Separate bubbles side by side are both wide and sit apart; clipped pieces overlap or nearly touch
         // the main lines and at least one side is a partial row.
         val smaller = if (ab.area <= bb.area) ab else bb
@@ -445,7 +486,10 @@ object ComicBubbleGrouper {
         bubbles: List<ComicBubble>,
         translatedIds: Set<Int>,
         hasLongPanelBorder: ((ComicRect, ComicRect) -> Boolean)? = null,
+        regions: ComicWhiteRegions? = null,
     ): Pair<Map<Int, ComicRect>, Set<Int>> {
+        whiteRegions = regions
+        try {
         val bounds = bubbles.associate { it.id to it.boundsPx }.toMutableMap()
         val absorbed = mutableSetOf<Int>()
         for (t in bubbles) {
@@ -463,6 +507,9 @@ object ComicBubbleGrouper {
             bounds[t.id] = box
         }
         return bounds to absorbed
+        } finally {
+            whiteRegions = null
+        }
     }
 
     private fun adjacentSameBubble(
@@ -480,7 +527,9 @@ object ComicBubbleGrouper {
         val rowAligned = vOverlap.toFloat() / minH >= 0.50f && hGap <= (line * 1.5f).toInt().coerceAtLeast(8)
         val touches = hGap <= (line * 1.5f).toInt().coerceAtLeast(8) && vGap <= (line * 1.5f).toInt().coerceAtLeast(8)
         if (!rowAligned && !touches) return false
-        if (hasLongPanelBorder != null && hasLongPanelBorder(a, b)) return false
+        if (regionsForbid(a, b)) return false
+        if (!sameWhiteRegion(a, b) && hasLongPanelBorder != null && hasLongPanelBorder(a, b)) return false
+        if (bothNonWhite(a, b) && hGap > (line * 0.7f).toInt().coerceAtLeast(4) && vGap > (line * 0.7f).toInt().coerceAtLeast(4)) return false
         return true
     }
 
@@ -542,7 +591,9 @@ object ComicBubbleGrouper {
                 if (vOverlap.toFloat() / minH < 0.50f) continue
                 val unionW = maxOf(fb.right, hb.right) - minOf(fb.left, hb.left)
                 if (unionW > hb.width * 1.45f + line * 2) continue
-                if (hasBoundaryBetween != null && hasBoundaryBetween(fb, hb)) continue
+                if (regionsForbid(fb, hb)) continue
+                if (!sameWhiteRegion(fb, hb) && hasBoundaryBetween != null && hasBoundaryBetween(fb, hb)) continue
+                if (bothNonWhite(fb, hb) && hGap > line.coerceAtLeast(6)) continue
                 if (hGap < bestGap) {
                     bestGap = hGap
                     bestHost = j

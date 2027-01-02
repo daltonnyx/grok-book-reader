@@ -111,3 +111,16 @@ Confirmed from the screenshot pixels: the yellow stamp is about x 739–852, y 1
 - After translation mapping, if one of two adjacent same-bubble groups is translated and the other is not, and the smaller area is under 40% of the larger, the translation is stamped on the union of both groups.
 - Stamp geometry stays the v77 behaviour: OCR union plus padding, font shrinks to fit down to 7sp, growth at most 1.25x, StaticLayout measuring, clip.
 - The cache prefix is `v78`.
+
+
+## v80: same white region decides every join
+
+`ComicWhiteRegions` builds one coarse luminance grid per page (4 px cells). OCR line cells are forced interior so glyphs do not split a bubble. The fill travels only through near-white cells and stops at dark outlines and panel borders.
+
+- If two pieces are in white bubbles and their regions differ, they are never merged, even when close. This keeps adjacent bubbles in different panels separate.
+- If they share one white region, they may join even when a panel border lies between their boxes, because the bubble itself crosses that border.
+- If neither piece sits on a white bubble, the older distance rules stay, but stricter: smaller gap, and no merge across a long dark line.
+
+This test is applied to row joining, cluster merging, edge-fragment absorption, thin-fragment merging, row-aligned group merging, and the translation safety net (`expandTranslatedToAdjacent`). The timing line reports the region build as `region N ms` inside `prep`.
+
+Translator notes are never stamped. OCR notes, Vision extras whose source or translation is a note, and translated notes such as `*Ghi chú: Nguyên văn ...` are dropped. A note the model appends to a bubble translation is stripped before stamping.

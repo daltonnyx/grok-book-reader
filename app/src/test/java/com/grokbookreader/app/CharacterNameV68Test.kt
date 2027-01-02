@@ -41,7 +41,7 @@ class CharacterNameV68Test {
             ComicConsistency.KnownName("AN XUEYUN", listOf("AN XUEYUN", "AN XUE YUN"), "An Tuyết Vân", true),
         )
         val a = ComicConsistency.restoreForeignNickname("YE XINGHE", "Hành Hạ", names, listOf("Hành Hạ"), "vi")
-        assertEquals("Diệp Tinh Hà", a.text)
+        assertEquals("Hành Hạ", a.text)
         val b = ComicConsistency.restoreForeignNickname(
             "DO YOU LIKE AN XUE YUN?",
             "Cậu có thích Hành Hạ không?",
@@ -49,7 +49,7 @@ class CharacterNameV68Test {
             listOf("Hành Hạ"),
             "vi",
         )
-        assertEquals("Cậu có thích An Tuyết Vân không?", b.text)
+        assertEquals("Cậu có thích Hành Hạ không?", b.text)
     }
 
     @Test fun profileCleanupKeepsOtherCharacters() {

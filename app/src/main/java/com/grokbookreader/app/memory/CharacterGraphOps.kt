@@ -258,6 +258,12 @@ object CharacterGraphOps {
                         rejections += OpRejection("set_edge", "edge is user-edited: " + fromId + "->" + toId)
                         continue
                     }
+                    val selfValue = op.selfPronoun.trim().ifBlank { existing?.selfPronoun.orEmpty() }
+                    val addressValue = op.addressPronoun.trim().ifBlank { existing?.addressPronoun.orEmpty() }
+                    if (looksLikeCharacterName(current, selfValue) || looksLikeCharacterName(current, addressValue)) {
+                        rejections += OpRejection("set_edge", "pronoun matches a character name or alias: " + selfValue + " / " + addressValue)
+                        continue
+                    }
                     val nextEdge = RelationshipEdge(
                         fromId = fromId,
                         toId = toId,
@@ -361,4 +367,13 @@ object CharacterGraphOps {
         "Emit character/relationship updates as JSON {\"ops\":[...]} using only: " +
             "add_node, add_alias, set_target_name, set_edge, merge_nodes, set_appearance. " +
             "Every op MUST include an exact \"evidence\" quote copied verbatim from the source text; never invent nicknames."
+
+    private fun looksLikeCharacterName(graph: CharacterGraph, value: String): Boolean {
+        val v = value.trim()
+        if (v.length < 2) return false
+        return graph.nodes.any { node ->
+            node.allSourceForms().any { it.equals(v, ignoreCase = true) } ||
+                node.validTargetRenderings().any { it.equals(v, ignoreCase = true) }
+        }
+    }
 }

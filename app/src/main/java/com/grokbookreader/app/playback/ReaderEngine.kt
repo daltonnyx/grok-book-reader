@@ -786,6 +786,34 @@ class ReaderEngine(
         }
     }
 
+    private val _debugNameChanges = MutableStateFlow<List<String>>(emptyList())
+    val debugNameChanges: StateFlow<List<String>> = _debugNameChanges.asStateFlow()
+
+    private fun reviewNameGuards(
+        source: String,
+        before: String,
+        after: String,
+        names: List<com.grokbookreader.app.comic.ComicConsistency.KnownName>,
+        enabled: Boolean,
+        label: String,
+        guardNotes: List<String>,
+        changes: MutableList<String>,
+    ): String {
+        if (!enabled) return before
+        if (before == after) return after
+        val decision = com.grokbookreader.app.comic.ComicNameGuardPolicy.review(source, before, after, names)
+        val step = guardNotes.joinToString("; ").ifBlank { "name guard" }
+        if (!decision.accepted) {
+            changes += label + ": " + step + " | " + before + " → " + after + " | " + decision.reason
+            return before
+        }
+        changes += label + ": " + step + " | " + before + " → " + after
+        return after
+    }
+
+    private fun stripModelNotes(text: String): String =
+        com.grokbookreader.app.comic.ComicStampGeometry.stripAppendedNotes(text)
+
     private val _debugGlossary = MutableStateFlow<List<String>>(emptyList())
     val debugGlossary: StateFlow<List<String>> = _debugGlossary.asStateFlow()
 
@@ -1083,6 +1111,7 @@ class ReaderEngine(
             val profileNow = bookMemoryRepository.activeProfile()
             val knownNames = com.grokbookreader.app.comic.ComicConsistency.knownNames(profileNow)
             val notes = mutableListOf<String>()
+            val nameChanges = mutableListOf<String>()
             val fixedTranslations = LinkedHashMap<Int, String>()
             bubbles.forEach { bubble ->
                 val raw = parsed.translations[bubble.id] ?: return@forEach
@@ -1105,8 +1134,18 @@ class ReaderEngine(
                     )
                 } else null
                 val afterNameText = graphNamed?.text ?: restored.text
+                val reviewed = reviewNameGuards(
+                    source = bubble.sourceText,
+                    before = raw,
+                    after = afterNameText,
+                    names = knownNames,
+                    enabled = settings.autoFixNames,
+                    label = "bubble " + bubble.id,
+                    guardNotes = named0.notes + guarded.notes + restored.notes + graphNamed?.notes.orEmpty(),
+                    changes = nameChanges,
+                )
                 val named = restored.copy(
-                    text = afterNameText,
+                    text = reviewed,
                     notes = named0.notes + guarded.notes + restored.notes + graphNamed?.notes.orEmpty(),
                 )
                 val speakerInfo = parsed.speakers[bubble.id]
@@ -1122,7 +1161,10 @@ class ReaderEngine(
                     intimateScene = intimateScene,
                 )
                 notes += (named.notes + pronounced.notes).map { "bubble " + bubble.id + ": " + it }
-                fixedTranslations[bubble.id] = pronounced.text
+                if (pronounced.text != named.text) {
+                    nameChanges += "bubble " + bubble.id + ": pronoun " + named.text + " → " + pronounced.text
+                }
+                fixedTranslations[bubble.id] = stripModelNotes(pronounced.text)
             }
             val fixedExtras = extras.map { extra ->
                 val named0 = com.grokbookreader.app.comic.ComicConsistency.fixNames(extra.source, extra.translation, knownNames)
@@ -1134,7 +1176,17 @@ class ReaderEngine(
                     com.grokbookreader.app.memory.CharacterNamePolicy.leakedNicknames(profileNow),
                     settings.targetLanguage,
                 )
-                val named = restored.copy(notes = named0.notes + guarded.notes + restored.notes)
+                val reviewedExtra = reviewNameGuards(
+                    source = extra.source,
+                    before = extra.translation,
+                    after = restored.text,
+                    names = knownNames,
+                    enabled = settings.autoFixNames,
+                    label = "extra",
+                    guardNotes = named0.notes + guarded.notes + restored.notes,
+                    changes = nameChanges,
+                )
+                val named = restored.copy(text = reviewedExtra, notes = named0.notes + guarded.notes + restored.notes)
                 val pronounced = com.grokbookreader.app.comic.PronounAutoFix.apply(
                     enabled = autoFixPronouns ?: settings.autoFixPronouns,
                     translation = named.text,
@@ -1147,7 +1199,19 @@ class ReaderEngine(
                     intimateScene = intimateScene,
                 )
                 notes += (named.notes + pronounced.notes).map { "extra: " + it }
-                extra.copy(translation = pronounced.text)
+                if (pronounced.text != named.text) {
+                    nameChanges += "extra: pronoun " + named.text + " → " + pronounced.text
+                }
+                extra.copy(translation = stripModelNotes(pronounced.text))
+            }
+            _debugNameChanges.value = nameChanges.toList()
+            if (nameChanges.isNotEmpty()) commitPage {
+                recordFailure(
+                    source = ErrorLogSource.TRANSLATION,
+                    message = "Comic name/pronoun changes: " + nameChanges.joinToString("; "),
+                    endpoint = "comic name guard",
+                    rawBody = nameChanges.joinToString("\n"),
+                )
             }
             if (notes.isNotEmpty()) commitPage {
                 recordFailure(
@@ -1409,14 +1473,34 @@ class ReaderEngine(
             commitPage { if (recordSceneResult) recordScene(sceneBook, result.scene, sceneOn) }
             val (strippedText, chunkMeta) = com.grokbookreader.app.memory.BookChunkMeta.parseAndStrip(result.text)
             val bookGraph = bookMemoryRepository.activeProfile()?.let { characterGraphStore.getOrMigrate(it, settings.targetLanguage) }
-            if (bookGraph != null) {
-                com.grokbookreader.app.memory.CharacterGraphGuard.guardNames(
+            if (bookGraph != null && settings.autoFixNames) {
+                val guardedBook = com.grokbookreader.app.memory.CharacterGraphGuard.guardNames(
                     source = pageText,
                     translation = strippedText,
                     graph = bookGraph,
                     returnedNodeIds = chunkMeta.names,
                     targetLanguage = settings.targetLanguage,
-                ).text
+                )
+                val reviewedBook = com.grokbookreader.app.comic.ComicNameGuardPolicy.review(
+                    source = pageText,
+                    before = strippedText,
+                    after = guardedBook.text,
+                    names = com.grokbookreader.app.comic.ComicConsistency.knownNames(bookMemoryRepository.activeProfile()),
+                )
+                if (reviewedBook.text != strippedText || !reviewedBook.accepted) {
+                    val line = "book page: " + strippedText + " → " + reviewedBook.text +
+                        (if (reviewedBook.accepted) "" else " (" + reviewedBook.reason + ")")
+                    _debugNameChanges.value = listOf(line)
+                    commitPage {
+                        recordFailure(
+                            source = ErrorLogSource.TRANSLATION,
+                            message = "Book name guard: " + line,
+                            endpoint = "book name guard",
+                            rawBody = line,
+                        )
+                    }
+                }
+                reviewedBook.text
             } else {
                 strippedText
             }

@@ -186,6 +186,11 @@ fun SettingsScreen(
             subtitle = "Rewrite pronouns after translation using relationships and seniority. Off = keep Grok's pronouns.",
         ) { checked -> onSettingsChange { it.copy(autoFixPronouns = checked) } }
         ToggleRow(
+            label = "Auto-fix names",
+            checked = settings.autoFixNames,
+            subtitle = "Correct character names after translation only when that name is written in the same bubble. Off = keep Grok's names.",
+        ) { checked -> onSettingsChange { it.copy(autoFixNames = checked) } }
+        ToggleRow(
             label = "Debug overlay",
             checked = settings.debugOverlay,
             subtitle = "Draw OCR line boxes, bubble group unions, detected bubble regions, inscribed rectangles, and the placement path of each stamp.",

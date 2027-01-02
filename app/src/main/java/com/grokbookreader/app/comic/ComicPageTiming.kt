@@ -21,6 +21,7 @@ class ComicPageTiming(private val clock: () -> Long = { SystemClock.elapsedRealt
     var visionEncodeMs: Long = -1
     var artDetectMs: Long = -1
     var groupMs: Long = -1
+    var regionMs: Long = -1
     var cacheLookupMs: Long = -1
     var visionWaitMs: Long = -1
 
@@ -61,6 +62,7 @@ class ComicPageTiming(private val clock: () -> Long = { SystemClock.elapsedRealt
         val sub = buildList {
             if (artDetectMs >= 0) add("art " + artDetectMs + " ms")
             if (groupMs >= 0) add("group " + groupMs + " ms")
+            if (regionMs >= 0) add("region " + regionMs + " ms")
             if (cacheLookupMs >= 0) add("cache " + cacheLookupMs + " ms")
             if (visionWaitMs >= 0) add("visionWait " + visionWaitMs + " ms")
         }

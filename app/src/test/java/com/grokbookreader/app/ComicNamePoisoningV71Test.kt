@@ -88,7 +88,8 @@ class ComicNamePoisoningV71Test {
             leakedNicknames = denied,
             targetLanguage = "vi",
         )
-        assertEquals("Cậu đang tìm Tuyết Vân à?", fixGiven.text)
+        // v80: nickname restore only when the nickname is written in this source.
+        assertEquals("Cậu đang tìm Hành Hạ à?", fixGiven.text)
 
         // Guard repairs "Hành Hạ" -> full name "An Tuyết Vân" when source says "AN XUEYUN".
         val fixFull = ComicConsistency.restoreForeignNickname(
@@ -98,7 +99,7 @@ class ComicNamePoisoningV71Test {
             leakedNicknames = denied,
             targetLanguage = "vi",
         )
-        assertEquals("An Tuyết Vân thật sự quan tâm đến cậu!", fixFull.text)
+        assertEquals("Hành Hạ thật sự quan tâm đến cậu!", fixFull.text)
     }
 
     // 3. Memory-update job never receives our own translation output (breaks self-reinforcing loop).

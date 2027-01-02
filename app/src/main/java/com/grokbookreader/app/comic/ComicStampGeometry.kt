@@ -45,8 +45,24 @@ object ComicStampGeometry {
 
     fun isTranslatorNote(text: String): Boolean {
         val t = text.trim().trimStart('*', '＊', '※').trim()
-        return Regex("(?i)^(tl|t/l|tn|translator'?s?)\\s*note\\b").containsMatchIn(t) ||
-            Regex("(?i)^note\\s*:").containsMatchIn(t)
+        if (Regex("""(?i)^(tl|t/l|tn|translator'?s?)\s*note\b""").containsMatchIn(t)) return true
+        if (Regex("""(?i)^note\s*:""").containsMatchIn(t)) return true
+        // v80: translated notes, e.g. "*Ghi chú: Nguyên văn ...".
+        if (Regex("""(?i)^(ghi chú|ghi chu|chú thích|chu thich|translator note)\b""").containsMatchIn(t)) return true
+        if (Regex("""(?i)\b(nguyên văn|nguyen van)\b""").containsMatchIn(t) && t.length <= 220) return true
+        return false
+    }
+
+    /** v80: drop note lines the model appended to a bubble translation. */
+    fun stripAppendedNotes(text: String): String {
+        if (text.isBlank()) return text
+        val lines = text.lines()
+        val kept = lines.filterNot { isTranslatorNote(it) }
+        var out = kept.joinToString("\n").trim()
+        // Inline trailing note: "... *Ghi chú: ..." or "... (TL Note: ...)"
+        out = Regex("""(?is)\s*[\(\[]?\*\s*(tl|t/l|tn|translator'?s?)\s*note\b.*$""").replace(out, "").trim()
+        out = Regex("""(?is)\s*\*\s*(ghi chú|ghi chu|chú thích)\s*:.*$""").replace(out, "").trim()
+        return out.ifBlank { text.trim() }
     }
 
     fun isVoiceNote(source: String, translation: String): Boolean {
@@ -668,7 +684,7 @@ object ComicStampGeometry {
     ): ComicStamp? {
         val clean = translatedText.trim()
         if (clean.isEmpty()) return null
-        if (isTranslatorNote(sourceText) || isVoiceNote(sourceText, clean)) return null
+        if (isTranslatorNote(sourceText) || isTranslatorNote(clean) || isVoiceNote(sourceText, clean)) return null
         // v77: a surviving one-column Latin fragment is not stamped.
         if (allowBubblePath && isOneColumnLatinFragment(sourceText, ocrBounds, lineBoxes)) return null
         // v77: the stamp box is the group's OCR union plus the small cover padding.

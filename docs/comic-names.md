@@ -34,3 +34,20 @@ This document defines the single source of truth for character names and explain
    - If the translation instead contains another character's name, a leaked nickname, or any entry in `BookProfile.deniedNames`, deterministically replaces it with the authoritative target rendering (given name for given-name source, full name for full-name source).
 6. **Automatic On-Device Cleanup (Migration v2)**:
    - Runs automatically on app load via `CharacterNamePolicy.migrate`: merges duplicate characters, drops non-user glossary entries shadowing characters, cleans `addressStyle` / `relationships` / `rollingSummary`, persists cleaned strings into `deniedNames`, strips legacy `Translation:` blocks from `context.json`, sanitizes `scene.json`, bumps `userGlossaryRevision`, and logs a summary to the Error Log.
+
+
+## v80: name guards only use names written in that bubble
+
+Local name guards (`ComicConsistency.fixNames`, `guardSwappedNames`, `restoreForeignNickname`, `CharacterGraphGuard.guardNames`) may change a translation only when the character being written is named in that bubble's source, using the tolerant `GlossaryTermMatcher`.
+
+- A guard must not insert a name where the translation had none, and must not replace a pronoun or kinship term with a name.
+- A swap is applied only when both names appear in that source.
+- A leaked nickname is restored only when that nickname appears in that source.
+- A node id returned by the model is ignored unless that character is written in the source.
+- Graph `set_edge` rejects `selfPronoun` or `addressPronoun` values that match a character name or alias.
+
+**Auto-fix names** (Settings, default ON) gates these guards. It is part of the comic stamp cache key, together with cache prefix `v80`.
+
+Every applied or rejected name/pronoun change is written to the Error Log and shown in the debug overlay.
+
+**Auto-fix pronouns** still does nothing when the listener is unknown. The slim comic reply omits the listener, so comic pronoun auto-fix stays inactive unless a listener is present (for example on some Vision extras). This is documented rather than adding listener back to the slim reply.

@@ -79,6 +79,8 @@ data class AppSettings(
     val backgroundBatchSize: Int = 3,
     /** v74: local post-translation pronoun rewrites. Off by default, including upgrades. */
     val autoFixPronouns: Boolean = false,
+    /** v80: local name guards after comic/book translation. On by default. */
+    val autoFixNames: Boolean = true,
     /** v75: draw OCR lines, group unions, bubble regions and placement path. */
     val debugOverlay: Boolean = false,
 ) {
