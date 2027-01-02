@@ -24,6 +24,7 @@ class ComicStampOverlayView(context: Context) : View(context) {
     private var debugEnabled: Boolean = false
     private var debugLineBoxes: List<com.grokbookreader.app.comic.ComicRect> = emptyList()
     private var debugGroupUnions: List<com.grokbookreader.app.comic.ComicRect> = emptyList()
+    private var debugSkipped: List<com.grokbookreader.app.comic.ComicRect> = emptyList()
     private val debugStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 3f
@@ -37,10 +38,12 @@ class ComicStampOverlayView(context: Context) : View(context) {
         enabled: Boolean,
         lineBoxes: List<com.grokbookreader.app.comic.ComicRect> = debugLineBoxes,
         groupUnions: List<com.grokbookreader.app.comic.ComicRect> = debugGroupUnions,
+        skippedFragments: List<com.grokbookreader.app.comic.ComicRect> = debugSkipped,
     ) {
         debugEnabled = enabled
         debugLineBoxes = lineBoxes
         debugGroupUnions = groupUnions
+        debugSkipped = skippedFragments
         invalidate()
     }
     private val screenLocation = IntArray(2)
@@ -84,13 +87,18 @@ class ComicStampOverlayView(context: Context) : View(context) {
         getLocationOnScreen(screenLocation)
         drawDebug(canvas, debugLineBoxes, 0xFFFF9800.toInt()) // OCR lines: orange
         drawDebug(canvas, debugGroupUnions, 0xFF2196F3.toInt()) // group unions: blue
+        debugSkipped.forEach { b ->
+            val v = ComicStampLayout.toViewCoords(b, screenLocation[0], screenLocation[1])
+            debugText.color = 0xFFD50000.toInt()
+            canvas.drawText("skipped", v.left.toFloat(), (v.top - 4).coerceAtLeast(24).toFloat(), debugText)
+        }
         stamps.forEach { stamp ->
             stamp.bubbleRegionPx?.let { drawDebug(canvas, listOf(it), 0xFF4CAF50.toInt()) } // region: green
             stamp.inscribedPx?.let { drawDebug(canvas, listOf(it), 0xFFE91E63.toInt()) } // inscribed: pink
             stamp.layoutRectPx?.let { drawDebug(canvas, listOf(it), 0xFFFFEB3B.toInt()) } // layout rect: yellow
             val anchor = stamp.boundsPx
             val v = ComicStampLayout.toViewCoords(anchor, screenLocation[0], screenLocation[1])
-            val label = stamp.placementPath.ifBlank { "legacy" }
+            val label = stamp.placementPath.ifBlank { "box" }
             debugText.color = 0xFFD50000.toInt()
             canvas.drawText(label, v.left.toFloat(), (v.top - 4).coerceAtLeast(24).toFloat(), debugText)
         }
@@ -189,32 +197,34 @@ class ComicStampOverlayView(context: Context) : View(context) {
         val bottom = top + box.height
         canvas.drawRoundRect(RectF(left, top, right, bottom), radius, radius, fillPaint)
 
-        val minSizePx = ComicStampLayout.ABSOLUTE_MIN_FONT_SP * density
+        val minSizePx = ComicStampLayout.READABLE_MIN_FONT_SP * density
         var sizePx = plan.fontSizePx
         var inset = (sizePx * 0.28f).toInt().coerceAtLeast(2)
         var textWidth = (box.width - inset * 2).coerceAtLeast(1)
         var textHeight = (box.height - inset * 2).coerceAtLeast(1)
         var layout = buildLayout(stamp.translatedText, textWidth, sizePx, stamp.textColor)
-        val fitsAtCurrent = layout.height <= textHeight && !hasMidWordBreak(stamp.translatedText, textWidth, sizePx)
-
-        if (!fitsAtCurrent && sizePx > minSizePx) {
-            var low = minSizePx
-            var high = sizePx
-            var bestInset = (minSizePx * 0.28f).toInt().coerceAtLeast(2)
-            var bestTextWidth = (box.width - bestInset * 2).coerceAtLeast(1)
-            var bestTextHeight = (box.height - bestInset * 2).coerceAtLeast(1)
-            var bestLayout = buildLayout(stamp.translatedText, bestTextWidth, minSizePx, stamp.textColor)
-            val fitsAtMin = bestLayout.height <= bestTextHeight && !hasMidWordBreak(stamp.translatedText, bestTextWidth, minSizePx)
-            if (fitsAtMin || bestLayout.height <= bestTextHeight) {
+        fun measuredFits(candidate: StaticLayout, widthLimit: Int, heightLimit: Int, size: Float, allowMidWord: Boolean): Boolean {
+            if (candidate.height > heightLimit) return false
+            if (!allowMidWord && hasMidWordBreak(stamp.translatedText, widthLimit, size)) return false
+            return true
+        }
+        val fitsAtCurrent = measuredFits(layout, textWidth, textHeight, sizePx, allowMidWord = false)
+        if (!fitsAtCurrent) {
+            fun search(allowMidWord: Boolean): Boolean {
+                var low = minSizePx
+                var high = sizePx.coerceAtLeast(minSizePx)
+                var bestInset = (minSizePx * 0.28f).toInt().coerceAtLeast(2)
+                var bestTextHeight = (box.height - bestInset * 2).coerceAtLeast(1)
+                var bestLayout = buildLayout(stamp.translatedText, (box.width - bestInset * 2).coerceAtLeast(1), minSizePx, stamp.textColor)
+                val minWidth = (box.width - bestInset * 2).coerceAtLeast(1)
+                if (!measuredFits(bestLayout, minWidth, bestTextHeight, minSizePx, allowMidWord)) return false
                 repeat(8) {
                     val mid = (low + high) / 2f
                     val midInset = (mid * 0.28f).toInt().coerceAtLeast(2)
                     val midTextWidth = (box.width - midInset * 2).coerceAtLeast(1)
                     val midTextHeight = (box.height - midInset * 2).coerceAtLeast(1)
                     val midLayout = buildLayout(stamp.translatedText, midTextWidth, mid, stamp.textColor)
-                    val midOk = midLayout.height <= midTextHeight &&
-                        (!fitsAtMin || !hasMidWordBreak(stamp.translatedText, midTextWidth, mid))
-                    if (midOk) {
+                    if (measuredFits(midLayout, midTextWidth, midTextHeight, mid, allowMidWord)) {
                         low = mid
                         bestInset = midInset
                         bestTextHeight = midTextHeight
@@ -223,10 +233,20 @@ class ComicStampOverlayView(context: Context) : View(context) {
                         high = mid
                     }
                 }
+                inset = bestInset
+                textHeight = bestTextHeight
+                layout = bestLayout
+                sizePx = low
+                return true
             }
-            inset = bestInset
-            textHeight = bestTextHeight
-            layout = bestLayout
+            if (!search(allowMidWord = false)) {
+                if (!search(allowMidWord = true)) {
+                    val floorInset = (minSizePx * 0.28f).toInt().coerceAtLeast(2)
+                    inset = floorInset
+                    textHeight = (box.height - floorInset * 2).coerceAtLeast(1)
+                    layout = buildLayout(stamp.translatedText, (box.width - floorInset * 2).coerceAtLeast(1), minSizePx, stamp.textColor)
+                }
+            }
         }
 
         // v72: hard clip to the stamp box so text can never overflow onto gutters or neighboring panels.

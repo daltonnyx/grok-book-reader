@@ -27,6 +27,8 @@ object ComicStampLayout {
     const val MAX_FONT_SP = 26f
     const val MIN_FONT_SP = 11f
     const val ABSOLUTE_MIN_FONT_SP = 9.5f
+    /** v77: readable floor used when shrinking text into the OCR box. */
+    const val READABLE_MIN_FONT_SP = 7f
     const val LINE_SPACING = 1.05f
     const val MAX_EXPAND = 1.25f
 
@@ -449,11 +451,23 @@ object ComicStampLayout {
         return low
     }
 
+    internal fun fitsAllowingMidWord(text: String, box: ComicRect, fontPx: Float): Boolean {
+        val inset = (fontPx * 0.28f).toInt().coerceAtLeast(2)
+        val width = (box.width - inset * 2).coerceAtLeast(1)
+        val height = (box.height - inset * 2).coerceAtLeast(1)
+        val charWidth = (fontPx * 0.68f).coerceAtLeast(1f)
+        val charsPerLine = (width / charWidth).toInt().coerceAtLeast(1)
+        val compact = text.trim().replace(Regex("\\s+"), " ")
+        val lines = ((compact.length + charsPerLine - 1) / charsPerLine).coerceAtLeast(1)
+        val needed = lines * fontPx * LINE_SPACING
+        return needed <= height + 0.5f
+    }
+
     internal fun fits(text: String, box: ComicRect, fontPx: Float): Boolean {
         val inset = (fontPx * 0.35f).toInt().coerceAtLeast(2)
         val width = (box.width - inset * 2).coerceAtLeast(1)
         val height = (box.height - inset * 2).coerceAtLeast(1)
-        val charWidth = (fontPx * 0.56f).coerceAtLeast(1f)
+        val charWidth = (fontPx * 0.68f).coerceAtLeast(1f)
         val charsPerLine = (width / charWidth).toInt().coerceAtLeast(1)
         // v72: never break inside a Latin/Vietnamese word when wrapping; shrink font instead.
         val longestWord = text.split(Regex("\\s+")).maxOfOrNull { it.length } ?: 0

@@ -558,6 +558,95 @@ object ComicStampGeometry {
      * Shared stamp builder called by BOTH streaming early stamps and the final pass in OverlayService.
      * Returns null when the item is non-dialogue (translator note or short voice note).
      */
+
+    /**
+     * v77 base placement: OCR union + small padding. Shrink is handled by the overlay using real text measurement.
+     * Grow only as a last resort, symmetrically, at most 1.25x, inside the art frame.
+     */
+    fun placeOnOcrBox(
+        ocrBounds: ComicRect,
+        sourceText: String,
+        translatedText: String,
+        originalLineHeightPx: Int,
+        angleDegrees: Float,
+        pageWidth: Int,
+        pageHeight: Int,
+        artArea: ComicPageArt.ArtArea? = null,
+        neighborBounds: List<ComicRect> = emptyList(),
+        padHPx: Int = 8,
+        padVPx: Int = 6,
+        density: Float = 1f,
+    ): PlacedStamp {
+        val coreBox = clampToArt(ocrBounds, artArea, pageWidth, pageHeight)
+        var box = trimAgainstNeighbors(
+            box = clampToArt(
+                ComicRect(
+                    left = coreBox.left - padHPx,
+                    top = coreBox.top - padVPx,
+                    right = coreBox.right + padHPx,
+                    bottom = coreBox.bottom + padVPx,
+                ),
+                artArea,
+                pageWidth,
+                pageHeight,
+            ),
+            coreBox = coreBox,
+            neighbors = neighborBounds,
+            gapPx = 2,
+        ).union(coreBox)
+        val rotate = allowRotation(sourceText, coreBox, angleDegrees)
+        val renderAngle = if (rotate) {
+            ComicStampLayout.renderAngle(ComicTextOrientation.resolvedAngle(sourceText, coreBox, angleDegrees))
+        } else {
+            0f
+        }
+        val line = originalLineHeightPx.takeIf { it > 0 }?.toFloat() ?: coreBox.height.toFloat().coerceAtLeast(1f)
+        val cap = ComicStampLayout.fontCapPx(line, density)
+        val floor = ComicStampLayout.READABLE_MIN_FONT_SP * density
+        val text = translatedText.trim().ifBlank { " " }
+        var font = ComicStampLayout.largestFittingFont(text, box, floor, cap)
+        if (font == null && !rotate) {
+            // Allow mid-word wrapping at the floor before growing.
+            if (!ComicStampLayout.fitsAllowingMidWord(text, box, floor)) {
+                val maxW = (box.width * 1.25f).roundToInt().coerceAtLeast(box.width)
+                val maxH = (box.height * 1.25f).roundToInt().coerceAtLeast(box.height)
+                var grown = box
+                for (step in 1..5) {
+                    val frac = step / 5f
+                    val w = box.width + ((maxW - box.width) * frac).roundToInt()
+                    val h = box.height + ((maxH - box.height) * frac).roundToInt()
+                    val cx = box.centerX
+                    val cy = box.centerY
+                    val candidate = clampToArt(
+                        ComicRect(cx - w / 2, cy - h / 2, cx - w / 2 + w, cy - h / 2 + h).union(coreBox),
+                        artArea,
+                        pageWidth,
+                        pageHeight,
+                    )
+                    grown = candidate
+                    if (ComicStampLayout.fitsAllowingMidWord(text, candidate, floor)) break
+                }
+                box = grown.union(coreBox)
+            }
+            font = ComicStampLayout.largestFittingFont(text, box, floor, cap)
+                ?: floor
+        }
+        val used = font ?: ComicStampLayout.largestFittingFont(text, box, floor, cap) ?: floor
+        return PlacedStamp(box, coreBox, used, upright = !rotate, renderAngle = renderAngle)
+    }
+
+
+    fun isOneColumnLatinFragment(sourceText: String, bounds: ComicRect, lineBoxes: List<ComicRect>): Boolean {
+        val letters = sourceText.filter { it.isLetter() }
+        if (letters.isEmpty() || letters.any { ComicTextOrientation.isCjk(it) }) return false
+        if (bounds.height <= bounds.width * 1.6f) return false
+        val tokens = sourceText.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val shortTokens = tokens.isNotEmpty() && tokens.all { it.length <= 2 }
+        val narrowLines = lineBoxes.isNotEmpty() && lineBoxes.all { it.width <= maxOf(it.height * 1.4f, 8f) }
+        val narrow = bounds.width < maxOf(bounds.height * 0.35f, 12f)
+        return shortTokens || narrowLines || narrow
+    }
+
     fun buildStamp(
         id: Int,
         sourceText: String,
@@ -580,22 +669,13 @@ object ComicStampGeometry {
         val clean = translatedText.trim()
         if (clean.isEmpty()) return null
         if (isTranslatorNote(sourceText) || isVoiceNote(sourceText, clean)) return null
-        if (allowBubblePath) {
-            val bubble = bubbleFirstStamp(
-                id, sourceText, clean, ocrBounds, originalLineHeightPx, angleDegrees,
-                bitmap, artArea, neighborBounds, density, speaker, listener, speakerConfidence, lineBoxes,
-            )
-            if (bubble != null) return bubble
-        }
-        val interior = detectBubbleInterior(
-            bitmap = bitmap,
-            seed = ocrBounds,
-            artBounds = artArea?.takeIf { it.detected }?.bounds,
-            neighbors = neighborBounds,
-        )
+        // v77: a surviving one-column Latin fragment is not stamped.
+        if (allowBubblePath && isOneColumnLatinFragment(sourceText, ocrBounds, lineBoxes)) return null
+        // v77: the stamp box is the group's OCR union plus the small cover padding.
+        // No flood-fill growth and no inscribed-rectangle layout.
         val padH = (ComicStampLayout.COVER_PAD_H_DP * density).toInt().coerceAtLeast(6)
         val padV = (ComicStampLayout.COVER_PAD_V_DP * density).toInt().coerceAtLeast(4)
-        val placed = computeStampBox(
+        val placed = placeOnOcrBox(
             ocrBounds = ocrBounds,
             sourceText = sourceText,
             translatedText = clean,
@@ -605,7 +685,6 @@ object ComicStampGeometry {
             pageHeight = bitmap.height,
             artArea = artArea,
             neighborBounds = neighborBounds,
-            bubbleInterior = interior,
             padHPx = padH,
             padVPx = padV,
             density = density,
@@ -621,7 +700,7 @@ object ComicStampGeometry {
             sourceText = sourceText,
             translatedText = clean,
             boundsPx = fallbackBox,
-            placementPath = if (allowBubblePath) "fallback" else "extra",
+            placementPath = if (allowBubblePath) "box" else "extra",
             ocrUnionPx = placed.coreBox,
             layoutRectPx = fallbackBox,
             backgroundColor = colors.backgroundColor,

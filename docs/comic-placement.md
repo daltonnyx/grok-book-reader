@@ -83,3 +83,19 @@ Changes:
 - Debug overlay still draws OCR lines (orange), group unions (blue), bubble region (green), inscribed rectangle (pink), and the path label, and now also draws the layout rect (yellow).
 
 The stamp cache prefix is `v76`.
+
+## v77: stamp the OCR union box
+
+On Star Martial God 5/10 with the debug overlay on, every stamp was labelled `fallback`. The bubble "FLAME, DRAGON, AND STAR MARTIAL ARTS; THERE ARE THREE WHOLE STACKS HERE!" had no stamp over its main text. A thin vertical stamp, one character per line ("Lửa, Rồng…"), sat just to the right of that text in its own small blue box.
+
+Root cause: the clipped right-edge letters of those lines (L / , / S / S / !) were a separate OCR group. The bubble outline between the main text and those letters is a dark boundary, so the earlier edge-fragment absorption refused to merge them. The thin group received the bubble translation, and the main group was left unstamped. Bubble-region placement did not run on this page, so the stamps used the fallback box.
+
+The user asked to use the original blue OCR box as the stamp and shrink the font to fit.
+
+- The stamp box is the group's OCR union plus the existing small cover padding. Bubble-first flood fill, region growth, and inscribed-rectangle layout are not used on the hot path.
+- Text is fitted by shrinking the font down to 7sp, wrapping on word boundaries. If the floor still does not fit, mid-word wrapping is allowed. Only then may the box grow symmetrically, by the minimum amount needed and at most 1.25x, staying inside the art frame.
+- The overlay measures with the real `StaticLayout` / `TextPaint`. The JVM estimator uses a conservative character width (0.68em) so it does not claim a fit that the drawn text cannot make. The drawn text is clipped to the stamp box.
+- Before translation, a thin Latin fragment group (tall and narrow, or lines of one or two characters) is merged into the adjacent group it touches or nearly touches (gap under about one line height, overlap at least 50%), even when a small dark gap separates them. Ids are assigned after this merge, and streaming and the final pass use the same group list.
+- If a one-column Latin fragment still survives, it is not stamped, and the debug overlay labels it `skipped`.
+- SFX covers keep the v76 cap: source box plus small padding, growth at most about 1.3x.
+- Debug path labels for OCR stamps are `box`. The cache prefix is `v77`.

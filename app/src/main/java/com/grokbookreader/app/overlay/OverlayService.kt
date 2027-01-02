@@ -1857,7 +1857,12 @@ class OverlayService : Service() {
             }
             timing.groupMs = android.os.SystemClock.elapsedRealtime() - tGroup0
             if (settings.debugOverlay) {
-                stampView?.setDebugOverlay(true, bubbles.flatMap { it.lineBoxesPx }, bubbles.map { it.boundsPx })
+                stampView?.setDebugOverlay(
+                    true,
+                    bubbles.flatMap { it.lineBoxesPx },
+                    bubbles.map { it.boundsPx },
+                    bubbles.filter { com.grokbookreader.app.comic.ComicStampGeometry.isOneColumnLatinFragment(it.sourceText, it.boundsPx, it.lineBoxesPx) }.map { it.boundsPx },
+                )
             }
             val stampDensity = resources.displayMetrics.density
             if (generation != comicGeneration) return

@@ -13,7 +13,9 @@ object ComicBubbleGrouper {
     ): List<ComicBubble> {
         val usable = blocks.filter { isUsable(it) }
         if (usable.isEmpty()) return emptyList()
-        val clusters = absorbEdgeFragments(mergeClusters(usable, hasBoundaryBetween), hasBoundaryBetween)
+        val clusters = mergeThinLatinFragments(
+            absorbEdgeFragments(mergeClusters(usable, hasBoundaryBetween), hasBoundaryBetween),
+        )
         val ordered = sortReadingOrder(clusters, rightToLeft)
         return ordered.mapIndexed { index, cluster ->
             ComicBubble(
@@ -200,6 +202,97 @@ object ComicBubbleGrouper {
         val a = left.lastOrNull() ?: return false
         val b = right.firstOrNull() ?: return false
         return !ComicTextOrientation.isCjk(a) && !ComicTextOrientation.isCjk(b)
+    }
+
+
+    /**
+     * v77: clipped right-edge letters (L / , / S / S / !) can survive as a tall one-column Latin group
+     * beside the real bubble when the bubble outline is treated as a dark boundary.
+     * Merge such a thin group into the adjacent group it touches or nearly touches.
+     */
+    private fun mergeThinLatinFragments(clusters: List<List<ComicOcrBlock>>): List<List<ComicOcrBlock>> {
+        if (clusters.size <= 1) return clusters
+        val mutable = clusters.map { it.toMutableList() }.toMutableList()
+        val absorbed = BooleanArray(mutable.size)
+        for (i in mutable.indices) {
+            if (absorbed[i]) continue
+            val frag = mutable[i]
+            if (!isThinLatinFragment(frag)) continue
+            val fb = clusterBounds(frag)
+            var bestHost = -1
+            var bestGap = Int.MAX_VALUE
+            for (j in mutable.indices) {
+                if (i == j || absorbed[j]) continue
+                val host = mutable[j]
+                if (isThinLatinFragment(host)) continue
+                if (host.any { ComicBubbleMatch.isFx(it.text, it.bounds) || ComicStampGeometry.isTranslatorNote(it.text) }) continue
+                val hb = clusterBounds(host)
+                if (hb.area <= fb.area) continue
+                val line = medianGlyphThickness(host).coerceAtLeast(1)
+                val hGap = gap(fb.left, fb.right, hb.left, hb.right)
+                val vGap = gap(fb.top, fb.bottom, hb.top, hb.bottom)
+                val beside = hGap <= line.coerceAtLeast(8) && vGap == 0
+                val stacked = vGap <= line.coerceAtLeast(8) && hGap == 0
+                if (!beside && !stacked) continue
+                if (beside) {
+                    val vOverlap = overlap(fb.top, fb.bottom, hb.top, hb.bottom)
+                    val minH = minOf(fb.height, hb.height).coerceAtLeast(1)
+                    if (vOverlap.toFloat() / minH < 0.50f) continue
+                } else {
+                    val hOverlap = overlap(fb.left, fb.right, hb.left, hb.right)
+                    val minW = minOf(fb.width, hb.width).coerceAtLeast(1)
+                    if (hOverlap.toFloat() / minW < 0.50f) continue
+                }
+                val gapPx = if (beside) hGap else vGap
+                if (gapPx < bestGap) {
+                    bestGap = gapPx
+                    bestHost = j
+                }
+            }
+            if (bestHost >= 0) {
+                mutable[bestHost].addAll(frag)
+                absorbed[i] = true
+            }
+        }
+        return mutable.indices.filterNot { absorbed[it] }.map { mutable[it] }
+    }
+
+    /** Tall narrow Latin group whose lines are one or two characters, typical of clipped edge letters. */
+    fun isThinLatinFragment(cluster: List<ComicOcrBlock>): Boolean {
+        if (cluster.isEmpty()) return false
+        val text = cluster.joinToString(" ") { it.text }
+        if (ComicStampGeometry.isLatin(text).not() && text.any { it.isLetter() && it.code > 0x024F }) return false
+        val letters = text.filter { it.isLetter() }
+        if (letters.isEmpty()) return false
+        if (letters.any { ComicTextOrientation.isCjk(it) }) return false
+        val bounds = clusterBounds(cluster)
+        val shortLines = cluster.all { it.text.trim().filter { ch -> !ch.isWhitespace() }.length <= 2 }
+        val tallNarrow = bounds.height > bounds.width * 1.6f
+        val line = medianGlyphThickness(cluster).coerceAtLeast(1)
+        val narrow = bounds.width < (line * 1.8f).toInt().coerceAtLeast(12)
+        return (shortLines && (tallNarrow || narrow)) || (tallNarrow && narrow && cluster.size >= 2)
+    }
+
+    fun isThinLatinFragment(bubble: ComicBubble): Boolean {
+        val lines = bubble.lineBoxesPx.ifEmpty { listOf(bubble.boundsPx) }
+        val blocks = lines.map { ComicOcrBlock(bubble.sourceText, it, bubble.angleDegrees) }
+        // Source text is shared; judge by geometry and per-line length when line boxes exist.
+        val tokens = bubble.sourceText.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val shortSourceLines = tokens.isNotEmpty() && tokens.all { it.length <= 2 }
+        val narrowLines = lines.isNotEmpty() && lines.all { it.width <= (it.height * 1.4f).coerceAtLeast(8f) }
+        val bounds = bubble.boundsPx
+        val tallNarrow = bounds.height > bounds.width * 1.6f
+        val line = bubble.originalLineHeightPx.takeIf { it > 0 } ?: bounds.width
+        val narrow = bounds.width < (line * 1.8f).coerceAtLeast(12f)
+        val latin = lettersAreLatin(bubble.sourceText)
+        if (!latin) return false
+        return tallNarrow && (shortSourceLines || narrow || narrowLines)
+    }
+
+    private fun lettersAreLatin(text: String): Boolean {
+        val letters = text.filter { it.isLetter() }
+        if (letters.isEmpty()) return false
+        return letters.none { ComicTextOrientation.isCjk(it) }
     }
 
     private fun clusterBounds(cluster: List<ComicOcrBlock>): ComicRect =
