@@ -12,7 +12,7 @@ import com.grokbookreader.app.memory.GlossaryEntry
 import com.grokbookreader.app.memory.GlossaryTermMatcher
 import com.grokbookreader.app.memory.PageTermMatches
 import com.grokbookreader.app.playback.RetranslateRequest
-import com.grokbookreader.app.playback.TranslateDoubleTap
+import com.grokbookreader.app.playback.TranslatePressGesture
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Rule
@@ -174,15 +174,32 @@ class GlossaryMatchingV79Test {
     }
 
     @Test
-    fun doubleTapWindowAndOneTimeRetranslationRequest() = runBlocking {
-        val taps = TranslateDoubleTap()
-        assertThat(taps.isDoubleTap(1000)).isFalse()
-        taps.recordSingleTap(1000, startedReading = true)
-        assertThat(taps.isDoubleTap(1300)).isTrue()
-        assertThat(taps.isDoubleTap(1350)).isFalse()
+    fun longPressDoesNotAlsoClickAndOneTimeRetranslationRequest() = runBlocking {
+        val gesture = TranslatePressGesture()
+        val events = mutableListOf<String>()
 
-        taps.recordSingleTap(2000, startedReading = true)
-        assertThat(taps.isDoubleTap(2301)).isFalse()
+        gesture.onDown()
+        gesture.onClick { events += "click" }
+        assertThat(events).containsExactly("click")
+
+        gesture.onDown()
+        gesture.onClick { events += "click" }
+        assertThat(events).containsExactly("click", "click")
+
+        events.clear()
+        gesture.onDown()
+        gesture.onLongPress { events += "retranslate" }
+        gesture.onLongPress { events += "retranslate" }
+        gesture.onClick { events += "click" }
+        assertThat(events).containsExactly("retranslate")
+
+        // The button itself may swallow the release; the next tap must still work.
+        events.clear()
+        gesture.onDown()
+        gesture.onLongPress { events += "retranslate" }
+        gesture.onDown()
+        gesture.onClick { events += "click" }
+        assertThat(events).containsExactly("retranslate", "click").inOrder()
 
         val request = RetranslateRequest()
         withContext(request) {

@@ -53,7 +53,7 @@ Both comic and book modes select the per-page mandatory glossary and character n
 
 When **Debug overlay** is on, the floating reader shows the glossary terms and characters injected as mandatory for the current page (`source → target`). The same entries are written to the translation logs and comic timing information. A page loaded from the translation cache shows its current glossary matches, labelled as cached.
 
-**Retranslating a page:** double-tap Translate in comic mode, or the Read/play button in book mode, within 300 ms. The first tap acts immediately; the second cancels the current work and prefetch, deletes the current page's cached translation, and translates the page again.
+**Retranslating a page:** long-press Translate in comic mode, or the Read/play button in book mode. The long press gives haptic feedback, cancels the current work and prefetch, deletes the current page's cached translation, and translates the page again. A single tap acts immediately as a normal tap, and releasing a long press does not also trigger a tap.
 
 ## 4. Model Outputs & Guards
 

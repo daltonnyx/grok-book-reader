@@ -8,6 +8,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -119,7 +121,6 @@ fun FloatingReaderOverlay(
     val state by engine.state.collectAsStateWithLifecycle()
     val debugGlossary by engine.debugGlossary.collectAsStateWithLifecycle()
     val debugNameChanges by engine.debugNameChanges.collectAsStateWithLifecycle()
-    val translateTaps = remember(comicMode) { com.grokbookreader.app.playback.TranslateDoubleTap() }
     val activeProfile = bookMemory.activeProfile()
     var chrome by remember { mutableStateOf(OverlayChromeState()) }
     val measuredContentWidth = remember { intArrayOf(0) }
@@ -239,16 +240,8 @@ fun FloatingReaderOverlay(
                         autoPausedForContext = false,
                     )
                     CompactIconButton(
-                        onClick = {
-                            val now = android.os.SystemClock.uptimeMillis()
-                            val retranslate = onRetranslatePage
-                            if (retranslate != null && translateTaps.isDoubleTap(now)) {
-                                retranslate()
-                            } else {
-                                onReadingPlayPause()
-                                translateTaps.recordSingleTap(now, startedReading = true)
-                            }
-                        },
+                        onClick = onReadingPlayPause,
+                        onLongClick = onRetranslatePage,
                         contentDescription = when {
                             !translationPaused && loading -> "Pause reading"
                             showPause -> "Pause"
@@ -279,12 +272,8 @@ fun FloatingReaderOverlay(
                         icon = if (translationPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                     )
                     CompactIconButton(
+                        onLongClick = onRetranslatePage,
                         onClick = {
-                            val now = android.os.SystemClock.uptimeMillis()
-                            val retranslate = onRetranslatePage
-                            if (retranslate != null && translateTaps.isDoubleTap(now)) {
-                                retranslate()
-                            } else {
                             when {
                                 // translationPaused is the effective paused state (manual or auto-paused
                                 // because the reader app/activity was left). Resume via readPage(), which
@@ -293,8 +282,6 @@ fun FloatingReaderOverlay(
                                 comicMode && OverlayChrome.playButtonReadsPage(state.phase) -> onReadPage()
                                 playing || paused -> engine.pauseOrResume()
                                 OverlayChrome.playButtonReadsPage(state.phase) -> onReadPage()
-                            }
-                            translateTaps.recordSingleTap(now, startedReading = true)
                             }
                         },
                         contentDescription = when {
@@ -565,29 +552,77 @@ private fun MinimizedReaderPill(
 }
 
 @Composable
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private fun CompactIconButton(
     onClick: () -> Unit,
     contentDescription: String,
     icon: ImageVector? = null,
     tint: Color = IconIdle,
+    onLongClick: (() -> Unit)? = null,
     content: (@Composable () -> Unit)? = null,
 ) {
+    if (onLongClick != null) {
+        val view = androidx.compose.ui.platform.LocalView.current
+        val gesture = remember { com.grokbookreader.app.playback.TranslatePressGesture() }
+        Box(
+            modifier = Modifier
+                .requiredSize(28.dp)
+                .clip(CircleShape)
+                .pointerInput(gesture) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                            if (event.changes.any { it.pressed && !it.previousPressed }) {
+                                gesture.onDown()
+                            }
+                        }
+                    }
+                }
+                .combinedClickable(
+                    role = androidx.compose.ui.semantics.Role.Button,
+                    onLongClickLabel = "Retranslate current page",
+                    onLongClick = {
+                        gesture.onLongPress {
+                            // Haptics first, while the bar is still visible. Nothing runs before this fires.
+                            view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                            onLongClick()
+                        }
+                    },
+                    onClick = { gesture.onClick(onClick) },
+                )
+                .semantics { this.contentDescription = contentDescription },
+            contentAlignment = Alignment.Center,
+        ) {
+            CompactIconContent(icon, contentDescription, tint, content)
+        }
+        return
+    }
     IconButton(
         onClick = onClick,
         modifier = Modifier
             .requiredSize(28.dp)
             .semantics { this.contentDescription = contentDescription },
     ) {
-        if (content != null) {
-            content()
-        } else if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = tint,
-                modifier = Modifier.size(18.dp),
-            )
-        }
+        CompactIconContent(icon, contentDescription, tint, content)
+    }
+}
+
+@Composable
+private fun CompactIconContent(
+    icon: ImageVector?,
+    contentDescription: String,
+    tint: Color,
+    content: (@Composable () -> Unit)?,
+) {
+    if (content != null) {
+        content()
+    } else if (icon != null) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(18.dp),
+        )
     }
 }
 

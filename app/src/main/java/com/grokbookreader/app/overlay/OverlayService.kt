@@ -588,7 +588,7 @@ class OverlayService : Service() {
 
     private var retranslationWaiters: List<Job> = emptyList()
 
-    /** v79: double-tap Translate. Restart the current page without using any cached translation. */
+    /** v81: long-press Translate or Read. Restart the current page without using any cached translation. */
     fun retranslateCurrentPage() {
         val previous = (listOfNotNull(readJob, prefetchJob, monitorJob, syncTurnJob, comicJob, watchJob, watchDebounceJob) +
             retranslationWaiters).filter { !it.isCompleted }.distinct()

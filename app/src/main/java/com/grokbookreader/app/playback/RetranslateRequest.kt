@@ -4,21 +4,26 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 
-/** v79: first tap acts immediately; a second tap within the window requests a fresh translation. */
-class TranslateDoubleTap(private val windowMs: Long = 300L) {
-    private var firstTapAt: Long? = null
+/** v81: a long press retranslates; releasing after it must not also run the normal click. */
+class TranslatePressGesture {
+    private var longPressed = false
 
-    fun isDoubleTap(nowMs: Long): Boolean {
-        val first = firstTapAt
-        if (first != null && nowMs >= first && nowMs - first <= windowMs) {
-            firstTapAt = null
-            return true
-        }
-        return false
+    fun onDown() {
+        longPressed = false
     }
 
-    fun recordSingleTap(nowMs: Long, startedReading: Boolean) {
-        firstTapAt = if (startedReading) nowMs else null
+    fun onLongPress(action: () -> Unit) {
+        if (longPressed) return
+        longPressed = true
+        action()
+    }
+
+    fun onClick(action: () -> Unit) {
+        if (longPressed) {
+            longPressed = false
+            return
+        }
+        action()
     }
 }
 
