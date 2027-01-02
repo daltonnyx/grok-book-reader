@@ -32,36 +32,21 @@ class ComicArtFrameV82Test {
             angleDegrees = 0f,
             pageWidth = 1248,
             pageHeight = 1972,
-            artArea = wrongFrame,
         )
         println("v82 placeOnOcrBox: " + placed)
-        val legacy = ComicStampGeometry.computeStampBox(
-            ocrBounds = union,
-            sourceText = "A MAN MUST ACT DECISIVELY AND RUTHLESSLY.",
-            translatedText = translation,
-            originalLineHeightPx = 30,
-            angleDegrees = 0f,
-            pageWidth = 1248,
-            pageHeight = 1972,
-            artArea = wrongFrame,
-        )
-        println("v82 computeStampBox: " + legacy)
         assertEquals(union, placed.coreBox)
         assertCovers(union, placed.box)
-        assertEquals(union, legacy.coreBox)
-        assertCovers(union, legacy.box)
 
         val completelyOutside = ComicRect(1000, 1100, 1160, 1200)
         val other = ComicStampGeometry.placeOnOcrBox(
             completelyOutside, "ANOTHER SPEECH BUBBLE", "Một bong bóng thoại khác",
-            30, 0f, 1248, 1972, artArea = wrongFrame,
+            30, 0f, 1248, 1972,
         )
         assertCovers(completelyOutside, other.box)
 
         val sfx = ComicStampGeometry.placeOnOcrBox(
             ComicRect(850, 1100, 1000, 1160), "BOOM!", "BÙM!",
             50, 0f, 1248, 1972,
-            artArea = ComicPageArt.ArtArea(ComicRect(65, 158, 875, 1813), true),
         )
         assertCovers(ComicRect(850, 1100, 1000, 1160), sfx.box)
     }
@@ -69,7 +54,7 @@ class ComicArtFrameV82Test {
     @Test fun stampsAreStillClampedToScreenBounds() {
         val placed = ComicStampGeometry.placeOnOcrBox(
             ComicRect(1100, 1850, 1280, 2000), "HELLO THERE", "Xin chào",
-            30, 0f, 1248, 1972, artArea = wrongFrame,
+            30, 0f, 1248, 1972,
         )
         assertEquals(ComicRect(1100, 1850, 1248, 1972), placed.coreBox)
         assertTrue(placed.box.right <= 1248 && placed.box.bottom <= 1972)

@@ -27,25 +27,7 @@ class ComicPlacementV70Test {
         val otherBubbleInMiddlePanel = ComicRect(640, 620, 1020, 860)
         val src = "THREE THOUSAND? HAHAHA! BROTHER LIANG, I'LL TAKE MY LEAVE NOW!"
 
-        val interior = ComicStampGeometry.detectBubbleInterior(
-            seed = ocrBox,
-            width = pageW,
-            height = pageH,
-            artBounds = art.bounds,
-            neighbors = listOf(otherBubbleInMiddlePanel),
-            pixelAt = { x, y ->
-                if (x in bubbleWhite.left..bubbleWhite.right && y in bubbleWhite.top..bubbleWhite.bottom) {
-                    0xFFFFFF
-                } else {
-                    0x202020
-                }
-            },
-        )
-        assertNotNull(interior)
-        assertTrue("Interior left stayed inside panel", interior!!.left >= panelLeft)
-        assertTrue("Interior right stayed inside panel", interior.right <= panelRight)
-
-        val placed = ComicStampGeometry.computeStampBox(
+        val placed = ComicStampGeometry.placeOnOcrBox(
             ocrBounds = ocrBox,
             sourceText = src,
             translatedText = "Ba ngàn? Haha ha! Huynh đệ Lương, ta cáo từ trước đây!",
@@ -53,8 +35,6 @@ class ComicPlacementV70Test {
             angleDegrees = 0f,
             pageWidth = pageW,
             pageHeight = pageH,
-            artArea = art,
-            bubbleInterior = interior,
             neighborBounds = listOf(otherBubbleInMiddlePanel),
             density = 2f,
         )
@@ -107,7 +87,7 @@ class ComicPlacementV70Test {
 
         val leftWhite = ComicRect(160, 210, 480, 820)
         val rightWhite = ComicRect(1290, 500, 1660, 920)
-        val leftPlaced = ComicStampGeometry.computeStampBox(
+        val leftPlaced = ComicStampGeometry.placeOnOcrBox(
             ocrBounds = leftBubble.boundsPx,
             sourceText = leftBubble.sourceText,
             translatedText = "Bao năm nay, chưa từng có tông tộc nào dám nói ra những lời như vậy!",
@@ -115,12 +95,10 @@ class ComicPlacementV70Test {
             angleDegrees = leftBubble.angleDegrees,
             pageWidth = pageW,
             pageHeight = pageH,
-            artArea = art,
-            bubbleInterior = leftWhite,
             neighborBounds = listOf(rightBubble.boundsPx),
             density = 2f,
         )
-        val rightPlaced = ComicStampGeometry.computeStampBox(
+        val rightPlaced = ComicStampGeometry.placeOnOcrBox(
             ocrBounds = rightBubble.boundsPx,
             sourceText = rightBubble.sourceText,
             translatedText = "Vì trước nay chưa từng có, nên tông tộc Thanh Vũ chúng ta sẽ là người đầu tiên.",
@@ -128,8 +106,6 @@ class ComicPlacementV70Test {
             angleDegrees = rightBubble.angleDegrees,
             pageWidth = pageW,
             pageHeight = pageH,
-            artArea = art,
-            bubbleInterior = rightWhite,
             neighborBounds = listOf(leftPlaced.box),
             density = 2f,
         )

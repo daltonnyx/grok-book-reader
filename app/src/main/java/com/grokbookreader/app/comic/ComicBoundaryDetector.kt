@@ -23,6 +23,16 @@ object ComicBoundaryDetector {
     private const val DARK_OUTLINE_DELTA = 55
     private const val LIGHT_OUTLINE_DELTA = 75
 
+    /** v83: boundary predicate backed by the shared [ComicPageGrid] (zero getPixel JNI calls). */
+    fun checker(grid: ComicPageGrid): (ComicRect, ComicRect) -> Boolean = { a, b ->
+        hasBoundaryBetween(a, b, grid.width, grid.height, grid::pixelAt)
+    }
+
+    /** v83: long panel-border predicate backed by the shared [ComicPageGrid]. */
+    fun longPanelChecker(grid: ComicPageGrid): (ComicRect, ComicRect) -> Boolean = { a, b ->
+        longPanelBorderBetween(a, b, grid.width, grid.height, grid::pixelAt)
+    }
+
     /** Android wrapper: builds a boundary predicate backed by [bitmap]. */
     fun checker(bitmap: Bitmap): (ComicRect, ComicRect) -> Boolean {
         val width = bitmap.width

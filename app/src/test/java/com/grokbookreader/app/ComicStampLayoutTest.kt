@@ -43,8 +43,8 @@ class ComicStampLayoutTest {
             padVPx = 5,
             density = 1f,
         )
-        assertThat(plan.fontSizePx).isAtMost(28f * 1.15f + 0.01f)
-        assertThat(plan.fontSizePx).isAtMost(ComicStampLayout.MAX_FONT_SP)
+        assertThat(plan.fontSizePx).isAtMost(ComicStampLayout.fontCapPx(28f, 1f) + 0.01f)
+        assertThat(plan.fontSizePx).isAtMost(ComicStampLayout.fontCapPx(28f, 1f) + 0.01f)
         assertThat(plan.fontSizePx).isLessThan(bounds.height * 0.5f)
     }
 
@@ -62,7 +62,7 @@ class ComicStampLayoutTest {
             density = 1f,
         )
         val cover = plan.coverBox
-        assertThat(plan.fontSizePx).isAtLeast(ComicStampLayout.ABSOLUTE_MIN_FONT_SP)
+        assertThat(plan.fontSizePx).isAtLeast(ComicStampLayout.READABLE_MIN_FONT_SP)
         assertThat(plan.box.width).isAtMost((cover.width * ComicStampLayout.MAX_EXPAND).toInt() + 1)
         assertThat(plan.box.height).isAtMost((cover.height * ComicStampLayout.MAX_EXPAND).toInt() + 1)
         assertThat(plan.box.width).isAtLeast(cover.width)

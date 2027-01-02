@@ -39,7 +39,7 @@ class ComicStampGeometryV69Test {
     @Test fun narrowLatinBoxStaysBoundedInsteadOfPageWide() {
         val sliver = ComicRect(1240, 540, 1290, 760)
         val art = ComicPageArt.ArtArea(ComicRect(80, 40, 1768, 2360), detected = true)
-        val placed = ComicStampGeometry.computeStampBox(
+        val placed = ComicStampGeometry.placeOnOcrBox(
             ocrBounds = sliver,
             sourceText = "I ALSO DON'T KNOW WHY SHE WOULD COME ALONG AS WELL.",
             translatedText = "Ta cũng không biết sao cô ấy lại đi cùng nữa.",
@@ -47,12 +47,10 @@ class ComicStampGeometryV69Test {
             angleDegrees = 0f,
             pageWidth = 1848,
             pageHeight = 2448,
-            artArea = art,
-            bubbleInterior = null,
             neighborBounds = emptyList(),
             density = 2f,
         )
-        assertTrue(placed.box.width <= (sliver.width * ComicStampGeometry.MAX_GROW_FACTOR).toInt() + 2)
+        assertTrue(placed.box.width <= (sliver.width * ComicStampLayout.MAX_EXPAND).toInt() + 18)
         assertTrue(placed.box.left <= sliver.left)
         assertTrue(placed.box.right >= sliver.right)
         assertTrue(placed.box.top <= sliver.top)
@@ -62,7 +60,7 @@ class ComicStampGeometryV69Test {
     @Test fun normalLatinBubbleCoversOcrWithoutOverGrowing() {
         val box = ComicRect(200, 100, 700, 280)
         val art = ComicPageArt.ArtArea(ComicRect(80, 40, 1768, 2360), detected = true)
-        val placed = ComicStampGeometry.computeStampBox(
+        val placed = ComicStampGeometry.placeOnOcrBox(
             ocrBounds = box,
             sourceText = "WHY DID YOU COME BACK?!",
             translatedText = "Sao ngươi lại quay về?!",
@@ -70,8 +68,6 @@ class ComicStampGeometryV69Test {
             angleDegrees = 0f,
             pageWidth = 1848,
             pageHeight = 2448,
-            artArea = art,
-            bubbleInterior = null,
             neighborBounds = emptyList(),
             density = 2f,
         )

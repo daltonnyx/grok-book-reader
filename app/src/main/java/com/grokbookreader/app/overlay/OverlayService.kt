@@ -1872,12 +1872,17 @@ class OverlayService : Service() {
                     if (visionBitmap !== bitmap) visionBitmap.recycle()
                 }
             }
-            // v73: run ComicPageArt.detect in parallel with OCR on Dispatchers.Default (now <3ms via bulk getPixels).
-            val artJob = scope.async(Dispatchers.Default) {
+            // v83: build ONE coarse luminance/ARGB grid per page in parallel with OCR, shared by
+            // art-frame detection, white regions, boundary checks, and bubble color sampling.
+            val gridJob = scope.async(Dispatchers.Default) {
                 val t0 = android.os.SystemClock.elapsedRealtime()
-                ComicPageArt.detect(bitmap).also {
-                    timing.artDetectMs = android.os.SystemClock.elapsedRealtime() - t0
-                }
+                val grid = com.grokbookreader.app.comic.ComicPageGrid.fromBitmap(bitmap)
+                val art = grid?.artArea() ?: ComicPageArt.ArtArea(
+                    com.grokbookreader.app.comic.ComicRect(0, 0, bitmap.width.coerceAtLeast(1), bitmap.height.coerceAtLeast(1)),
+                    false,
+                )
+                timing.artDetectMs = android.os.SystemClock.elapsedRealtime() - t0
+                grid to art
             }
             val blocks = try {
                 captureManager.recognizeComicBlocks(
@@ -1887,12 +1892,12 @@ class OverlayService : Service() {
                 )
             } catch (error: Throwable) {
                 visionJob?.cancel()
-                artJob.cancel()
+                gridJob.cancel()
                 throw error
             }
             visionJobRef = visionJob
             timing.ocrDetail = captureManager.lastComicOcrDetail
-            val detectedArt = artJob.await()
+            val (pageGrid, detectedArt) = gridJob.await()
             val artArea = ComicPageArt.validate(detectedArt, blocks, bitmap.width, bitmap.height)
             artArea.rejection?.let { reason ->
                 val message = "Rejected art frame " + artArea.bounds + ": " + reason
@@ -1902,17 +1907,25 @@ class OverlayService : Service() {
             timing.markOcrEnd()
             val tGroup0 = android.os.SystemClock.elapsedRealtime()
             var pageRegions: com.grokbookreader.app.comic.ComicWhiteRegions? = null
+            val boundaryChecker = pageGrid?.let { ComicBoundaryDetector.checker(it) }
+                ?: ComicBoundaryDetector.checker(bitmap)
+            val longPanelChecker = pageGrid?.let { ComicBoundaryDetector.longPanelChecker(it) }
+                ?: ComicBoundaryDetector.longPanelChecker(bitmap)
             val bubbles = withContext(Dispatchers.Default) {
                 val pageBlocks = ComicPageArt.filter(blocks, artArea, bitmap.width, bitmap.height)
                     .filterNot { com.grokbookreader.app.comic.ComicStampGeometry.isTranslatorNote(it.text) }
                 val tRegion0 = android.os.SystemClock.elapsedRealtime()
-                pageRegions = com.grokbookreader.app.comic.ComicWhiteRegions.fromBitmap(bitmap, pageBlocks.map { it.bounds })
+                pageRegions = if (pageGrid != null) {
+                    com.grokbookreader.app.comic.ComicWhiteRegions.fromGrid(pageGrid, pageBlocks.map { it.bounds })
+                } else {
+                    com.grokbookreader.app.comic.ComicWhiteRegions.fromBitmap(bitmap, pageBlocks.map { it.bounds })
+                }
                 timing.regionMs = android.os.SystemClock.elapsedRealtime() - tRegion0
                 ComicBubbleGrouper.group(
                     pageBlocks,
                     settings.comicReadsRightToLeft(),
-                    hasBoundaryBetween = ComicBoundaryDetector.checker(bitmap),
-                    hasLongPanelBorder = ComicBoundaryDetector.longPanelChecker(bitmap),
+                    hasBoundaryBetween = boundaryChecker,
+                    hasLongPanelBorder = longPanelChecker,
                     regions = pageRegions,
                 )
             }
@@ -2051,13 +2064,12 @@ class OverlayService : Service() {
                     }
                 },
                 onPartial = { partial ->
-                    // v65: stamp each bubble as soon as its streamed item is complete.
+                    // v83: streaming early stamps and final pass share one buildStamp path.
                     if (generation == comicGeneration && !streamDone.get()) {
                         var added = false
                         partial.forEach { (id, text) ->
                             val bubble = bubbles.firstOrNull { it.id == id } ?: return@forEach
                             if (partialStamps.containsKey(id)) return@forEach
-                            val neighbors = bubbles.filter { it.id != bubble.id }.map { it.boundsPx }
                             val stamp = com.grokbookreader.app.comic.ComicStampGeometry.buildStamp(
                                 id = bubble.id,
                                 sourceText = bubble.sourceText,
@@ -2066,9 +2078,10 @@ class OverlayService : Service() {
                                 originalLineHeightPx = bubble.originalLineHeightPx,
                                 angleDegrees = bubble.angleDegrees,
                                 bitmap = bitmap,
-                                artArea = artArea,
-                                neighborBounds = neighbors,
+                                neighborBounds = bubbles.filter { it.id != bubble.id }.map { it.boundsPx },
                                 density = stampDensity,
+                                grid = pageGrid,
+                                regionBounds = pageRegions?.boundsOf(bubble.boundsPx),
                                 lineBoxes = bubble.lineBoxesPx,
                             ) ?: return@forEach
                             partialStamps[id] = stamp
@@ -2089,7 +2102,6 @@ class OverlayService : Service() {
             streamDone.set(true)
             if (generation != comicGeneration) return
             if (translation.nonComicScreen) {
-                // Vision says this is not a comic page (chapter transition, comments, ad, menu).
                 hideComicStamps()
                 engine.clearComicStatus(
                     if (fromAutoTurn) "Skipped — not a comic page" else "This screen doesn't look like a comic page",
@@ -2100,43 +2112,13 @@ class OverlayService : Service() {
                 hideComicStamps()
                 return
             }
-            val translatedIds = translation.translations.filterValues { it.trim().isNotEmpty() }.keys
-            val (expandedBounds, absorbedIds) = com.grokbookreader.app.comic.ComicBubbleGrouper.expandTranslatedToAdjacent(
-                bubbles,
-                translatedIds,
-                ComicBoundaryDetector.longPanelChecker(bitmap),
-                pageRegions,
-            )
-            val stamps = bubbles.mapNotNull { bubble ->
-                if (bubble.id in absorbedIds && bubble.id !in translatedIds) return@mapNotNull null
-                val translated = translation.translations[bubble.id]?.trim().orEmpty()
-                val stampBounds = expandedBounds[bubble.id] ?: bubble.boundsPx
-                val neighbors = bubbles.filter { it.id != bubble.id && it.id !in absorbedIds }.map { it.boundsPx }
-                com.grokbookreader.app.comic.ComicStampGeometry.buildStamp(
-                    id = bubble.id,
-                    sourceText = bubble.sourceText,
-                    translatedText = translated,
-                    ocrBounds = stampBounds,
-                    originalLineHeightPx = bubble.originalLineHeightPx,
-                    angleDegrees = bubble.angleDegrees,
-                    bitmap = bitmap,
-                    artArea = artArea,
-                    neighborBounds = neighbors,
-                    density = stampDensity,
-                    lineBoxes = bubble.lineBoxesPx,
-                    speaker = translation.speakers[bubble.id]?.speaker.orEmpty(),
-                    listener = translation.speakers[bubble.id]?.listener.orEmpty(),
-                    speakerConfidence = translation.speakers[bubble.id]?.confidence,
-                )
-            }.toMutableList()
-            var nextId = (bubbles.maxOfOrNull { it.id } ?: 0) + 1
-            // v75: an extra that lands on a real OCR bubble must not become a second stamp.
-            // If that bubble has no translation, the extra's text is given to the OCR bubble.
-            val rescuedTranslations = HashMap<Int, String>()
+            // Rescue any untranslated OCR bubble from a matching Vision extra before building stamps.
+            val mergedTranslations = translation.translations.toMutableMap()
             translation.extraBubbles.forEach { extra ->
-                if (extra.translation.isBlank()) return@forEach
+                val text = extra.translation.trim()
+                if (text.isEmpty()) return@forEach
                 if (com.grokbookreader.app.comic.ComicStampGeometry.isTranslatorNote(extra.source) ||
-                    com.grokbookreader.app.comic.ComicStampGeometry.isTranslatorNote(extra.translation)
+                    com.grokbookreader.app.comic.ComicStampGeometry.isTranslatorNote(text)
                 ) return@forEach
                 val bounds = ComicVisionExtraMapper.toFullBitmap(
                     ComicVisionExtraMapper.toCropPixels(extra.boxNorm, crop.width, crop.height),
@@ -2148,61 +2130,63 @@ class OverlayService : Service() {
                         b.boundsPx.containsPoint(bounds.centerX, bounds.centerY) ||
                         bounds.containsPoint(b.boundsPx.centerX, b.boundsPx.centerY)
                 } ?: return@forEach
-                if (stamps.none { it.id == host.id } && host.id !in rescuedTranslations) {
-                    rescuedTranslations[host.id] = extra.translation.trim()
+                if (mergedTranslations[host.id].isNullOrBlank()) {
+                    mergedTranslations[host.id] = text
                 }
             }
-            rescuedTranslations.forEach { (hostId, text) ->
-                val bubble = bubbles.first { it.id == hostId }
-                val stamp = com.grokbookreader.app.comic.ComicStampGeometry.buildStamp(
+            val translatedIds = mergedTranslations.filterValues { it.trim().isNotEmpty() }.keys
+            val (expandedBounds, absorbedIds) = com.grokbookreader.app.comic.ComicBubbleGrouper.expandTranslatedToAdjacent(
+                bubbles,
+                translatedIds,
+                longPanelChecker,
+                pageRegions,
+            )
+            val stamps = bubbles.mapNotNull { bubble ->
+                if (bubble.id in absorbedIds && bubble.id !in translatedIds) return@mapNotNull null
+                val translated = mergedTranslations[bubble.id]?.trim().orEmpty()
+                val stampBounds = expandedBounds[bubble.id] ?: bubble.boundsPx
+                val neighbors = bubbles.filter { it.id != bubble.id && it.id !in absorbedIds }.map { it.boundsPx }
+                com.grokbookreader.app.comic.ComicStampGeometry.buildStamp(
                     id = bubble.id,
                     sourceText = bubble.sourceText,
-                    translatedText = text,
-                    ocrBounds = bubble.boundsPx,
+                    translatedText = translated,
+                    ocrBounds = stampBounds,
                     originalLineHeightPx = bubble.originalLineHeightPx,
                     angleDegrees = bubble.angleDegrees,
                     bitmap = bitmap,
-                    artArea = artArea,
-                    neighborBounds = bubbles.filter { it.id != bubble.id }.map { it.boundsPx },
+                    neighborBounds = neighbors,
                     density = stampDensity,
+                    grid = pageGrid,
+                    regionBounds = pageRegions?.boundsOf(bubble.boundsPx),
                     lineBoxes = bubble.lineBoxesPx,
+                    speaker = translation.speakers[bubble.id]?.speaker.orEmpty(),
+                    listener = translation.speakers[bubble.id]?.listener.orEmpty(),
+                    speakerConfidence = translation.speakers[bubble.id]?.confidence,
                 )
-                if (stamp != null) stamps += stamp
-            }
-            val extraCandidates = ComicVisionExtraMapper.acceptedExtras(
+            }.toMutableList()
+            var nextId = (bubbles.maxOfOrNull { it.id } ?: 0) + 1
+            ComicVisionExtraMapper.acceptedExtras(
                 extras = translation.extraBubbles,
                 cropLeft = crop.left,
                 cropTop = crop.top,
                 cropWidth = crop.width,
                 cropHeight = crop.height,
                 existingBubbles = bubbles.map { it.boundsPx },
-            ).filter { pair ->
-                val extra = pair.first
-                val bounds = pair.second
+            ).filter { (extra, bounds) ->
                 !com.grokbookreader.app.comic.ComicStampGeometry.isTranslatorNote(extra.source) &&
                     !com.grokbookreader.app.comic.ComicStampGeometry.isTranslatorNote(extra.translation) &&
-                !ComicPageArt.isNonTranslatable(
-                    com.grokbookreader.app.comic.ComicOcrBlock(extra.source, bounds),
-                    artArea,
-                    bitmap.width,
-                    bitmap.height,
-                ) && !(ComicPageArt.isStrongCredit(extra.source) && ComicPageArt.isMarginText(extra.source)) &&
-                    (blocks.isEmpty() || blocks.any { block -> bounds.intersectionArea(block.bounds) > 0 })
-            }.filter { (extra, bounds) ->
-                val host = bubbles.firstOrNull { b ->
-                    b.boundsPx.intersectionArea(bounds) > 0 ||
-                        b.boundsPx.containsPoint(bounds.centerX, bounds.centerY) ||
-                        bounds.containsPoint(b.boundsPx.centerX, b.boundsPx.centerY)
-                }
-                if (host == null) {
-                    true
-                } else {
-                    val hostHasStamp = stamps.any { it.id == host.id }
-                    if (!hostHasStamp && host.id !in rescuedTranslations && extra.translation.isNotBlank()) {
-                        rescuedTranslations[host.id] = extra.translation.trim()
+                    !ComicPageArt.isNonTranslatable(
+                        com.grokbookreader.app.comic.ComicOcrBlock(extra.source, bounds),
+                        artArea,
+                        bitmap.width,
+                        bitmap.height,
+                    ) && !(ComicPageArt.isStrongCredit(extra.source) && ComicPageArt.isMarginText(extra.source)) &&
+                    (blocks.isEmpty() || blocks.any { block -> bounds.intersectionArea(block.bounds) > 0 }) &&
+                    bubbles.none { b ->
+                        b.boundsPx.intersectionArea(bounds) > 0 ||
+                            b.boundsPx.containsPoint(bounds.centerX, bounds.centerY) ||
+                            bounds.containsPoint(b.boundsPx.centerX, b.boundsPx.centerY)
                     }
-                    false
-                }
             }.forEach { (extra, bounds) ->
                 val stamp = com.grokbookreader.app.comic.ComicStampGeometry.buildStamp(
                     id = nextId++,
@@ -2212,10 +2196,10 @@ class OverlayService : Service() {
                     originalLineHeightPx = ComicVisionExtraMapper.estimateLineHeightPx(bounds, extra.source),
                     angleDegrees = 0f,
                     bitmap = bitmap,
-                    artArea = artArea,
                     neighborBounds = stamps.map { it.boundsPx },
                     density = stampDensity,
-                    allowBubblePath = false,
+                    grid = pageGrid,
+                    isExtra = true,
                     speaker = extra.speaker,
                     listener = extra.listener,
                     speakerConfidence = extra.speakerConfidence,

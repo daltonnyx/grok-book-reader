@@ -3,15 +3,12 @@ package com.grokbookreader.app.comic
 import android.graphics.Bitmap
 
 /**
- * v80: connected near-white regions of a comic page.
+ * Connected near-white regions of a comic page, built from the shared [ComicPageGrid].
  *
- * One coarse luminance grid is built per page. Cells covered by OCR line boxes are forced
- * interior so dark glyphs do not split a bubble. The fill only travels through near-white
- * cells (and those forced interior cells), so it stops at dark bubble outlines and panel
- * borders. A speech bubble that itself crosses a panel border stays one region, because its
- * white interior is continuous through the gap.
- *
- * Two text pieces in white bubbles belong together only when they sit in the same region.
+ * Cells covered by OCR line boxes are forced interior so dark glyphs do not split a bubble.
+ * The fill travels only through near-white cells (and forced interior cells), so it stops at
+ * dark bubble outlines and panel borders. A speech bubble that crosses a panel border stays
+ * one region because its white interior is continuous through the gap.
  */
 class ComicWhiteRegions private constructor(
     private val cols: Int,
@@ -19,10 +16,10 @@ class ComicWhiteRegions private constructor(
     private val step: Int,
     private val labels: IntArray,
     private val regionOfBlock: Map<Long, Int>,
+    private val regionBounds: Map<Int, ComicRect>,
 ) {
     enum class Relation { SAME, DIFFERENT, UNKNOWN }
 
-    /** Compare two text boxes (OCR lines or group unions). */
     fun relation(a: ComicRect, b: ComicRect): Relation {
         val ra = regionOf(a)
         val rb = regionOf(b)
@@ -33,6 +30,13 @@ class ComicWhiteRegions private constructor(
     fun regionOf(box: ComicRect): Int {
         regionOfBlock[key(box)]?.let { return it }
         return regionUnder(box)
+    }
+
+    /** Bounding box of the white region containing [box], for debug overlay display. */
+    fun boundsOf(box: ComicRect): ComicRect? {
+        val id = regionOf(box)
+        if (id < 0) return null
+        return regionBounds[id]
     }
 
     private fun regionUnder(box: ComicRect): Int {
@@ -56,17 +60,13 @@ class ComicWhiteRegions private constructor(
     }
 
     companion object {
-        const val STEP_PX = 4
+        const val STEP_PX = ComicPageGrid.STEP_PX
         private const val NEAR_WHITE_MIN = 225
         private const val WHITE_FRACTION = 0.28f
 
         fun fromBitmap(bitmap: Bitmap, blocks: List<ComicRect>): ComicWhiteRegions? {
-            if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
-            val w = bitmap.width
-            val h = bitmap.height
-            val pixels = IntArray(w * h)
-            bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-            return fromPixels(w, h, blocks) { x, y -> pixels[y * w + x] }
+            val grid = ComicPageGrid.fromBitmap(bitmap, STEP_PX) ?: return null
+            return fromGrid(grid, blocks)
         }
 
         fun fromPixels(
@@ -74,104 +74,110 @@ class ComicWhiteRegions private constructor(
             height: Int,
             blocks: List<ComicRect>,
             pixelAt: (Int, Int) -> Int,
+        ): ComicWhiteRegions = fromGrid(ComicPageGrid.fromPixels(width, height, STEP_PX, pixelAt), blocks)
+
+        fun fromGrid(
+            grid: ComicPageGrid,
+            blocks: List<ComicRect>,
         ): ComicWhiteRegions {
-            val step = STEP_PX
-            val cols = ((width + step - 1) / step).coerceAtLeast(1)
-            val rows = ((height + step - 1) / step).coerceAtLeast(1)
-            val lum = IntArray(cols * rows)
-            for (r in 0 until rows) {
-                val y = (r * step + step / 2).coerceAtMost(height - 1)
-                for (c in 0 until cols) {
-                    val x = (c * step + step / 2).coerceAtMost(width - 1)
-                    lum[r * cols + c] = luminance(pixelAt(x, y))
-                }
-            }
-            val forced = BooleanArray(cols * rows)
+            val cols = grid.cols
+            val rows = grid.rows
+            val step = grid.step
+            val lum = grid.lum
+            val total = cols * rows
+            val forced = BooleanArray(total)
             for (box in blocks) {
                 val c0 = (box.left / step).coerceIn(0, cols - 1)
                 val c1 = ((box.right - 1).coerceAtLeast(box.left) / step).coerceIn(0, cols - 1)
                 val r0 = (box.top / step).coerceIn(0, rows - 1)
                 val r1 = ((box.bottom - 1).coerceAtLeast(box.top) / step).coerceIn(0, rows - 1)
-                for (r in r0..r1) for (c in c0..c1) forced[r * cols + c] = true
+                for (r in r0..r1) {
+                    val off = r * cols
+                    for (c in c0..c1) forced[off + c] = true
+                }
             }
-            val passable = BooleanArray(cols * rows) { i -> lum[i] >= NEAR_WHITE_MIN || forced[i] }
-            // A forced cell that is dark and touches no near-white cell is just ink/art, not bubble interior.
-            // Keep forced cells passable so glyphs inside a white bubble connect; a forced cell on dark art
-            // is still passable, but it cannot cross a dark outline unless the outline is inside an OCR box.
-            val labels = IntArray(cols * rows) { -1 }
-            var next = 0
-            val queue = IntArray(cols * rows)
-            for (start in passable.indices) {
-                if (!passable[start] || labels[start] >= 0) continue
+            val open = BooleanArray(total) { i -> lum[i] >= NEAR_WHITE_MIN || forced[i] }
+            val labels = IntArray(total) { -1 }
+            val queue = IntArray(total)
+            val regionBounds = HashMap<Int, ComicRect>()
+            var nextLabel = 0
+            for (start in 0 until total) {
+                if (!open[start] || labels[start] >= 0) continue
+                val label = nextLabel++
                 var head = 0
                 var tail = 0
+                labels[start] = label
                 queue[tail++] = start
-                labels[start] = next
+                var minC = start % cols
+                var maxC = minC
+                var minR = start / cols
+                var maxR = minR
                 while (head < tail) {
-                    val idx = queue[head++]
-                    val r = idx / cols
-                    val c = idx % cols
-                    fun visit(nc: Int, nr: Int) {
-                        if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) return
-                        val n = nr * cols + nc
-                        if (!passable[n] || labels[n] >= 0) return
-                        labels[n] = next
-                        queue[tail++] = n
+                    val cur = queue[head++]
+                    val r = cur / cols
+                    val c = cur - r * cols
+                    if (c < minC) minC = c
+                    if (c > maxC) maxC = c
+                    if (r < minR) minR = r
+                    if (r > maxR) maxR = r
+                    if (c > 0) {
+                        val n = cur - 1
+                        if (open[n] && labels[n] < 0) { labels[n] = label; queue[tail++] = n }
                     }
-                    visit(c - 1, r)
-                    visit(c + 1, r)
-                    visit(c, r - 1)
-                    visit(c, r + 1)
+                    if (c + 1 < cols) {
+                        val n = cur + 1
+                        if (open[n] && labels[n] < 0) { labels[n] = label; queue[tail++] = n }
+                    }
+                    if (r > 0) {
+                        val n = cur - cols
+                        if (open[n] && labels[n] < 0) { labels[n] = label; queue[tail++] = n }
+                    }
+                    if (r + 1 < rows) {
+                        val n = cur + cols
+                        if (open[n] && labels[n] < 0) { labels[n] = label; queue[tail++] = n }
+                    }
                 }
-                next++
+                regionBounds[label] = ComicRect(
+                    left = (minC * step).coerceAtLeast(0),
+                    top = (minR * step).coerceAtLeast(0),
+                    right = ((maxC + 1) * step).coerceAtMost(grid.width),
+                    bottom = ((maxR + 1) * step).coerceAtMost(grid.height),
+                )
             }
-            val regions = ComicWhiteRegions(cols, rows, step, labels, emptyMap())
-            val map = HashMap<Long, Int>()
+            val blockMap = HashMap<Long, Int>(blocks.size * 2)
             for (box in blocks) {
-                map[key(box)] = classify(box, cols, rows, step, lum, labels)
-            }
-            return ComicWhiteRegions(cols, rows, step, labels, map)
-        }
-
-        private fun classify(
-            box: ComicRect,
-            cols: Int,
-            rows: Int,
-            step: Int,
-            lum: IntArray,
-            labels: IntArray,
-        ): Int {
-            val c0 = (box.left / step).coerceIn(0, cols - 1)
-            val c1 = ((box.right - 1).coerceAtLeast(box.left) / step).coerceIn(0, cols - 1)
-            val r0 = (box.top / step).coerceIn(0, rows - 1)
-            val r1 = ((box.bottom - 1).coerceAtLeast(box.top) / step).coerceIn(0, rows - 1)
-            var total = 0
-            var white = 0
-            val counts = HashMap<Int, Int>()
-            for (r in r0..r1) {
-                for (c in c0..c1) {
-                    total++
-                    val i = r * cols + c
-                    if (lum[i] >= NEAR_WHITE_MIN) white++
-                    val label = labels[i]
-                    if (label >= 0) counts[label] = (counts[label] ?: 0) + 1
+                val c0 = (box.left / step).coerceIn(0, cols - 1)
+                val c1 = ((box.right - 1).coerceAtLeast(box.left) / step).coerceIn(0, cols - 1)
+                val r0 = (box.top / step).coerceIn(0, rows - 1)
+                val r1 = ((box.bottom - 1).coerceAtLeast(box.top) / step).coerceIn(0, rows - 1)
+                var cells = 0
+                var white = 0
+                var majorityLabel = -1
+                val counts = HashMap<Int, Int>()
+                for (r in r0..r1) {
+                    val off = r * cols
+                    for (c in c0..c1) {
+                        val idx = off + c
+                        cells++
+                        if (lum[idx] >= NEAR_WHITE_MIN) white++
+                        val lb = labels[idx]
+                        if (lb >= 0) counts[lb] = (counts[lb] ?: 0) + 1
+                    }
                 }
+                if (cells > 0 && white.toFloat() / cells >= WHITE_FRACTION) {
+                    majorityLabel = counts.maxByOrNull { it.value }?.key ?: -1
+                }
+                blockMap[key(box)] = majorityLabel
             }
-            if (total == 0 || white.toFloat() / total < WHITE_FRACTION) return -1
-            return counts.maxByOrNull { it.value }?.key ?: -1
+            return ComicWhiteRegions(cols, rows, step, labels, blockMap, regionBounds)
         }
 
-        private fun key(box: ComicRect): Long =
-            (box.left.toLong() and 0xFFFF) or
-                ((box.top.toLong() and 0xFFFF) shl 16) or
-                ((box.right.toLong() and 0xFFFF) shl 32) or
-                ((box.bottom.toLong() and 0xFFFF) shl 48)
-
-        private fun luminance(color: Int): Int {
-            val r = (color shr 16) and 0xFF
-            val g = (color shr 8) and 0xFF
-            val b = color and 0xFF
-            return (0.299 * r + 0.587 * g + 0.114 * b).toInt()
+        private fun key(b: ComicRect): Long {
+            var h = b.left.toLong()
+            h = h * 31L + b.top
+            h = h * 31L + b.right
+            h = h * 31L + b.bottom
+            return h
         }
     }
 }

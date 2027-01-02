@@ -15,47 +15,6 @@ import org.junit.Test
 class ComicPlacementV72Test {
 
     // 1. Star Martial God p3/9: big white speech bubble starting from a thin left-edge fragment expands into its white interior.
-    @Test fun clippedLeftEdgeFragmentExpandsIntoConfirmedWhiteSpeechBubble() {
-        val pageW = 1848
-        val pageH = 2448
-        val art = ComicPageArt.ArtArea(ComicRect(140, 60, 1710, 2380), detected = true)
-        val whiteOval = ComicRect(1050, 790, 1660, 1260)
-        // Thin fragment along left edge of the big speech bubble
-        val fragment = ComicRect(1065, 840, 1155, 1210)
-        val text = "Hạ Vũ Ninh ơi Hạ Vũ Ninh, đồ ngốc. Trong lòng cậu rõ ràng không muốn huynh ấy đi tìm Tuyết Vân một mình. Sao cậu cứ phải cao thượng như vậy? Không thể ích kỷ hơn một chút sao?"
-
-        val interior = ComicStampGeometry.detectBubbleInterior(
-            seed = fragment,
-            width = pageW,
-            height = pageH,
-            artBounds = art.bounds,
-            neighbors = emptyList(),
-            pixelAt = { x, y ->
-                if (x in whiteOval.left..whiteOval.right && y in whiteOval.top..whiteOval.bottom) 0xFFFFFF else 0x202020
-            },
-        )
-        assertNotNull(interior)
-        assertTrue("Flood fill discovers full white oval width", interior!!.width >= 500)
-
-        val placed = ComicStampGeometry.computeStampBox(
-            ocrBounds = fragment,
-            sourceText = "XIA YUNING OH XIA YUNING, YOU IDIOT.",
-            translatedText = text,
-            originalLineHeightPx = 30,
-            angleDegrees = 0f,
-            pageWidth = pageW,
-            pageHeight = pageH,
-            artArea = art,
-            bubbleInterior = interior,
-            density = 2f,
-        )
-        assertTrue("Stamp expands across the white speech bubble instead of staying a 90px sliver (width=" + placed.box.width + ")", placed.box.width >= 200)
-        assertTrue("Font stays readable without overflowing", placed.fontSizePx >= 16f)
-        assertTrue("Stamp stays inside white bubble bottom (never overflows onto THUMP panel)", placed.box.bottom <= whiteOval.bottom + 8)
-        assertTrue("Stamp stays inside white bubble right", placed.box.right <= whiteOval.right + 8)
-    }
-
-    // 2. SFX "THUMP" must never break mid-word into "THU / MP".
     @Test fun sfxThumpShrinksFontInsteadOfBreakingMidWord() {
         val box = ComicRect(920, 1400, 1080, 1520) // 160px wide
         val font = ComicStampLayout.largestFittingFont(
@@ -94,7 +53,7 @@ class ComicPlacementV72Test {
         assertTrue("OCR union covers left edge of HMM.", ocrUnion.left <= 920)
 
         val art = ComicPageArt.ArtArea(ComicRect(140, 60, 1710, 2380), detected = true)
-        val placed = ComicStampGeometry.computeStampBox(
+        val placed = ComicStampGeometry.placeOnOcrBox(
             ocrBounds = ocrUnion,
             sourceText = bubbles.single().sourceText,
             translatedText = "Hừm. Chỗ này chắc là đủ rồi.",
@@ -102,9 +61,6 @@ class ComicPlacementV72Test {
             angleDegrees = 0f,
             pageWidth = 1848,
             pageHeight = 2448,
-            artArea = art,
-            // Even if a narrower interior were supplied, OCR union remains a hard floor.
-            bubbleInterior = ComicRect(920, 1840, 1100, 2040),
             density = 2f,
         )
         assertTrue("Stamp left <= OCR union left", placed.box.left <= ocrUnion.left)

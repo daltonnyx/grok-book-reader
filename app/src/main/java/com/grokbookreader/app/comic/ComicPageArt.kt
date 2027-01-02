@@ -24,23 +24,28 @@ object ComicPageArt {
      * (~100k pixels in <3 ms instead of 8.5M JNI bitmap.getPixel() calls taking ~4.6 s).
      */
     fun detect(bitmap: Bitmap): ArtArea {
-        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
-            return ArtArea(ComicRect(0, 0, bitmap.width.coerceAtLeast(0), bitmap.height.coerceAtLeast(0)), false)
+        val grid = ComicPageGrid.fromBitmap(bitmap)
+            ?: return ArtArea(ComicRect(0, 0, bitmap.width.coerceAtLeast(0), bitmap.height.coerceAtLeast(0)), false)
+        return detect(grid)
+    }
+
+    /** v83: detect page art frame directly from the shared [ComicPageGrid] (no bitmap copy). */
+    fun detect(grid: ComicPageGrid): ArtArea {
+        val w = grid.width
+        val h = grid.height
+        val cols = grid.cols
+        val rows = grid.rows
+        if (cols <= 0 || rows <= 0) return ArtArea(ComicRect(0, 0, w.coerceAtLeast(0), h.coerceAtLeast(0)), false)
+        val maxGrid = maxOf(cols, rows)
+        val sub = if (maxGrid > DETECT_MAX_SIDE_PX) DETECT_MAX_SIDE_PX.toFloat() / maxGrid else 1f
+        val sw = (cols * sub).toInt().coerceAtLeast(1)
+        val sh = (rows * sub).toInt().coerceAtLeast(1)
+        val lum = grid.lum
+        val small = detect(sw, sh) { x, y ->
+            val gx = if (sub < 1f) (x / sub).toInt().coerceIn(0, cols - 1) else x
+            val gy = if (sub < 1f) (y / sub).toInt().coerceIn(0, rows - 1) else y
+            lum[gy * cols + gx]
         }
-        val w = bitmap.width
-        val h = bitmap.height
-        val longSide = maxOf(w, h)
-        val scale = if (longSide > DETECT_MAX_SIDE_PX) DETECT_MAX_SIDE_PX.toFloat() / longSide else 1f
-        val sw = (w * scale).toInt().coerceAtLeast(1)
-        val sh = (h * scale).toInt().coerceAtLeast(1)
-        val sample = if (sw == w && sh == h) bitmap else Bitmap.createScaledBitmap(bitmap, sw, sh, false)
-        val pixels = IntArray(sw * sh)
-        try {
-            sample.getPixels(pixels, 0, sw, 0, 0, sw, sh)
-        } finally {
-            if (sample !== bitmap) sample.recycle()
-        }
-        val small = detect(sw, sh) { x, y -> ComicBoundaryDetector.luminance(pixels[y * sw + x]) }
         if (!small.detected) return ArtArea(ComicRect(0, 0, w, h), false)
         val invX = w.toFloat() / sw.toFloat()
         val invY = h.toFloat() / sh.toFloat()
