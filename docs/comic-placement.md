@@ -31,10 +31,10 @@ One linear pipeline with one owner per decision. No stage duplicates or override
 
 7. **Single Box Geometry & Stamp Placement** (`ComicStampGeometry`, `ComicStampOverlay`)
    - **One owner** (`ComicStampGeometry.computeStampBox` / `buildStamp`) decides every stamp box for both streaming early stamps and the final pass, and for both OCR bubbles and Vision extras:
-     1. **Base box**: union of the bubble's OCR line boxes (the OCR lines' own shape is the truth), clamped to page bounds and `artArea` (when detected).
-     2. **Small padding**: adds `padH` / `padV`, clamped to page bounds, `artArea`, and neighboring boxes (never shrinking inside the core OCR union).
+     1. **Base box**: union of the bubble's OCR line boxes (the OCR lines' own shape is the truth), clamped only to page/screen bounds (v82).
+     2. **Small padding**: adds `padH` / `padV`, clamped to page bounds and neighboring boxes (never shrinking inside the core OCR union).
      3. **Orientation**: rotation is allowed **only** for vertical CJK source (`allowRotation`). Horizontal Latin source always gets an upright (`0°`) stamp.
-     4. **Font fit & bounded local growth**: fits translated text by shrinking font (down to `ABSOLUTE_MIN_FONT_SP`) with word wrapping. If it still does not fit at the comfortable font floor, grows **only** within the bubble's local free area: bounded by the detected white bubble interior (cheap 4 px-grid flood fill over near-white pixels from the OCR box), neighboring boxes, `artArea`/page bounds, and a hard cap of `1.6x` original width and height. Tall, narrow English manga bubbles stay tall and narrow with a smaller font and more lines.
+     4. **Font fit & bounded local growth**: fits translated text by shrinking font (down to `ABSOLUTE_MIN_FONT_SP`) with word wrapping. If it still does not fit at the comfortable font floor, grows **only** within the bubble's local free area: bounded by the detected white bubble interior (cheap 4 px-grid flood fill over near-white pixels from the OCR box), neighboring boxes, page bounds, and a hard cap of `1.6x` original width and height. Tall, narrow English manga bubbles stay tall and narrow with a smaller font and more lines.
      5. **Overlap resolution**: `ComicStampGeometry.resolveOverlapsWithoutMoving` trims overlapping margins without moving any stamp onto art, and refits the font inside any trimmed box.
 
 ## Conflicting Rules Removed in v70
@@ -48,7 +48,7 @@ One linear pipeline with one owner per decision. No stage duplicates or override
 
 Before the v70-v74 geometry runs, each OCR bubble group tries the bubble-first path (`ComicBubbleRegion`, called from `ComicStampGeometry.buildStamp`):
 
-1. **Region detection.** A grid (3 px cells, coarser only if the art frame is huge) marks interior cells: near-white cells, plus dark glyph cells surrounded by near-white cells. The fill starts from several seeds inside the OCR union (union centre, a grid of interior points, and gaps between the group's OCR lines), so a seed on a glyph does not fail. It stops at the dark outline and at the page-art frame. Other OCR boxes inside the same bubble do **not** block the fill (in v72-v74 `detectBubbleInterior` stopped at neighbouring OCR boxes, so a thin left-edge fragment could not grow into a bubble whose other lines were separate groups).
+1. **Region detection.** A grid (3 px cells, coarser only if the art frame is huge) marks interior cells: near-white cells, plus dark glyph cells surrounded by near-white cells. The fill starts from several seeds inside the OCR union (union centre, a grid of interior points, and gaps between the group's OCR lines), so a seed on a glyph does not fail. It stops at the dark outline or the page boundary (since v82, the art frame no longer limits it). Other OCR boxes inside the same bubble do **not** block the fill (in v72-v74 `detectBubbleInterior` stopped at neighbouring OCR boxes, so a thin left-edge fragment could not grow into a bubble whose other lines were separate groups).
 2. **Leak rejection.** The region is rejected when it runs along the art frame on 2+ sides, when its area is more than 8x the OCR union (40x for a thin fragment whose width is under a third of its height, and never more than 30% of the art frame), or when it does not enclose most of the OCR union.
 3. **Inscribed rectangle.** The largest axis-aligned rectangle inside the region is computed, preferring rectangles that cover the OCR union horizontally, and inset a few pixels from the outline. The stamp box is that rectangle unioned with the OCR union, so the white cover always covers the source text. Neighbouring bubbles outside the region still trim the box, never inside the OCR union.
 4. **Sanity guard.** A candidate narrower than 50% of the OCR union width, or too narrow for `MIN_CHARS_PER_LINE` (4) characters per line, is rejected and the stamp falls back to the v70-v74 path.
@@ -93,7 +93,7 @@ Root cause: the clipped right-edge letters of those lines (L / , / S / S / !) we
 The user asked to use the original blue OCR box as the stamp and shrink the font to fit.
 
 - The stamp box is the group's OCR union plus the existing small cover padding. Bubble-first flood fill, region growth, and inscribed-rectangle layout are not used on the hot path.
-- Text is fitted by shrinking the font down to 7sp, wrapping on word boundaries. If the floor still does not fit, mid-word wrapping is allowed. Only then may the box grow symmetrically, by the minimum amount needed and at most 1.25x, staying inside the art frame.
+- Text is fitted by shrinking the font down to 7sp, wrapping on word boundaries. If the floor still does not fit, mid-word wrapping is allowed. Only then may the box grow symmetrically, by the minimum amount needed and at most 1.25x, staying inside the screen (v82).
 - The overlay measures with the real `StaticLayout` / `TextPaint`. The JVM estimator uses a conservative character width (0.68em) so it does not claim a fit that the drawn text cannot make. The drawn text is clipped to the stamp box.
 - Before translation, a thin Latin fragment group (tall and narrow, or lines of one or two characters) is merged into the adjacent group it touches or nearly touches (gap under about one line height, overlap at least 50%), even when a small dark gap separates them. Ids are assigned after this merge, and streaming and the final pass use the same group list.
 - If a one-column Latin fragment still survives, it is not stamped, and the debug overlay labels it `skipped`.
@@ -124,3 +124,9 @@ Confirmed from the screenshot pixels: the yellow stamp is about x 739–852, y 1
 This test is applied to row joining, cluster merging, edge-fragment absorption, thin-fragment merging, row-aligned group merging, and the translation safety net (`expandTranslatedToAdjacent`). The timing line reports the region build as `region N ms` inside `prep`.
 
 Translator notes are never stamped. OCR notes, Vision extras whose source or translation is a note, and translated notes such as `*Ghi chú: Nguyên văn ...` are dropped. A note the model appends to a bubble translation is stripped before stamping.
+
+## v82: art frame only filters margins and credits
+
+Stamp geometry (current placement, legacy computeStampBox, bubble-first placement, SFX caps, and Vision extras) clamps only to the screen or page bounds. Every stamp covers at least its OCR union, clamped to the screen. Previously, an art frame wrongly ending at a panel gutter could clip a wide bubble to a narrow column.
+
+After OCR, ComicPageArt.validate treats a detected frame as not detected when more than 20% of the non-credit OCR line area lies outside it, or when the frame is less than 60% of the page width or height and non-credit text lies outside it. Credits, margin text, and translator notes are excluded from this check. A rejected frame is logged and added to the comic timing information. With the debug overlay on, the art frame is drawn as a dashed red rectangle and labelled when rejected. Cache prefix: v82.

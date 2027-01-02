@@ -1892,7 +1892,13 @@ class OverlayService : Service() {
             }
             visionJobRef = visionJob
             timing.ocrDetail = captureManager.lastComicOcrDetail
-            val artArea = artJob.await()
+            val detectedArt = artJob.await()
+            val artArea = ComicPageArt.validate(detectedArt, blocks, bitmap.width, bitmap.height)
+            artArea.rejection?.let { reason ->
+                val message = "Rejected art frame " + artArea.bounds + ": " + reason
+                timing.artFrameDetail = message
+                android.util.Log.w("ComicTiming", message)
+            }
             timing.markOcrEnd()
             val tGroup0 = android.os.SystemClock.elapsedRealtime()
             var pageRegions: com.grokbookreader.app.comic.ComicWhiteRegions? = null
@@ -1911,6 +1917,7 @@ class OverlayService : Service() {
                 )
             }
             timing.groupMs = android.os.SystemClock.elapsedRealtime() - tGroup0
+            stampView?.setDebugArtFrame(artArea)
             if (settings.debugOverlay) {
                 stampView?.setDebugOverlay(
                     true,
@@ -1972,6 +1979,7 @@ class OverlayService : Service() {
             }
             if (fromAutoTurn && stampsWereVisible) {
                 stampView?.clearStamps()
+                stampView?.setDebugArtFrame(artArea)
             }
             if (lastComicContext.isBlank()) loadComicContextForActiveBook()
             val profile = app.bookMemoryRepository.activeProfile()

@@ -230,19 +230,10 @@ object ComicStampGeometry {
         return (maxC - minC) <= WHITE_CHROMA_MAX
     }
 
-    /** Clamps [box] to page bounds and, when detected, to [artArea] (unless that would collapse it). */
-    fun clampToArt(box: ComicRect, artArea: ComicPageArt.ArtArea?, pageWidth: Int, pageHeight: Int): ComicRect {
-        val onPage = box.clamp(pageWidth, pageHeight)
-        if (artArea == null || !artArea.detected) return onPage
-        val a = artArea.bounds
-        val clipped = ComicRect(
-            left = max(onPage.left, a.left),
-            top = max(onPage.top, a.top),
-            right = min(onPage.right, a.right),
-            bottom = min(onPage.bottom, a.bottom),
-        )
-        return if (clipped.width >= 8 && clipped.height >= 8) clipped else onPage
-    }
+    /** v82: stamps are bounded only by the screen. The art frame is used only for margin/credit filtering. */
+    @Suppress("UNUSED_PARAMETER")
+    fun clampToArt(box: ComicRect, artArea: ComicPageArt.ArtArea?, pageWidth: Int, pageHeight: Int): ComicRect =
+        box.clamp(pageWidth, pageHeight)
 
     /**
      * Single geometry owner for one stamp box.
@@ -250,7 +241,7 @@ object ComicStampGeometry {
      * 1. Starts from [ocrBounds] (union of OCR lines) + small padding.
      * 2. Shrinks font down to min and wraps text.
      * 3. Only if text still doesn't fit at the comfortable floor, grows within local free area:
-     *    bounded by [bubbleInterior], [neighborBounds], [artArea]/page bounds, and 1.6x hard cap.
+     *    bounded by [bubbleInterior], [neighborBounds], page bounds, and 1.6x hard cap.
      * 4. Never rotates horizontal Latin source.
      */
     fun computeStampBox(
@@ -303,7 +294,7 @@ object ComicStampGeometry {
         val fitBase = ComicStampLayout.largestFittingFont(text, padded, floor, cap)
         if (fitBase != null || rotate) {
             val font = fitBase ?: ComicStampLayout.largestFittingFont(text, padded, absFloor, floor) ?: absFloor
-            return PlacedStamp(padded, coreBox, font, upright = !rotate, renderAngle = renderAngle)
+            return PlacedStamp(padded.union(coreBox), coreBox, font, upright = !rotate, renderAngle = renderAngle)
         }
 
         // Text didn't fit at the comfortable floor in the padded OCR box: compute bounded local growth.
@@ -342,7 +333,7 @@ object ComicStampGeometry {
                 )
                 val fitted = ComicStampLayout.largestFittingFont(text, candidate, floor, cap)
                 if (fitted != null) {
-                    return PlacedStamp(candidate, coreBox, fitted, upright = true, renderAngle = 0f)
+                    return PlacedStamp(candidate.union(coreBox), coreBox, fitted, upright = true, renderAngle = 0f)
                 }
             }
         }
@@ -352,11 +343,11 @@ object ComicStampGeometry {
         val shrunkAllowed = ComicStampLayout.largestFittingFont(text, allowed, absFloor, floor)
         return when {
             shrunkAllowed != null && (shrunkPadded == null || shrunkAllowed >= shrunkPadded + 2f) ->
-                PlacedStamp(allowed, coreBox, shrunkAllowed, upright = true, renderAngle = 0f)
+                PlacedStamp(allowed.union(coreBox), coreBox, shrunkAllowed, upright = true, renderAngle = 0f)
             shrunkPadded != null ->
-                PlacedStamp(padded, coreBox, shrunkPadded, upright = true, renderAngle = 0f)
+                PlacedStamp(padded.union(coreBox), coreBox, shrunkPadded, upright = true, renderAngle = 0f)
             else ->
-                PlacedStamp(allowed, coreBox, absFloor, upright = true, renderAngle = 0f)
+                PlacedStamp(allowed.union(coreBox), coreBox, absFloor, upright = true, renderAngle = 0f)
         }
     }
 
@@ -493,7 +484,7 @@ object ComicStampGeometry {
             bitmap = bitmap,
             union = union,
             lineBoxes = lineBoxes,
-            artBounds = artArea?.takeIf { it.detected }?.bounds,
+            artBounds = null,
         )
         val layout = found.layout ?: return null
         if (!found.ok) return null
@@ -520,7 +511,7 @@ object ComicStampGeometry {
             id = id,
             sourceText = sourceText,
             translatedText = clean,
-            boundsPx = box,
+            boundsPx = box.union(union),
             backgroundColor = colors.backgroundColor,
             textColor = colors.textColor,
             originalLineHeightPx = originalLineHeightPx,
@@ -577,7 +568,7 @@ object ComicStampGeometry {
 
     /**
      * v77 base placement: OCR union + small padding. Shrink is handled by the overlay using real text measurement.
-     * Grow only as a last resort, symmetrically, at most 1.25x, inside the art frame.
+     * Grow only as a last resort, symmetrically, at most 1.25x, inside the screen.
      */
     fun placeOnOcrBox(
         ocrBounds: ComicRect,
@@ -648,7 +639,7 @@ object ComicStampGeometry {
                 ?: floor
         }
         val used = font ?: ComicStampLayout.largestFittingFont(text, box, floor, cap) ?: floor
-        return PlacedStamp(box, coreBox, used, upright = !rotate, renderAngle = renderAngle)
+        return PlacedStamp(box.union(coreBox), coreBox, used, upright = !rotate, renderAngle = renderAngle)
     }
 
 
@@ -706,10 +697,13 @@ object ComicStampGeometry {
             density = density,
         )
         val colors = ComicBitmapSampler.colorsFor(bitmap, placed.coreBox)
-        // v76: fallback layout must cover the OCR union, never a thinner strip.
-        var fallbackBox = placed.box.union(placed.coreBox)
+        // v82: every stamp, including SFX and extras, covers the OCR union clamped to the screen.
+        val screenCore = ocrBounds.clamp(bitmap.width, bitmap.height)
+        var fallbackBox = placed.box.union(placed.coreBox).union(screenCore)
         if (isSfxSource(sourceText, ocrBounds)) {
-            fallbackBox = capSfxCover(fallbackBox, placed.coreBox, padH, padV)
+            fallbackBox = capSfxCover(fallbackBox, screenCore, padH, padV)
+                .clamp(bitmap.width, bitmap.height)
+                .union(screenCore)
         }
         return ComicStamp(
             id = id,

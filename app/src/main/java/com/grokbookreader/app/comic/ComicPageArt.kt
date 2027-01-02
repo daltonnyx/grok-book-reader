@@ -15,7 +15,7 @@ object ComicPageArt {
     /** Blocks may stick out of the frame by this many px (bubble tails, OCR padding). */
     const val OUTSIDE_TOLERANCE_PX = 6
 
-    data class ArtArea(val bounds: ComicRect, val detected: Boolean)
+    data class ArtArea(val bounds: ComicRect, val detected: Boolean, val rejection: String? = null)
 
     private const val DETECT_MAX_SIDE_PX = 360
 
@@ -139,6 +139,38 @@ object ComicPageArt {
         hFrame.maxOfOrNull { it.pos }?.let { if (it > bottom - height * 0.05f) bottom = maxOf(bottom, it) }
         if (bottom - top < height * 0.3f) return full
         return ArtArea(ComicRect(left, top, right + 1, bottom + 1), true)
+    }
+
+    /**
+     * v82: reject a frame that leaves out too much real text. The rejected bounds are kept only so
+     * the debug overlay can draw them; filtering then behaves as if no frame was detected.
+     */
+    fun validate(art: ArtArea, blocks: List<ComicOcrBlock>, pageWidth: Int, pageHeight: Int): ArtArea {
+        if (!art.detected || pageWidth <= 0 || pageHeight <= 0) return art
+        val a = art.bounds
+        val tol = OUTSIDE_TOLERANCE_PX
+        val tolerant = a.inflate(tol, tol)
+        var total = 0L
+        var outside = 0L
+        var linesOutside = false
+        for (block in blocks) {
+            if (!ComicBubbleGrouper.isUsable(block)) continue
+            if (isMarginText(block.text) || isStrongCredit(block.text) || ComicStampGeometry.isTranslatorNote(block.text)) continue
+            val area = block.bounds.area.toLong()
+            val out = (area - block.bounds.intersectionArea(tolerant).toLong()).coerceAtLeast(0L)
+            total += area
+            outside += out
+            if (isOutsideArt(block.bounds, art)) linesOutside = true
+        }
+        if (total <= 0L) return art
+        val share = outside.toFloat() / total.toFloat()
+        val small = a.width < pageWidth * 0.60f || a.height < pageHeight * 0.60f
+        val reason = when {
+            share > 0.20f -> (share * 100f).toInt().toString() + "% of OCR text area is outside the frame"
+            small && (linesOutside || share > 0f) -> "frame is smaller than 60% of the page width or height and text lies outside it"
+            else -> return art
+        }
+        return art.copy(detected = false, rejection = reason)
     }
 
     private val domain = Regex("""(?i)(https?://|www\.)|\b[a-z0-9-]+\.(com|net|org|cn|cc|me|io|xyz|top|vip)\b""")

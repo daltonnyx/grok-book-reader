@@ -32,6 +32,7 @@ class ComicPageTiming(private val clock: () -> Long = { SystemClock.elapsedRealt
     }
     var cached: Boolean = false
     var mandatoryGlossary: String? = null
+    var artFrameDetail: String? = null
 
     private fun since(t: Long): Long = if (t < 0) -1 else t - start
 
@@ -71,6 +72,7 @@ class ComicPageTiming(private val clock: () -> Long = { SystemClock.elapsedRealt
         if (streamed) append(" (streamed")
         if (streamed && streamDeltas > 0) append(", ").append(streamDeltas).append(" deltas")
         if (streamed) append(")")
+        artFrameDetail?.let { append(" [").append(it).append("]") }
         mandatoryGlossary?.let { append(" [mandatory glossary: ").append(it).append("]") }
         fallbackReason?.let { append(" (fallback: ").append(it).append(")") }
     }

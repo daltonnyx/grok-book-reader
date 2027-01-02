@@ -25,6 +25,13 @@ class ComicStampOverlayView(context: Context) : View(context) {
     private var debugLineBoxes: List<com.grokbookreader.app.comic.ComicRect> = emptyList()
     private var debugGroupUnions: List<com.grokbookreader.app.comic.ComicRect> = emptyList()
     private var debugSkipped: List<com.grokbookreader.app.comic.ComicRect> = emptyList()
+    private var debugArtFrame: com.grokbookreader.app.comic.ComicPageArt.ArtArea? = null
+    private val debugArtStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 4f
+        color = 0xFFFF0000.toInt()
+        pathEffect = android.graphics.DashPathEffect(floatArrayOf(18f, 12f), 0f)
+    }
     private val debugStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 3f
@@ -46,6 +53,11 @@ class ComicStampOverlayView(context: Context) : View(context) {
         debugSkipped = skippedFragments
         invalidate()
     }
+    fun setDebugArtFrame(art: com.grokbookreader.app.comic.ComicPageArt.ArtArea?) {
+        debugArtFrame = art
+        invalidate()
+    }
+
     private val screenLocation = IntArray(2)
 
     fun setStamps(next: List<ComicStamp>) {
@@ -55,6 +67,7 @@ class ComicStampOverlayView(context: Context) : View(context) {
 
     fun clearStamps() {
         stamps = emptyList()
+        debugArtFrame = null
         invalidate()
     }
 
@@ -85,6 +98,17 @@ class ComicStampOverlayView(context: Context) : View(context) {
     private fun drawDebugOverlay(canvas: Canvas) {
         if (!debugEnabled) return
         getLocationOnScreen(screenLocation)
+        debugArtFrame?.let { art ->
+            if (art.detected || art.rejection != null) {
+                val v = ComicStampLayout.toViewCoords(art.bounds, screenLocation[0], screenLocation[1])
+                canvas.drawRect(v.left.toFloat(), v.top.toFloat(), v.right.toFloat(), v.bottom.toFloat(), debugArtStroke)
+                val label = if (art.rejection != null) "art frame REJECTED: " + art.rejection else "art frame"
+                debugText.color = 0xFFFF0000.toInt()
+                val x = (v.left + 8).coerceAtLeast(8).toFloat()
+                val y = (v.top + 32).coerceAtLeast(32).toFloat()
+                canvas.drawText(label, x, y, debugText)
+            }
+        }
         drawDebug(canvas, debugLineBoxes, 0xFFFF9800.toInt()) // OCR lines: orange
         drawDebug(canvas, debugGroupUnions, 0xFF2196F3.toInt()) // group unions: blue
         debugSkipped.forEach { b ->
