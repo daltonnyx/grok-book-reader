@@ -90,6 +90,8 @@ data class ComicStamp(
     val ocrUnionPx: ComicRect? = null,
     val bubbleRegionPx: ComicRect? = null,
     val inscribedPx: ComicRect? = null,
+    /** v76: rectangle the translation is laid out in. Debug overlay draws it in yellow. */
+    val layoutRectPx: ComicRect? = null,
 )
 
 data class ComicBubbleColors(

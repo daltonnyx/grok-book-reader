@@ -87,6 +87,7 @@ class ComicStampOverlayView(context: Context) : View(context) {
         stamps.forEach { stamp ->
             stamp.bubbleRegionPx?.let { drawDebug(canvas, listOf(it), 0xFF4CAF50.toInt()) } // region: green
             stamp.inscribedPx?.let { drawDebug(canvas, listOf(it), 0xFFE91E63.toInt()) } // inscribed: pink
+            stamp.layoutRectPx?.let { drawDebug(canvas, listOf(it), 0xFFFFEB3B.toInt()) } // layout rect: yellow
             val anchor = stamp.boundsPx
             val v = ComicStampLayout.toViewCoords(anchor, screenLocation[0], screenLocation[1])
             val label = stamp.placementPath.ifBlank { "legacy" }

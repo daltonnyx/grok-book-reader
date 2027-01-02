@@ -479,12 +479,12 @@ object ComicStampGeometry {
             lineBoxes = lineBoxes,
             artBounds = artArea?.takeIf { it.detected }?.bounds,
         )
-        val inscribed = found.inscribed ?: return null
+        val layout = found.layout ?: return null
         if (!found.ok) return null
-        // Cover must include the OCR union (hard floor) and use the inscribed rectangle for text.
-        var box = inscribed.union(union)
+        // v76: text is laid out in the rect grown from the OCR union, which always contains the union.
+        var box = layout.union(union)
         // Do not extend into neighbouring bubbles that are outside this bubble region.
-        val region = found.region ?: inscribed
+        val region = found.region ?: layout
         for (n in neighborBounds) {
             if (region.mostlyContains(n, 0.6f) || n.mostlyContains(region, 0.9f)) continue
             if (box.intersectionArea(n) <= 0) continue
@@ -496,8 +496,9 @@ object ComicStampGeometry {
         val line = originalLineHeightPx.takeIf { it > 0 }?.toFloat() ?: union.height.toFloat().coerceAtLeast(1f)
         val cap = ComicStampLayout.fontCapPx(line, density)
         val absFloor = ComicStampLayout.ABSOLUTE_MIN_FONT_SP * density
-        val font = ComicStampLayout.largestFittingFont(clean, box, absFloor, cap) ?: absFloor
-        if (ComicBubbleRegion.thinStampRejected(box, union, clean, font)) return null
+        val font = ComicStampLayout.largestFittingFont(clean, layout, absFloor, cap) ?: absFloor
+        if (ComicBubbleRegion.thinStampRejected(layout, union, clean, font)) return null
+        if (layout.intersectionArea(union).toFloat() / union.area.coerceAtLeast(1) < 0.85f) return null
         val colors = ComicBitmapSampler.colorsFor(bitmap, union)
         return ComicStamp(
             id = id,
@@ -514,8 +515,43 @@ object ComicStampGeometry {
             placementPath = "bubble",
             ocrUnionPx = union,
             bubbleRegionPx = found.region,
-            inscribedPx = inscribed,
+            inscribedPx = found.inscribed,
+            layoutRectPx = layout,
         )
+    }
+
+
+    /** v76: short single-token source or an FX label. These stay on the fallback path and must not grow into a huge cover. */
+    fun isSfxSource(sourceText: String, bounds: ComicRect? = null): Boolean {
+        val compact = sourceText.filter { !it.isWhitespace() }
+        if (compact.length <= 8 && sourceText.trim().none { it.isWhitespace() }) return true
+        return ComicBubbleMatch.isFx(sourceText, bounds)
+    }
+
+    /**
+     * v76: SFX cover is the source box plus small padding, with growth limited to about 1.3x the source.
+     * The result always contains [core].
+     */
+    fun capSfxCover(box: ComicRect, core: ComicRect, padHPx: Int, padVPx: Int): ComicRect {
+        val padded = ComicRect(
+            core.left - padHPx,
+            core.top - padVPx,
+            core.right + padHPx,
+            core.bottom + padVPx,
+        )
+        val maxW = max(padded.width, (core.width * 1.3f).roundToInt())
+        val maxH = max(padded.height, (core.height * 1.3f).roundToInt())
+        val limit = ComicRect(
+            core.centerX - maxW / 2,
+            core.centerY - maxH / 2,
+            core.centerX - maxW / 2 + maxW,
+            core.centerY - maxH / 2 + maxH,
+        ).union(padded)
+        val left = max(box.left, limit.left)
+        val top = max(box.top, limit.top)
+        val right = min(box.right, limit.right)
+        val bottom = min(box.bottom, limit.bottom)
+        return ComicRect(left, top, max(left + 1, right), max(top + 1, bottom)).union(core).union(padded)
     }
 
     /**
@@ -575,13 +611,19 @@ object ComicStampGeometry {
             density = density,
         )
         val colors = ComicBitmapSampler.colorsFor(bitmap, placed.coreBox)
+        // v76: fallback layout must cover the OCR union, never a thinner strip.
+        var fallbackBox = placed.box.union(placed.coreBox)
+        if (isSfxSource(sourceText, ocrBounds)) {
+            fallbackBox = capSfxCover(fallbackBox, placed.coreBox, padH, padV)
+        }
         return ComicStamp(
             id = id,
             sourceText = sourceText,
             translatedText = clean,
-            boundsPx = placed.box,
+            boundsPx = fallbackBox,
             placementPath = if (allowBubblePath) "fallback" else "extra",
             ocrUnionPx = placed.coreBox,
+            layoutRectPx = fallbackBox,
             backgroundColor = colors.backgroundColor,
             textColor = colors.textColor,
             originalLineHeightPx = originalLineHeightPx,

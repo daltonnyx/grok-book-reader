@@ -64,3 +64,22 @@ The stamp cache prefix is `v75`, so stamps placed by older versions are recomput
 ### Reported case: Star Martial God 7/10
 
 The thin vertical stamp ("Bây giờ hành động…", about 35 px wide) sits on the left edge of the big bubble while the English stays visible. Its text does not match the bubble translation the model returns for this page ("QUÁ NGUY HIỂM ĐỂ HÀNH ĐỘNG…"), and the slim v73+ reply has no speaker field that could be drawn. The most consistent explanation is a thin box on the bubble's left edge (a left-edge fragment group or a misplaced extra) that received a translation, while the main OCR group of the bubble was not stamped. The v72 expansion could not grow it because `detectBubbleInterior` stops at neighbouring OCR boxes and because the growth is bounded by them. Bubble-first placement grows such a fragment into the confirmed bubble; an extra that lands on an untranslated OCR bubble is moved onto that bubble.
+
+## v76: layout rect grown from the OCR union
+
+The v75 device debug page (Star Martial God 4/10) showed the bubble path accepting the top-right bubble, but the pink inscribed rectangle was a narrow strip on the left of the English lines. The Vietnamese translation was laid out in that strip, one or two words per line, and the English stayed visible on the right.
+
+Root cause: the largest inscribed rectangle was chosen anywhere inside the filled region. A white pocket beside the text can be a valid inscribed rectangle, and it does not have to contain the OCR union. The stamp box was the inscribed rectangle unioned with the OCR union, so the thin-stamp guard saw a wide cover and did not reject it. The overlay lays the translation out in the stamp box only when that box is the layout rect; on this page the drawn text followed the narrow inscribed strip. The detected region (green) also stopped left of most of the OCR union, which means thick glyphs and the clipped right edge kept the fill from treating the text block as one interior.
+
+Changes:
+
+- Cells covered by the OCR union, the group's OCR line boxes, and the gaps between those lines are forced interior before the flood fill, so thick dark glyphs cannot split the bubble into a side pocket.
+- The text layout rect is grown outward from the OCR union while each new edge stays inside the bubble region. It always contains the union. The largest inscribed rectangle is still computed for the pink debug outline, but it is not used for layout.
+- If the region does not contain most of the OCR union, the bubble path is rejected and the stamp falls back.
+- The thin-stamp guard is applied to the layout rect. It also rejects a layout rect that does not cover at least 85% of the OCR union, and a rect whose centre is far from the union centre when it does not contain the union.
+- The stamp cover is the layout rect unioned with the OCR union. The overlay draws the translation in that box.
+- Fallback stamps also use a box that covers the OCR union.
+- SFX (short single-token source, or an FX label) stay on the fallback path, but the cover is capped to the source box plus small padding, allowing growth of at most about 1.3x. The font shrinks to fit. On 4/10 the fallback "rên rỉ" stamp was about 285x239 px while its blue OCR group union was about 153x125 px, and the translated text was wider than that union. The legacy growth path expanded the cover because the text did not fit at the comfortable font floor, which is derived from the OCR box height. The cap keeps that cover close to the source.
+- Debug overlay still draws OCR lines (orange), group unions (blue), bubble region (green), inscribed rectangle (pink), and the path label, and now also draws the layout rect (yellow).
+
+The stamp cache prefix is `v76`.

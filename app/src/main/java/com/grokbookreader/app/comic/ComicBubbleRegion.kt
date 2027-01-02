@@ -29,10 +29,15 @@ object ComicBubbleRegion {
         val status: Status,
         /** Bounding box of the filled bubble interior (bitmap pixels). */
         val region: ComicRect? = null,
-        /** Largest inscribed axis-aligned rectangle inside the interior, inset from the outline. */
+        /** Largest inscribed axis-aligned rectangle inside the interior, inset from the outline. Debug only. */
         val inscribed: ComicRect? = null,
+        /**
+         * v76: rectangle the translation is laid out in. Grown outward from the OCR union while the
+         * new edge stays inside the bubble region, so it always contains the union.
+         */
+        val layout: ComicRect? = null,
     ) {
-        val ok: Boolean get() = status == Status.OK && inscribed != null
+        val ok: Boolean get() = status == Status.OK && layout != null
     }
 
     fun detect(
@@ -123,6 +128,52 @@ object ComicBubbleRegion {
 
         fun cellCol(x: Int) = ((x - frame.left) / step).coerceIn(0, cols - 1)
         fun cellRow(y: Int) = ((y - frame.top) / step).coerceIn(0, rows - 1)
+
+        // v76: OCR line boxes and the gaps between the group's lines are interior even when thick
+        // dark glyphs would otherwise split the white bubble into pockets beside the text.
+        fun forceInterior(box: ComicRect) {
+            if (box.width <= 0 || box.height <= 0) return
+            if (box.right <= frame.left || box.left >= frame.right || box.bottom <= frame.top || box.top >= frame.bottom) return
+            val c0 = cellCol(box.left)
+            val c1 = cellCol(box.right - 1)
+            val r0 = cellRow(box.top)
+            val r1 = cellRow(box.bottom - 1)
+            for (r in r0..r1) {
+                for (c in c0..c1) interior[r * cols + c] = true
+            }
+        }
+        // Only bridge glyphs when the OCR union sits on a mostly white bubble.
+        var unionSamples = 0
+        var unionWhite = 0
+        run {
+            val sx = max(1, union.width / 8)
+            val sy = max(1, union.height / 8)
+            var y = union.top
+            while (y < union.bottom) {
+                var x = union.left
+                while (x < union.right) {
+                    unionSamples++
+                    if (nearWhite(x, y)) unionWhite++
+                    x += sx
+                }
+                y += sy
+            }
+        }
+        val bridgeGlyphs = unionSamples > 0 && unionWhite * 5 >= unionSamples
+        if (bridgeGlyphs) {
+            forceInterior(union)
+            for (line in lineBoxes) forceInterior(line)
+        }
+        val orderedLines = lineBoxes.sortedBy { it.top }
+        if (bridgeGlyphs) {
+            for (i in 0 until orderedLines.size - 1) {
+                val gapTop = orderedLines[i].bottom
+                val gapBottom = orderedLines[i + 1].top
+                if (gapBottom > gapTop) {
+                    forceInterior(ComicRect(union.left, gapTop, union.right, gapBottom))
+                }
+            }
+        }
 
         // Seeds: union centre, a grid of points inside the union, and gaps between OCR lines.
         val seeds = ArrayList<Pair<Int, Int>>()
@@ -240,16 +291,70 @@ object ComicBubbleRegion {
         }
         if (region.width < union.width || region.height < union.height / 2) return Result(Status.TOO_SMALL, region)
 
-        val inscribedCells = largestInscribedRect(visited, cols, rows, uc0, uc1) ?: return Result(Status.TOO_SMALL, region)
+        val inscribedCells = largestInscribedRect(visited, cols, rows, uc0, uc1)
         val inset = max(2, step)
-        val inscribed = ComicRect(
-            px(inscribedCells[0]) + inset,
-            py(inscribedCells[1]) + inset,
-            px(inscribedCells[2] + 1) - inset,
-            py(inscribedCells[3] + 1) - inset,
+        val inscribed = inscribedCells?.let {
+            ComicRect(
+                px(it[0]) + inset,
+                py(it[1]) + inset,
+                px(it[2] + 1) - inset,
+                py(it[3] + 1) - inset,
+            )
+        }
+
+        // v76: layout rect grows out from the OCR union, never from the largest empty rectangle.
+        val grown = growFromUnion(visited, cols, rows, uc0, ur0, uc1, ur1)
+            ?: return Result(Status.TOO_SMALL, region, inscribed)
+        var layout = ComicRect(px(grown[0]), py(grown[1]), px(grown[2] + 1), py(grown[3] + 1))
+        // Inset only the grown margins, never inside the OCR union.
+        layout = ComicRect(
+            left = if (layout.left < union.left) min(union.left, layout.left + inset) else min(layout.left, union.left),
+            top = if (layout.top < union.top) min(union.top, layout.top + inset) else min(layout.top, union.top),
+            right = if (layout.right > union.right) max(union.right, layout.right - inset) else max(layout.right, union.right),
+            bottom = if (layout.bottom > union.bottom) max(union.bottom, layout.bottom - inset) else max(layout.bottom, union.bottom),
         )
-        if (inscribed.width < 8 || inscribed.height < 8) return Result(Status.TOO_SMALL, region, inscribed)
-        return Result(Status.OK, region, inscribed)
+        layout = layout.union(union)
+        if (layout.width < 8 || layout.height < 8) return Result(Status.TOO_SMALL, region, inscribed, layout)
+        return Result(Status.OK, region, inscribed, layout)
+    }
+
+    /**
+     * Expand the OCR union cell rectangle in each direction while the whole new edge is inside the region.
+     * Returns [c0, r0, c1, r1] inclusive.
+     */
+    private fun growFromUnion(
+        mask: BooleanArray,
+        cols: Int,
+        rows: Int,
+        uc0: Int,
+        ur0: Int,
+        uc1: Int,
+        ur1: Int,
+    ): IntArray? {
+        if (cols <= 0 || rows <= 0) return null
+        var c0 = uc0.coerceIn(0, cols - 1)
+        var c1 = uc1.coerceIn(c0, cols - 1)
+        var r0 = ur0.coerceIn(0, rows - 1)
+        var r1 = ur1.coerceIn(r0, rows - 1)
+        fun columnInside(c: Int, top: Int, bottom: Int): Boolean {
+            if (c !in 0 until cols) return false
+            for (r in top..bottom) if (!mask[r * cols + c]) return false
+            return true
+        }
+        fun rowInside(r: Int, left: Int, right: Int): Boolean {
+            if (r !in 0 until rows) return false
+            for (c in left..right) if (!mask[r * cols + c]) return false
+            return true
+        }
+        var changed = true
+        while (changed) {
+            changed = false
+            if (c0 > 0 && columnInside(c0 - 1, r0, r1)) { c0--; changed = true }
+            if (c1 < cols - 1 && columnInside(c1 + 1, r0, r1)) { c1++; changed = true }
+            if (r0 > 0 && rowInside(r0 - 1, c0, c1)) { r0--; changed = true }
+            if (r1 < rows - 1 && rowInside(r1 + 1, c0, c1)) { r1++; changed = true }
+        }
+        return intArrayOf(c0, r0, c1, r1)
     }
 
     /**
@@ -304,6 +409,16 @@ object ComicBubbleRegion {
 
     fun thinStampRejected(stamp: ComicRect, union: ComicRect, translatedText: String, fontPx: Float): Boolean {
         if (union.width > 0 && stamp.width * 2 < union.width) return true
+        // v76: the layout rect must cover the OCR union. A strip beside the text is rejected.
+        if (union.area > 0 && stamp.intersectionArea(union).toFloat() / union.area < 0.85f) return true
+        // Centre far from the union centre, and the layout does not contain the union: side strip.
+        val containsUnion = stamp.left <= union.left + 2 && stamp.right >= union.right - 2 &&
+            stamp.top <= union.top + 2 && stamp.bottom >= union.bottom - 2
+        if (!containsUnion && union.width > 0) {
+            val dx = kotlin.math.abs(stamp.centerX - union.centerX)
+            val dy = kotlin.math.abs(stamp.centerY - union.centerY)
+            if (dx > union.width * 0.35f || dy > union.height * 0.45f) return true
+        }
         val inset = (fontPx * 0.35f).toInt().coerceAtLeast(2)
         val width = (stamp.width - inset * 2).coerceAtLeast(1)
         val charsPerLine = (width / (fontPx * 0.56f).coerceAtLeast(1f)).toInt()
